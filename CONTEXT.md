@@ -220,6 +220,80 @@ How likely a population is to have produced one measurement, once that
 measurement is known — the share updated by the value read.
 _Avoid_: posterior share, membership, assignment
 
+## Gridded networks
+
+**Gridded node** (`gridded.GP`):
+A GP node whose inducing values sit on an inducing grid rather than at
+scattered inducing points grouped in experts. One grid replaces the
+experts; it does not tile.
+_Avoid_: Kronecker node, grid GP
+
+**Inducing grid**:
+The regular, axis-aligned set of locations at which a gridded node holds
+its inducing values, laid out after the node's transform. Not a `Grid1D`,
+`Grid2D` or `Grid3D`, which are containers of locations to predict at,
+and not what `from_grid` builds, which is a scattered set that happens to
+be regular.
+_Avoid_: grid (alone), lattice, mesh, inducing set
+
+**Grid point**:
+One location of an inducing grid and the inducing value held there.
+_Avoid_: grid node (a node is part of a latent network), knot, vertex,
+inducing point (kept for scattered sets)
+
+**Spacing**:
+The distance between neighbouring grid points along one axis. Nothing
+finer than the spacing can be represented, so it bounds the shortest range
+a gridded node can take.
+
+**Extent**:
+The box an inducing grid covers, padded beyond the data so that every
+location reads only real grid points.
+_Avoid_: bounds, limits (a transform's range bounds)
+
+**Coordinate axis** / **hidden axis**:
+An axis of an inducing grid that comes from the spatial coordinates,
+against one that comes from a parent node's output.
+
+**Coordinate grid**:
+The one inducing grid, over the spatial coordinates, at which every node of
+a gridded network is read. Data meet a gridded network only there.
+_Avoid_: base grid, reading grid
+
+**Site**:
+A Gaussian pseudo-observation, a value and a precision, standing in for
+what one piece of information says about a gridded node. Exact when that
+information is a Gaussian measurement, an approximation otherwise. A
+**data site** belongs to one measurement and is read where the measurement
+was taken; a **grid site** belongs to one point of the coordinate grid of a
+node that no likelihood reads directly.
+_Avoid_: dual parameter, pseudo-datum
+
+**Gridded network**:
+A latent network made only of gridded nodes and the operations between
+them. No scattered node sits inside one, and it is never part of the same
+model as a scattered tree.
+_Avoid_: grid tree, Kronecker network
+
+**Gridded model** (`GriddedVGP`):
+A model whose latent network is a gridded network. A model of its own
+beside `VGPNetwork`, sharing its containers and likelihoods but no bound,
+and fitted without gradients: its hyperparameters are searched, its sites
+updated in closed form.
+_Avoid_: gridded VGPNetwork, Kronecker model
+
+**Realization-wise propagation**:
+Passing a parent's uncertainty to a gridded child by reading the child at
+each of the parent's realizations and averaging over them. How a gridded
+network does what the expected kernel does for scattered nodes.
+_Avoid_: Monte Carlo kernel, sampled propagation
+
+**Gridded walk** (`gridded.Walk`):
+A node that moves the coordinates step by step along a gridded vector
+field, reading the field afresh where each step lands, and hands the moved
+coordinates to a gridded leaf. The gridded counterpart of `GPWalk`.
+_Avoid_: SDE node, flow field, warp
+
 ## Long calls
 
 **Task**:

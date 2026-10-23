@@ -1,0 +1,172 @@
+# Gridded GPs
+
+*Planned 2026-10-23, not built. Branch `gridded-gp` (worktree
+`geoML-gridded`), cut from `master` at 0.9.6. The research behind it is the
+project *Kronecker GP* (`OneDrive\Claude\Research\Kronecker GP\`, workspace
+at `72da7f6`): the NumPy prototype `experiments/kgp/` (about 10 000 lines),
+its contract `docs/prototype-spec.md`, its decisions `docs/adr/0001` and
+`0002`, and the report `report/main.pdf`. This record says what the port
+keeps, what it changes, and why; the prototype and the report hold the
+mathematics and the measurements, and are not repeated here. It joins the
+"internals" pages when the first stage ships.*
+
+A gridded node holds its inducing values at the points of a regular grid,
+so that their number can match or exceed the data's. The prior over them is
+Kronecker-structured, every kernel written as a positive mixture of
+separable Gaussians; a location reads the field through cubic (Keys)
+interpolation weights; the posterior is carried by one Gaussian site per
+datum; and every operation is a structured product, a sparse read-out and
+conjugate gradients, so no matrix of the grid's size is ever formed. The
+vocabulary is in `CONTEXT.md`, section "Gridded networks".
+
+## Why port it
+
+On Walker Lake the prototype matched the exact GP (rmse 5.137 against
+5.136) and beat SGPR by 2-6% at comparable time (E9); it is the exact GP of
+its own interpolated model, to 7e-12 posterior standard deviations (E3).
+Its advantage over an exact dense GP is memory, not time: none below about
+1.4e4 data in 2-D, none reached in 3-D (E8). It was never compared with
+geoML's experts, which is the report's main missing experiment. The
+measurements were all on a 32-core CPU in NumPy; whether they hold in
+TensorFlow, in float32, at the sizes the port makes reachable, is what the
+port is for. The comparison with the experts is its last stage, on one
+device, not a condition before it.
+
+## Decisions
+
+**A model of its own.** `gridded.GriddedVGP` stands beside `VGPNetwork`
+and never inside it, and a gridded network never holds a scattered node
+(the research's ADR-0002, kept). It shares the containers, the likelihoods
+and the warpings, and it has `VGPNetwork`'s doors: `variables={name:
+likelihood}` at construction, `predict(container, n_sim=None, where=)`
+writing the same columns (`prediction`, `latent_variance`,
+`noise_variance`, simulations, quantiles) so that every figure, mesh set and
+`unpredicted()` works unchanged, and `geoml.progress` with cancel by raising.
+Its own method is `train(epochs)`. A gridded tree beside a scattered tree in
+one model -- geophysics beside drillholes, the case `CONTEXT.md`'s *Tree*
+entry names -- is therefore not part of this work; it is a roadmap item of
+its own, since it must say how a gradient-free and a gradient-trained part
+train together.
+
+**Trained without gradients.** Each epoch is an E-step, CVI updates of the
+sites with the hyperparameters fixed, then an M-step, a Bayesian
+optimization of the hyperparameters with the sites fixed. Every other
+geoML model is trained by Adam. The roadmap's 2026-09-03 rejection of
+gradient-free training does not apply: it measured the scattered VGP,
+whose bound Adam already climbs to its peak. Here the objective runs
+through conjugate gradients and stochastic Lanczos quadrature, where
+automatic differentiation is numerically unstable (Wu et al. 2021, the
+research's porting checklist), and the research measured the gradient-free
+route working (E13). Improving the BO is later work.
+
+- *E-step.* CVI at step 0.5 after five warm-up sweeps. Where more than a
+  few percent of the sites clip or the bound falls, the step drops to 0.1,
+  and past that the Gauss-Newton site update takes over. No Adam on the
+  sites, which was kgp's fallback. The model reports which update each epoch
+  used, because Gauss-Newton converges to a different fixed point with wider
+  posteriors (E6) and which is better for assay outliers is not settled.
+- *Site derivatives.* CVI needs, per site, the expected log-likelihood's
+  derivatives in the latent mean and variance. They come from automatic
+  differentiation of geoML's likelihood in those two moments -- a derivative
+  local to one datum, not a gradient step on any hyperparameter.
+- *M-step.* kgp's `bo.py` ported as it stands, in NumPy and SciPy (its
+  surrogate is a GP over a few dozen points). Its box is each unfixed
+  parameter's own bounds mapped through the parameter's transform, so the
+  log of a positive one; an optimum on an edge of the box warns and names
+  the parameter. On the quartz vein every hyperparameter ended on a bound and
+  nothing said so. The objective is deterministic within an M-step: SLQ
+  probes, correction draws and realization noise are drawn once per epoch
+  from keyed seeds.
+- *Networks.* BO is weak past about twenty dimensions, where kgp used a
+  cooperative swarm, one sub-swarm per node. Stage 5 builds a cooperative
+  BO, one block per node cycled with the others fixed, and measures it
+  against kgp's cooperative PSO; PSO is ported only if the BO by blocks
+  loses.
+
+**float32 throughout.** Grids, interpolation, Kronecker products, CG and
+Lanczos vectors, realizations, the Cholesky decompositions and the sums
+that make the objective. Coordinates are centred in float64 before the
+cast: at mine coordinates float32 snaps a northing to 0.125 m and errs
+covariances by 1e-2 (`docs/mixed-precision.md`). The 2026-08-12 rejection
+of mixed precision was of a float32 kernel matrix fed to a float64
+Cholesky; here every dense Cholesky is of the site-space matrix
+`I + B½WΣWᵀB½`, whose eigenvalues are at least one, though its largest
+grows as one over the nugget, and Walker's fit drove the nugget to 1e-5.
+**The gate decides**: at stages 1 and 2 the objective must agree with a
+float64 reference within the SLQ standard error and never by more than 0.1
+nat, and the posterior means and variances to stated tolerances. A path
+that fails goes back to float64, that path only. The gate matters more
+than usual because the optimizer exploits objective error: kgp's swarm
+exploited log-determinant errors of 7 to 760 nats before the accuracy
+policy was added. The likelihoods and warpings are float64 and shared with
+every model, so the gridded code casts the latent moments up at the call
+and the site derivatives back down -- O(N), against O(U) for the rest.
+
+**The inducing grid is the user's.** `gridded.GP` takes a `spacing` per
+axis, required, and an `extent`, by default the box of the data padded by
+the two points Keys interpolation reads beyond it. Each range's lower bound
+is `c·h`, the measured constant for its kernel at a 1% covariance error
+(E2): 6.1 for the Gaussian, 9.8 for the Matérn 5/2, 15.0 for the Matérn
+3/2. The Exponential needs 176 for 1%, impractical, and was usable at 50 to
+100 on sparse data (E10b); its default is settled at stage 2, whose E9 gate
+uses it. A fitted range on its bound warns that the grid is too coarse for
+what the data want. Nothing chooses the spacing; a helper suggesting one
+can follow once there is a measurement to found it on. A hidden axis's
+extent is [-4, 4] for a unit-variance parent and otherwise the 0.1-99.9%
+quantiles of the parent's realizations, taken again each epoch; the share
+of locations clamped to it is reported.
+
+**Sites are saved.** They are stored as fixed parameters, so a reloaded
+model predicts at once and identically. Re-running the E-step on load
+would cost minutes on a large grid and could land on a slightly different
+fixed point, breaking the reproducibility contract. Grid realizations are
+drawn once per `predict` call from the model's seed, keyed by node name,
+and only read in batches, so a location's realization does not depend on
+its batch.
+
+**Where the code lives.** A subpackage `geoml/gridded/` (`grid`,
+`interpolation`, `prior`, `posterior`, `network`, `walk`, `model`, `bo`),
+its facade exporting the model and the nodes: `gridded.GriddedVGP`,
+`gridded.GP`, `gridded.Walk`, and the operations `gridded.Linear`,
+`gridded.Scale`, `gridded.Bias`, `gridded.Concatenate`, which share their
+names with `latent`'s and are different classes. These dotted paths are
+recorded by saves and must stay importable once released.
+`geoml/math/linalg.py` becomes a package: its `__init__` keeps the parked
+functions where they are, and new submodules hold `krylov` (batched CG with
+a step per column, Lanczos with full reorthogonalization, SLQ with probes
+passed in), `preconditioners` (pivoted Cholesky) and `kronecker` (products
+with Kronecker factors and the stacked square root). The parked
+`conjugate_gradient`, `lanczos` and `determinant_lanczos` are reused where
+they do what kgp's do, and are otherwise left alone.
+
+**Tested against the prototype, which stays read-only.** Small `.npz`
+fixtures generated once from kgp -- inputs and expected outputs for the
+interpolation, the prior's product and square root, the site posterior,
+the variances and the realizations -- are committed under `geoml/test/`
+with a note naming the kgp state they came from, and the research's
+verification checks (spec §11) are ported as tests that need no oracle.
+
+**CPU only for now.** The GPU is in use by another process; every run hides
+it. The timed gates report the 7950X's wall time and peak memory.
+
+## Stages
+
+Each stage is committed on `gridded-gp` with its targeted tests and a
+changelog entry. Nothing reaches a release until the user says so; other
+versions may be released first, and the branch takes in `master` as they
+are.
+
+| Stage | Content | Gate |
+|---|---|---|
+| 1 | Inducing grid, interpolation, Kronecker-mixture prior, linear algebra; no model | the kgp fixtures; the float32 gate on the operators |
+| 2 | `GriddedVGP` with a shallow `gridded.GP` leaf, data sites, Gaussian likelihood and warpings, BO M-step, `predict`, saves, `progress` | E3, the exact GP to tolerance as the grid grows; the float32 gate on the objective; then E9 on Walker Lake |
+| 3 | CVI for geoML's non-Gaussian likelihoods, with the damped and Gauss-Newton fallbacks | E6, against the dense reference; closed-form or meshed expectations added inside a likelihood wherever its 8-point Gauss-Hermite falls short |
+| 4 | Joint sites for a `gridded.Linear` leaf | E10 on Jura, joint against independent sites |
+| 5 | Hidden axes, grid sites with the diagonal Gauss-Newton curvature, realization-wise propagation; cooperative BO | E11's folded synthetic, against the shallow model and the dense reference; cooperative BO against cooperative PSO |
+| 6 | `gridded.Walk` | never prototyped: first the adjoint gradient and the diagonal Gauss-Newton against finite differences, a constant field as a translation, no fold under the step bound (spec §8.1); then E11's fold and the quartz vein of chapter 17 |
+| 7 | `cross_validate` and the catalogue; the comparison with geoML's experts | on one device, 2-D and 3-D, held-out rmse, CRPS and coverage at equal wall time, the experiment the research's report could not run |
+
+## What changes in geoML's rules
+
+`CLAUDE.md` says all computation is float64 and all training is
+gradient-based. Both stay true of every model but `GriddedVGP`, and say so.

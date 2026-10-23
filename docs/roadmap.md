@@ -1082,6 +1082,45 @@ not against geoML's experts. What carries over:
   chapter 17's deep model needed reseeding -- an observation, not a
   measurement on geoML.
 
+  *Ported anyway, for all three uses* (decided 2026-10-23): the item below.
+
+**L — Port the gridded GP: `gridded.GriddedVGP`** (agreed 2026-10-23;
+branch `gridded-gp`, worktree `geoML-gridded`; design record
+`docs/gridded-gp.md`, which holds every decision and its reason). The
+research prototype brought into TensorFlow for all three of its uses -- a
+dense 2-D or thin field, a large data set in 3-D, and gridded deep networks
+with hidden axes and a gridded walk -- as a model of its own beside
+`VGPNetwork`, sharing its containers, likelihoods, warpings and doors. Two
+departures from the rest of geoML, both deliberate: it trains **without
+gradients** (CVI on the sites, Bayesian optimization of the
+hyperparameters), and it computes in **float32**, the Cholesky included,
+behind a gate against float64 references. Seven stages, each with its own
+gate (the record's table): the operators; a shallow Gaussian leaf (E3,
+E9); non-Gaussian likelihoods (E6); joint sites (E10); hidden axes and grid
+sites (E11); the walk, verified first since it was never prototyped; and
+last the comparison with geoML's experts on one device, the experiment the
+research could not run. CPU only for now. Released only on the user's word;
+other versions may go out first.
+
+**M–L — A joint model of gridded and scattered trees** (requested
+2026-10-23). The geophysics-beside-drillholes model `CONTEXT.md`'s *Tree*
+entry names: a gridded tree for a dense survey and a scattered tree for the
+assays, in one model, one variable informing the other. `GriddedVGP` cannot
+give it, being a model of its own trained without gradients while
+`VGPNetwork` is trained by Adam. Decide first how the two parts train
+together -- alternating blocks, the gridded part's hyperparameters searched
+with the scattered part trained inside each evaluation, or one part fixed
+while the other trains -- and what crosses between them (a gridded field as
+a covariate of the scattered tree, or realization by realization).
+
+**S–M — Improvements to the gridded model** (requested 2026-10-23, to be
+taken up once `GriddedVGP` works). Left as first built on purpose: the BO
+M-step as ported from the research (its stall on the stochastic SLQ
+objective, E13 and E15, and its weakness past twenty dimensions); the
+E-step's fallback (Gauss-Newton converges to a different fixed point than
+CVI, with wider posteriors, E6); and a helper suggesting the grid's spacing
+from the data.
+
 **M–L — Propagate individual realizations through the tree** (requested
 2026-09-08). What happens today: moments at every node. `_GPNode.propagate`
 takes the parent's mean and variance and evaluates the expected kernel over
