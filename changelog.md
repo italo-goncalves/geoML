@@ -9,6 +9,19 @@ quadrature, the Krylov solve and inverse root) and `preconditioners`
 (pivoted Cholesky, `P = shift I + F Fᵀ`). Every function takes float32 or
 float64. No model yet; nothing is exported at the root. Tested against the
 research prototype's own outputs (`geoml/test/fixtures/gridded_kgp.npz`).
+* **Stage 2: `gridded.GriddedVGP`**, a model of its own, for one variable
+with a Gaussian likelihood on a `gridded.GP` node (a regular inducing grid
+in a frame turned by fixed angles). Trained without gradients: Bayesian
+optimization of the log marginal likelihood, the residual of the
+interpolation collapsed into the noise, the warping's `ZScore` fixed and a
+constant mean profiled out. Predictions write the same columns as
+`VGPNetwork`'s; realizations are conditioned random Fourier features, so
+the sub-grid variance is part of each as a correlated field. On Walker
+Lake's 470 samples it matches the research prototype and the exact GP
+(RMSE 5.115 against 5.137 and 5.136) after a 4 s fit; float32 is float64 to
+0.001 nat where the log-determinant is exact, and within the estimator's
+own error where it is estimated (`docs/gridded-gp.md`). TF32 matmuls are
+switched off when the model is built.
 * **TensorFlow 2.20's float32 batched matmul is wrong on the CPU** past a
 contraction of about 16 400 (oneDNN; order-one errors or NaN, no
 warning). The gridded code contracts long axes with 2-D matmuls or

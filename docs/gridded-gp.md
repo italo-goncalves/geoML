@@ -276,6 +276,50 @@ float32 code here may contract a long axis with a batched matmul.
   SLQ was 1.5 times faster. Float32's fewer iterations come from its looser
   default tolerance (1e-5 against 1e-8), not from its arithmetic.
 
+### Stage 2, 2026-10-23
+
+Built: `posterior.py` (the site posterior in site space, `gaussian_marginal`
+with the residual collapsed and the mean profiled), `bo.py`, `network.py`
+(`gridded.GP`) and `model.py` (`GriddedVGP`: one variable, a Gaussian
+likelihood, BO training, prediction with conditioned random-feature
+realizations, saves and `progress`). Tests: `test_gridded_posterior.py`,
+`test_gridded_bo.py`, `test_gridded_model.py`; 62 gridded tests pass on
+the CPU and the GPU. The gates (`docs/benchmarks/gridded_stage2.py`,
+`figures/gridded_stage2_*_cpu.txt`), every number beside the research's:
+
+- *E3, against the exact GP of the Matérn 3/2 kernel* (1000 data, noise
+  0.01, true hyperparameters, three data sets): at r/h = 16, 24, 32 the
+  largest mean error is 0.43-0.67, 0.16-0.19 and 0.055-0.094 posterior
+  standard deviations, the variance's RMS error 0.071-0.082, 0.019-0.020
+  and 0.0072-0.0086 of the mean variance, and the log marginal likelihood
+  off by -3.3 to +0.4, -0.8 to +0.7 and -0.3 to +0.2 nat -- the research's
+  convergence (e_var 0.081 and 0.0078 at 16 and 32). **float32 is float64
+  here to 0.001 nat** in every cell: the dense route is exact in either.
+- *E9 (a), Walker Lake's 470 samples, trained by BO* (100 evaluations):
+  held-out RMSE 5.115, MAE 3.802, NLPD 3.052, CRPS 2.808, coverage 0.922,
+  against the research's gridded fit (5.137, 3.812, 3.067, 2.833, 0.927) and
+  its exact GP (5.136, 3.816, 3.055, 2.817, 0.923). The fit took 4 s, where
+  the research's swarm took 172; the first range ended on its lower bound,
+  15 spacings, as the exact GP's had (57.4).
+- *E9 (b), subsets of the exhaustive field at shared hyperparameters*:
+  RMSE 4.615, 3.937, 3.541 and 3.366 at 1e3, 5e3, 2e4 and 5e4 (the
+  research's 4.744, 3.912, 3.566, 3.379, other random subsets), CRPS and
+  coverage alike. The predictions are slower than the research's (17 s
+  against 2.6 at 5e3, 79 against 25 at 5e4): the conjugate gradients and
+  the pivoted Cholesky run eagerly, a loop iteration at a time, and
+  compiling them is the obvious next step.
+- *The float32 gate on the objective.* Dense, float32 is float64 to the
+  digit. Estimated (preconditioned SLQ, rank 1000, 32 probes), against the
+  exact dense value: at 5000 sites float64 errs by 0.30 nat and float32 by
+  0.45, at 20 000 float64 by +2.4 and float32 by -3.7, standard errors
+  1.0-1.2 and 3.5-3.9. Both precisions sit within one standard error of
+  the truth, so float32 adds nothing the estimator does not already carry,
+  and the 0.1-nat bound is met by neither: it is the estimator's noise, not
+  the precision's, and narrowing it is the preconditioner's rank (the
+  research's E15: rank 0.5 n gave a standard error of about one nat). On
+  the way: the dense route was faster than the estimate at 5000 sites (4 s
+  against 10-16), so `DENSE_MAX` can rise.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is

@@ -1,0 +1,4 @@
+## E9 (a): Walker Lake, 470 samples, trained by BO (100 evaluations)
+research (kgp, PSO): gridded RMSE 5.137, MAE 3.812, NLPD 3.067, CRPS 2.833, cov90 0.927; exact GP 5.136 / 3.816 / 3.055 / 2.817 / 0.923
+gridded (this port): ranges [57.  68.7], amplitude 7.93, noise 18.1, mean 14, grid (74, 84); fit 4.1 s, prediction 6.5 s
+RMSE 5.115, MAE 3.802, NLPD 3.052, CRPS 2.808, cov90 0.922
