@@ -72,11 +72,23 @@ route working (E13). Improving the BO is later work.
 - *M-step.* kgp's `bo.py` ported as it stands, in NumPy and SciPy (its
   surrogate is a GP over a few dozen points). Its box is each unfixed
   parameter's own bounds mapped through the parameter's transform, so the
-  log of a positive one; an optimum on an edge of the box warns and names
-  the parameter. On the quartz vein every hyperparameter ended on a bound and
+  log of a positive one (narrowed, see below); an optimum on an edge of
+  the box warns and names the parameter. The surrogate takes each
+  evaluation's standard error as it is, not doubled as the research first
+  did (its E15 found the errors accurate). On the quartz vein every hyperparameter ended on a bound and
   nothing said so. The objective is deterministic within an M-step: SLQ
   probes, correction draws and realization noise are drawn once per epoch
   from keyed seeds.
+- *What BO searches, and in what box* (decided 2026-10-23). geoML's
+  bounds were set for gradient descent -- `ZScore`'s mean is bounded at
+  ±1e9 -- so: every `ZScore` link of a likelihood's warping is fixed after
+  `initialize`, its scale being redundant with the node's amplitude and the
+  noise; a constant prior mean replaces its location and is profiled out
+  of the Gaussian objective in closed form, ordinary kriging's unknown mean
+  at the cost of one more right-hand side; and every other unfixed
+  parameter is searched over its own bounds intersected with three
+  transformed units either side of its starting value (a factor of 20 for
+  a positive one).
 - *Networks.* BO is weak past about twenty dimensions, where kgp used a
   cooperative swarm, one sub-swarm per node. Stage 5 builds a cooperative
   BO, one block per node cycled with the others fixed, and measures it

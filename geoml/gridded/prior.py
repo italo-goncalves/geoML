@@ -225,6 +225,35 @@ class KroneckerPrior:
         return self.amplitude ** 2 * _tf.einsum("q,qn->n", self.weights,
                                                 form)
 
+    def cross_covariance(self, index_a, weight_a, index_b, weight_b):
+        """``σ² w_aᵀ K w_b`` for every pair of rows of two interpolations.
+
+        Read per axis from the factors' rows that the rows touch, so the cost
+        is ``Q n_a n_b`` per axis and nothing of the grid's size is formed.
+
+        Parameters
+        ----------
+        index_a, weight_a : list of Tensor
+            ``[n_a, 4]`` per axis (an `Interpolation`'s ``index_by_axis``
+            and ``weight_by_axis``, or rows gathered from them).
+        index_b, weight_b : list of Tensor
+            ``[n_b, 4]`` per axis.
+
+        Returns
+        -------
+        Tensor
+            ``[n_a, n_b]``.
+        """
+        form = 1.0
+        for d in range(self.grid.n_dim):
+            rows = _tf.gather(self.factors[d], index_a[d], axis=1)
+            half = _tf.reduce_sum(rows * weight_a[d][None, :, :, None], axis=2)
+            columns = _tf.gather(half, index_b[d], axis=2)
+            form = form * _tf.reduce_sum(
+                columns * weight_b[d][None, None, :, :], axis=3)
+        return self.amplitude ** 2 * _tf.reduce_sum(
+            self.weights[:, None, None] * form, axis=0)
+
     def residual(self, interpolation):
         """The variance the interpolation cannot represent,
         ``σ² (1 - wᵀ K w)``, per row, clipped at zero.

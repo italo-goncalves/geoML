@@ -41,6 +41,8 @@ from kgp import grid as kgrid  # noqa: E402
 from kgp import interp as kinterp  # noqa: E402
 from kgp import kernels as kkernels  # noqa: E402
 from kgp import linalg as klinalg  # noqa: E402
+from kgp import likelihoods as klik  # noqa: E402
+from kgp import node as knode  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "gridded_kgp.npz")
@@ -143,6 +145,20 @@ probes = klinalg.precond_sample(pre, xi_r, xi_n)
 slq = klinalg.slq_logdet_precond(lambda m: k_noisy @ m, pre, probes, 10)
 out["preconditioner/probes"] = probes
 out["preconditioner/slq_per_probe"] = slq.per_probe
+
+# --- the Gaussian marginal likelihood, the residual collapsed --------------
+grid = kgrid.Grid.from_extent([0.0, 0.0], [10.0, 6.0], [0.5, 0.4])
+x = rng.uniform([0.0, 0.0], [10.0, 6.0], (300, 2))
+y = np.sin(x[:, 0] / 2.0) + 0.5 * np.cos(x[:, 1])     + 0.2 * rng.standard_normal(300)
+data = knode.make_data(grid, x, y)
+nd = knode.make_node(grid, data, klik.Gaussian(0.05), kernel="matern32",
+                     ranges=[2.0, 3.0], amplitude=1.5, prior_mean=0.3)
+objective = knode.gaussian_marginal(nd, data, knode.SolveConfig())
+out["marginal/x"] = x
+out["marginal/y"] = y
+out["marginal/value"] = np.array(objective.value)
+out["marginal/logdet"] = np.array(objective.logdet)
+out["marginal/quadratic"] = np.array(objective.quad)
 
 np.savez_compressed(OUT, **out)
 print("wrote", OUT, "from kgp", out["kgp_sha256"])
