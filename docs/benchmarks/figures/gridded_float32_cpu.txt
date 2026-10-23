@@ -1,0 +1,40 @@
+gridded GP, float32 against float64 on the CPU, 2026-10-23
+TensorFlow 2.20.0, intra-op threads 0
+
+## 2d: grid (200, 200) (40000 points), Matern32, ranges [75.0, 75.0], 20000 sites
+
+| operator | float32 error (relative) | float64 s | float32 s |
+|---|---|---|---|
+| prior product, 4 columns | 2.8e-07 | 0.022 | 0.021 |
+| prior square root | 5.1e-04 | 0.015 | 0.017 |
+| interpolation W u | 1.9e-07 | 0.001 | 0.001 |
+| quadratic form wᵀ K w | 3.3e-07 | 0.012 | 0.009 |
+| residual (absolute) | 3.3e-07 | | |
+
+eigenvalues clipped by the square roots: 350 in float64 (mass 1.5e-13), 490 in float32 (mass 1.1e-04); residual clipped at 0 rows in float64, 0 in float32 (largest excess 0.0e+00)
+
+| nugget | CG iterations 64/32 | quad. form 64 | Δ quad. | SLQ log det 64 | SLQ SE | Δ log det | dense log det 64 | Δ dense | CG s 64/32 | SLQ s 64/32 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1e-01 | 269/178 | 19850.22 | -0.001 | 12186.57 | 73.61 | -0.071 | 3089.50 | 0.000 | 4.6/3.3 | 7.7/4.8 |
+| 1e-02 | 721/475 | 19978.52 | 0.002 | 27471.23 | 107.68 | 2.950 | 6230.80 | 0.001 | 12.3/8.6 | 7.4/4.6 |
+| 1e-04 | 1000*/1000* | 19958.31 | 0.010 | 48077.24 | 120.27 | 0.770 | 8875.95 | 0.006 | 17.2/18.3 | 7.7/4.6 |
+
+## 3d: grid (40, 40, 40) (64000 points), Matern52, ranges [60.0, 60.0, 20.0], 20000 sites
+
+| operator | float32 error (relative) | float64 s | float32 s |
+|---|---|---|---|
+| prior product, 4 columns | 2.6e-07 | 0.033 | 0.029 |
+| prior square root | 3.4e-04 | 0.020 | 0.023 |
+| interpolation W u | 3.1e-07 | 0.004 | 0.004 |
+| quadratic form wᵀ K w | 3.8e-07 | 0.018 | 0.013 |
+| residual (absolute) | 3.8e-07 | | |
+
+eigenvalues clipped by the square roots: 50 in float64 (mass 1.2e-14), 108 in float32 (mass 1.8e-05); residual clipped at 0 rows in float64, 0 in float32 (largest excess 0.0e+00)
+
+| nugget | CG iterations 64/32 | quad. form 64 | Δ quad. | SLQ log det 64 | SLQ SE | Δ log det | dense log det 64 | Δ dense | CG s 64/32 | SLQ s 64/32 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1e-01 | 461/341 | 19953.04 | -0.001 | 7194.98 | 61.39 | 0.227 | 2110.69 | -0.000 | 11.7/9.9 | 9.6/6.3 |
+| 1e-02 | 1000*/933 | 19966.02 | -0.018 | 18223.50 | 100.38 | -8.183 | 4604.00 | -0.001 | 25.7/27.1 | 9.7/6.3 |
+| 1e-04 | 1000*/1000* | 19981.68 | -0.304 | 36507.39 | 126.95 | 0.820 | 6969.05 | -0.012 | 25.8/28.8 | 9.5/6.4 |
+
+* not converged within 1000 iterations. Δ = float32 - float64, in nats where it is part of the objective (the objective holds half of each).

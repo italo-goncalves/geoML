@@ -16,10 +16,16 @@
 
 """Numerical linear-algebra machinery, held for the solvers that will need
 it (matrix-free RBF interpolation, scalable GP solves). Nothing here is on a
-hot path today; the helpers in everyday use are `geoml.math.tf`."""
+hot path today; the helpers in everyday use are `geoml.math.tf`.
+
+The submodules are the gridded GP's: `kronecker` (products with Kronecker
+factors), `krylov` (conjugate gradients, Lanczos, stochastic Lanczos
+quadrature) and `preconditioners` (pivoted Cholesky)."""
 
 import tensorflow as _tf
 import numpy as _np
+
+from geoml.math.linalg import kronecker, krylov, preconditioners
 
 
 @_tf.function(

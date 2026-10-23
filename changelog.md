@@ -1,3 +1,19 @@
+## gridded GP (branch `gridded-gp`, not released)
+* **Stage 1 of the gridded GP's port** (`docs/gridded-gp.md`): the inducing
+grid, Keys interpolation and the Kronecker-mixture prior in
+`geoml/gridded/`, and the linear algebra they need in `geoml/math/linalg/`,
+now a package -- `kronecker` (products with Kronecker factors, symmetric
+roots), `krylov` (batched conjugate gradients with a tolerance per column,
+Lanczos with full reorthogonalization and breakdown, stochastic Lanczos
+quadrature, the Krylov solve and inverse root) and `preconditioners`
+(pivoted Cholesky, `P = shift I + F Fᵀ`). Every function takes float32 or
+float64. No model yet; nothing is exported at the root. Tested against the
+research prototype's own outputs (`geoml/test/fixtures/gridded_kgp.npz`).
+* **TensorFlow 2.20's float32 batched matmul is wrong on the CPU** past a
+contraction of about 16 400 (oneDNN; order-one errors or NaN, no
+warning). The gridded code contracts long axes with 2-D matmuls or
+products and sums only.
+
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape
 network (three GP readers on a `GPWalk`, a likelihood mixture,

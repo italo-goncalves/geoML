@@ -166,6 +166,66 @@ are.
 | 6 | `gridded.Walk` | never prototyped: first the adjoint gradient and the diagonal Gauss-Newton against finite differences, a constant field as a translation, no fold under the step bound (spec §8.1); then E11's fold and the quartz vein of chapter 17 |
 | 7 | `cross_validate` and the catalogue; the comparison with geoML's experts | on one device, 2-D and 3-D, held-out rmse, CRPS and coverage at equal wall time, the experiment the research's report could not run |
 
+### Stage 1, 2026-10-23
+
+Built: `geoml/gridded/` (`grid`, `interpolation`, `prior`) and
+`geoml/math/linalg/` made a package with `kronecker`, `krylov` and
+`preconditioners`. Only what the first two stages read: Keys weights on
+coordinate axes; the stacks, compositions, hidden axes, kernel
+interpolation and derivative weights come with the stages that use them.
+The parked `conjugate_gradient`, `lanczos` and `determinant_lanczos` were
+not reused: one tolerance on the whole residual where kgp's columns each
+have their own, no breakdown handling, and an eigenvalue shift that biases
+the log-determinant. `W` is a `tf.SparseTensor`, so `W u` and `Wᵀ y` need
+no `[N, C, B]` temporary and no chunking.
+
+Tests: `test_gridded_operators.py` and `test_krylov.py`, 41, against
+`geoml/test/fixtures/gridded_kgp.npz` (written by `make_gridded_kgp.py`
+beside it from kgp's sources, SHA-256 `e3122f90...`) in float64 and
+float32, and the oracle-free checks. Two tolerances are the arithmetic's
+own, not the port's: a conjugate-gradient iterate stopped short of
+convergence depends on the rounding of every product (the fixture
+system's condition number of 1e4 needs more than its 60 dimensions'
+worth of iterations), and a square root of a near-singular factor is good
+to the square root of the precision.
+
+**A TensorFlow bug, found on the way.** On the CPU, TensorFlow 2.20's
+oneDNN batched matmul returns wrong float32 results -- relative errors of
+order one, or NaN, with no warning -- once the contraction passes about
+16 400 (correct at 16 385, wrong at 20 000; `TF_ENABLE_ONEDNN_OPTS=0`
+fixes it; 2-D matmuls are correct to 200 000 and float64 never takes that
+path). The Lanczos reorthogonalization was such an einsum, and its float32
+tridiagonals came back garbage. It is now products and sums, pinned by
+`test_float32_lanczos_holds_past_the_onednn_batched_matmul_limit`; no
+float32 code here may contract a long axis with a batched matmul.
+
+**The float32 gate** (`docs/benchmarks/gridded_float32.py`, results in
+`docs/benchmarks/figures/gridded_float32_cpu.txt`; 200 x 200 Matérn 3/2 and
+40 x 40 x 40 Matérn 5/2, 20 000 sites at mine coordinates, nuggets 1e-1,
+1e-2, 1e-4, the collapsed residual):
+
+- *Operators pass.* The prior's product, the interpolation and the
+  quadratic form err by 2-4e-7 of their largest value, the residual by
+  4e-7 absolute; the square root by 3-5e-4, its square-root-of-precision
+  floor (float32 clips 108-490 eigenvalues where float64 clips 50-350,
+  mass 1e-4 against 1e-13). No residual was clipped in either precision.
+- *The dense log-determinant passes*: over 2000 sites, within 0.012 nat
+  at every nugget.
+- *The quadratic form passes where CG converges*: within 0.02 nat, and 0.3
+  nat at the one 3-D nugget (1e-4) where neither precision converged in
+  1000 iterations.
+- *Unpreconditioned SLQ does not settle it.* With 16 probes and 50 steps
+  float32 differs from float64 by 0.07 to 8.2 nats, inside a standard error
+  of 61-127 nats -- an estimate no optimizer could use in either precision.
+  The verdict on the objective waits for stage 2's preconditioned SLQ
+  (pivoted Cholesky of rank 0.1-0.5 n, 32 probes, as the research
+  recommends), where the standard error is a few nats and 0.1 nat means
+  something.
+- *No speed from float32 on this CPU.* Per conjugate-gradient iteration
+  the two precisions cost the same (17-28 ms), as do the operators; only
+  SLQ was 1.5 times faster. Float32's fewer iterations come from its looser
+  default tolerance (1e-5 against 1e-8), not from its arithmetic.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is
