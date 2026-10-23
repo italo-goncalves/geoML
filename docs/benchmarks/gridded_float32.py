@@ -1,9 +1,11 @@
 """Stage 1's float32 gate for the gridded GP, 2026-10-23 (`docs/gridded-gp.md`).
 
-Usage: python docs/benchmarks/gridded_float32.py [label]
+Usage: python docs/benchmarks/gridded_float32.py [cpu|gpu|gpu_no_tf32]
 
 The same TensorFlow code run in float64 and in float32, at sizes the port
-is for, on the CPU with the GPU hidden: a 2-D grid of 200 x 200 points
+is for, on the CPU with the GPU hidden or on the GPU -- `gpu` as TensorFlow
+runs float32 there by default, its matmuls in TF32, `gpu_no_tf32` with TF32
+switched off: a 2-D grid of 200 x 200 points
 (Matérn 3/2, ranges of 15 spacings) and a 3-D one of 40 x 40 x 40
 (Matérn 5/2), each read at 20 000 random locations at mine coordinates.
 First the operators -- the prior's product and square root, the
@@ -23,7 +25,9 @@ import os
 import sys
 import time
 
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+LABEL = sys.argv[1] if len(sys.argv) > 1 else "cpu"
+if not LABEL.startswith("gpu"):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.environ.get("GEOML_ROOT") or os.path.abspath(
     os.path.join(here, "..", ".."))
@@ -31,13 +35,15 @@ sys.path.insert(0, root)
 import numpy as np  # noqa: E402
 import tensorflow as tf  # noqa: E402
 
+if LABEL == "gpu_no_tf32":
+    tf.config.experimental.enable_tensor_float_32_execution(False)
+
 import geoml.kernels as kr  # noqa: E402
 from geoml.gridded.grid import InducingGrid  # noqa: E402
 from geoml.gridded.interpolation import Interpolation  # noqa: E402
 from geoml.gridded.prior import KroneckerPrior  # noqa: E402
 from geoml.math.linalg import krylov  # noqa: E402
 
-LABEL = sys.argv[1] if len(sys.argv) > 1 else "cpu"
 OUT = os.path.join(here, "figures", "gridded_float32_%s.txt" % LABEL)
 N_SITES = 20000
 N_DENSE = 2000
@@ -82,8 +88,11 @@ def site_matvec(prior, w, beta_sqrt):
     return matvec
 
 
-say("gridded GP, float32 against float64 on the CPU, %s"
-    % time.strftime("%Y-%m-%d"))
+say("gridded GP, float32 against float64 on the %s, %s"
+    % ("GPU (%s)" % tf.config.experimental.get_device_details(
+        tf.config.list_physical_devices("GPU")[0])["device_name"]
+       + ("" if LABEL == "gpu" else ", TF32 off")
+       if LABEL.startswith("gpu") else "CPU", time.strftime("%Y-%m-%d")))
 say("TensorFlow %s, intra-op threads %d" % (
     tf.__version__, tf.config.threading.get_intra_op_parallelism_threads()))
 for case, c in CASES.items():

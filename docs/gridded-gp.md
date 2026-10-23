@@ -116,6 +116,25 @@ extent is [-4, 4] for a unit-variance parent and otherwise the 0.1-99.9%
 quantiles of the parent's realizations, taken again each epoch; the share
 of locations clamped to it is reported.
 
+**Realizations: random Fourier features, conditioned through the grid**
+(decided 2026-10-23, the user's proposal). By Matheron's rule a realization
+is a prior draw plus a correction, and the correction is the only part that
+needs the grid: ``g_s(x*) = f_s(x*) + w*ᵀ Σ Wᵀ B½ A⁻¹ B½ (ỹ - f_s(X) - ε_s)``,
+the prior draw ``f_s`` read at the data ``X`` and at the prediction ``x*``,
+``g_s`` the posterior realization.
+The prior draw is random Fourier features, exact for the kernels used here:
+each is a positive mixture of Gaussians, so its spectral density is a
+mixture of Gaussians -- a component ``q`` drawn with probability ``w_q``, a
+frequency from ``N(0, 2 ρ_q / r²)`` along each rotated axis -- redrawn for
+every realization so that the ensemble's covariance is the kernel's in
+expectation. So the variance the interpolation cannot represent (the SKI
+residual) is part of every realization as a correlated field, not white
+noise, and nothing in a realization reads the grid's eigen-square-root,
+whose float32 error floor is the square root of the precision. Training is
+unchanged: the residual stays collapsed into the likelihood. The number of
+features is measured in stage 2; a feature costs one evaluation per data
+point and per predicted location, per realization.
+
 **Sites are saved.** They are stored as fixed parameters, so a reloaded
 model predicts at once and identically. Re-running the E-step on load
 would cost minutes on a large grid and could land on a slightly different
@@ -146,8 +165,14 @@ the variances and the realizations -- are committed under `geoml/test/`
 with a note naming the kgp state they came from, and the research's
 verification checks (spec §11) are ported as tests that need no oracle.
 
-**CPU only for now.** The GPU is in use by another process; every run hides
-it. The timed gates report the 7950X's wall time and peak memory.
+**Both devices.** The GPU was in use by another process at first, so stage
+1 ran on the CPU; from 2026-10-23 the gates are run on both. The timed
+gates report wall time and peak memory.
+
+**A fixed rotation** (decided 2026-10-23): `gridded.GP` takes azimuth, dip
+and rake, applied to the coordinates in float64 before they are put in
+grid units, so the inducing grid can lie along the geology; the ranges
+along the rotated axes are trained, the angles are not.
 
 ## Stages
 
@@ -194,7 +219,9 @@ oneDNN batched matmul returns wrong float32 results -- relative errors of
 order one, or NaN, with no warning -- once the contraction passes about
 16 400 (correct at 16 385, wrong at 20 000; `TF_ENABLE_ONEDNN_OPTS=0`
 fixes it; 2-D matmuls are correct to 200 000 and float64 never takes that
-path). The Lanczos reorthogonalization was such an einsum, and its float32
+path). Pinned down for the report, it fails from a contraction of exactly
+20 000 for batch sizes 2 to 16 only, gives different wrong outputs on
+identical calls, and is still there in 2.21.0: tensorflow/tensorflow#129498. The Lanczos reorthogonalization was such an einsum, and its float32
 tridiagonals came back garbage. It is now products and sums, pinned by
 `test_float32_lanczos_holds_past_the_onednn_batched_matmul_limit`; no
 float32 code here may contract a long axis with a batched matmul.
@@ -221,6 +248,17 @@ float32 code here may contract a long axis with a batched matmul.
   (pivoted Cholesky of rank 0.1-0.5 n, 32 probes, as the research
   recommends), where the standard error is a few nats and 0.1 nat means
   something.
+- *On the GPU, TF32 must be off.* TensorFlow runs float32 matmuls on the
+  RTX 4060 Ti in TF32 by default -- a 10-bit mantissa -- and there the
+  2-D prior product erred by 3.3e-4 instead of 3e-7, the dense
+  log-determinant by 0.2-0.9 nat and an unconverged 3-D solve by 2e5
+  (`figures/gridded_float32_gpu.txt`). With
+  `tf.config.experimental.enable_tensor_float_32_execution(False)` the GPU
+  gives the CPU's numbers (dense log-determinant within 0.015 nat,
+  `figures/gridded_float32_gpu_no_tf32.txt`), and the log-determinant
+  estimate runs three times as fast as on the CPU. `GriddedVGP` switches
+  TF32 off when it is built: a process-wide setting, which no float64 code
+  reads.
 - *No speed from float32 on this CPU.* Per conjugate-gradient iteration
   the two precisions cost the same (17-28 ms), as do the operators; only
   SLQ was 1.5 times faster. Float32's fewer iterations come from its looser
