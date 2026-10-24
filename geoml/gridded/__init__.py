@@ -17,16 +17,17 @@
 Gridded GPs: nodes whose inducing values sit on a regular grid, so that
 their number can match or exceed the data's, in a model of their own,
 `GriddedVGP`, fitted without gradients. Work in progress: one variable, a
-Gaussian likelihood and a single `GP` node so far. The modules: `grid` (the
+scalar likelihood and a single `GP` node so far. The modules: `grid` (the
 inducing grid), `interpolation` (reading it off the grid), `prior` (the
 Kronecker-structured prior over it), `posterior` (the site posterior),
-`bo` (the Bayesian optimization), `network` (the nodes) and `model`.
+`expectations` (what a site update reads off a likelihood), `bo` (the
+Bayesian optimization), `network` (the nodes) and `model`.
 Design record: `docs/gridded-gp.md`.
 
 Saves record ``geoml.gridded.network.GP`` and
 ``geoml.gridded.model.GriddedVGP``: those paths stay importable once
 released.
 """
-from geoml.gridded import bo, grid, interpolation, posterior, prior
+from geoml.gridded import bo, expectations, grid, interpolation, posterior, prior
 from geoml.gridded.model import GriddedVGP
 from geoml.gridded.network import GP

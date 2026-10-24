@@ -22,6 +22,18 @@ Lake's 470 samples it matches the research prototype and the exact GP
 0.001 nat where the log-determinant is exact, and within the estimator's
 own error where it is estimated (`docs/gridded-gp.md`). TF32 matmuls are
 switched off when the model is built.
+* **Stage 3: `GriddedVGP` under non-Gaussian likelihoods** -- Laplace,
+Student's t, Huber, epsilon-insensitive and the probit `Bernoulli`. One site
+per measurement, saved with the model; a CVI E-step (step 0.5 after five
+warm-up sweeps) that damps to 0.1 and then hands over to a Gauss-Newton
+update when a quarter of the sites clip or the posterior keeps moving
+more; the hyperparameters searched on the site-form evidence lower bound at
+fixed sites, `train(epochs=)` alternating the two. The residual is collapsed
+into the likelihood (`gridded.expectations`), Laplace's in closed form and
+the rest on meshes graded around the noise's kink or peak where plain
+Gauss-Hermite was measured 0.2-0.5 nat off. On Walker Lake the E-step
+agrees with exact dense CVI to 0.4-0.6% in the posterior means, the
+research's figures or better.
 * **The gridded GP's iterative loops are compiled**: conjugate gradients,
 Lanczos and a blocked pivoted Cholesky (`preconditioners.
 block_pivoted_cholesky`, 16 pivots a block) as graph functions of tensors,

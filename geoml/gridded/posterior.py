@@ -101,6 +101,7 @@ class SitePosterior:
         self.n = interpolation.n_rows
         self._cholesky = None
         self._preconditioner = None
+        self._cross = None
 
     @property
     def dense(self):
@@ -132,19 +133,25 @@ class SitePosterior:
         return ([_tf.gather(i, rows) for i in w.index_by_axis],
                 [_tf.gather(x, rows) for x in w.weight_by_axis])
 
+    def cross_matrix(self):
+        """``W Σ Wᵀ`` as a dense ``[n, n]`` matrix, assembled from the
+        interpolation rows and the prior's factors, computed on first use."""
+        if self._cross is None:
+            w = self.interpolation
+            blocks = []
+            for lo in range(0, self.n, _DENSE_CHUNK):
+                index, weight = self._rows(
+                    _tf.range(lo, min(lo + _DENSE_CHUNK, self.n)))
+                blocks.append(self.prior.cross_covariance(
+                    index, weight, w.index_by_axis, w.weight_by_axis))
+            self._cross = _tf.concat(blocks, axis=0)
+        return self._cross
+
     def dense_matrix(self):
-        """``A`` as a dense ``[n, n]`` matrix, assembled from the
-        interpolation rows and the prior's factors."""
-        w = self.interpolation
-        blocks = []
-        for lo in range(0, self.n, _DENSE_CHUNK):
-            index, weight = self._rows(_tf.range(lo, min(lo + _DENSE_CHUNK,
-                                                         self.n)))
-            blocks.append(self.prior.cross_covariance(
-                index, weight, w.index_by_axis, w.weight_by_axis))
+        """``A`` as a dense ``[n, n]`` matrix."""
         sb = self.sqrt_beta
         return _tf.eye(self.n, dtype=self.prior.dtype) \
-            + sb[:, None] * _tf.concat(blocks, axis=0) * sb[None, :]
+            + sb[:, None] * self.cross_matrix() * sb[None, :]
 
     @property
     def cholesky(self):

@@ -1119,7 +1119,15 @@ M-step as ported from the research (its stall on the stochastic SLQ
 objective, E13 and E15, and its weakness past twenty dimensions); the
 E-step's fallback (Gauss-Newton converges to a different fixed point than
 CVI, with wider posteriors, E6); and a helper suggesting the grid's spacing
-from the data.
+from the data. Added 2026-10-23, when the loops were compiled
+(`docs/gridded-gp.md`, "The iterative loops compiled"): **the GPU is slower
+than the CPU on the gridded loops** -- E9 (b) predictions at 5e4 sites 73.5 s
+against 15.0, the gridded tests 169 s against 33 -- and nobody has looked at
+why: the loops' many small kernels, the sparse products, or the host
+round-trips the SLQ step doubling makes; whether XLA helps. And the blocked
+pivoted Cholesky raised the log-determinant's standard error by about half;
+a higher rank, now cheap, may win it back, and `DENSE_MAX` can rise (the
+dense route was the faster at 5000 sites).
 
 **M–L — Propagate individual realizations through the tree** (requested
 2026-09-08). What happens today: moments at every node. `_GPNode.propagate`

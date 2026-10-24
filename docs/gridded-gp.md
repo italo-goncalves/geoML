@@ -354,6 +354,70 @@ sites: 25.7 s in float32 before, 7.6 now. **The GPU is slower**: 0.7 / 21.4
 GPU pays for per launch. Not yet looked into: whether the sparse products
 or the loops' launches are the cost, and whether XLA closes the gap.
 
+### Stage 3, 2026-10-24
+
+Built: `expectations.py` -- the expected log-likelihood with the residual
+collapsed, and its derivatives by automatic differentiation, for the
+Gaussian, Laplace, Student's t, Huber, epsilon-insensitive and probit
+likelihoods (the scalar ones, as decided; vector, categorical and mixture
+likelihoods wait for stage 4) -- and in `GriddedVGP` one site per
+measurement, saved as fixed parameters, the CVI E-step with its fallbacks,
+the site-form evidence lower bound that the search maximizes at fixed
+sites, epochs of E-step and search, and predictions from the sites. The
+constant prior mean, profiled under a Gaussian, is searched under the
+others, but the probit's, whose shift is one. Tests:
+`test_gridded_expectations.py`, `test_gridded_cvi.py`.
+
+- *Plain nested Gauss-Hermite was not enough*, as the research had found:
+  against a brute-force reference it missed by up to 0.48 nat a
+  measurement on Laplace and 0.2 on Student's t where the latent is wide
+  next to the noise's kink or peak. With the research's rules -- Laplace's
+  smoothing closed, composite Gauss-Legendre meshes graded around the
+  feature for the residual where it is wider than the noise and for the
+  latent where it is wider than the smoothed feature, the
+  epsilon-insensitive one's width its epsilon -- every case is within
+  5e-4.
+- *The bound's two large terms cancel in float32.* A clipped site keeps its
+  location while its precision sits on the floor, so ``½ Σ β ỹ²`` and the
+  data term are both of order ``λ₁²/β`` and float32 lost their difference:
+  the Laplace bound came out 76 nats *above* the dense one. They are taken
+  together as ``½ (A⁻¹ b)ᵀ B½ W Σ Wᵀ λ₁``, which never forms either.
+- *The fallbacks' triggers*, first set at 5% clipped sites and three
+  growing changes in a row, fired where plain CVI converges: the warm-up's
+  rising step makes the change grow by design, and Walker's Student's t
+  converges with 5% of its sites clipped (16% at the peak, the research's
+  E6). Now a quarter of the sites, which the research's diverging runs
+  passed (96-100%) and its converging ones did not, and growth counted
+  after the warm-up only.
+- *The probit's Fisher information* overflowed in the tails, a pdf² over a
+  floored ``Φ (1 - Φ)``; it is taken in logarithms now.
+
+**The gate, E6 on Walker Lake** (`docs/benchmarks/gridded_stage3.py`,
+`figures/gridded_stage3_cpu.txt`; the research's hyperparameters, our own
+outlier draws), the gridded E-step against exact dense CVI at the data:
+
+| case | update | mean error | sd ratio | bound - dense | held-out RMSE |
+|---|---|---|---|---|---|
+| Student's t | CVI | 0.44% | 0.997 | +0.006 | 0.638 |
+| Student's t | Gauss-Newton | 1.9% | 1.152 | -6.3 | 0.639 |
+| Laplace | CVI | 0.56% | 1.000 | +0.93 | 0.640 |
+| Laplace | Gauss-Newton | 2.9% | 1.146 | -8.3 | 0.639 |
+| probit | CVI | 0.39% | 0.996 | -0.031 | |
+| probit | Gauss-Newton | 7.3% | 0.976 | -0.24 | |
+
+The research's (its own outliers): 1.3%, 1.3% and 0.5% mean errors under
+CVI, sd ratios 1.001-1.002, bounds within 0.003, +1.2 and -0.08 of dense;
+Gauss-Newton wider, sd ratios 1.07-1.09 and 0.98 for the probit. The
+exact Gaussian-likelihood GP held out: 0.703 (the research's 0.710), so the
+heavy-tailed likelihoods buy what they bought there. Gauss-Newton is the
+fallback it was meant to be -- never a clipped site -- and a looser bound
+by 6-8 nats, which is why it is not the default. None of the six runs
+reached a change of 1e-6 in 40 sweeps, as none of the research's did on
+these cases but the Student's t. On the GPU (`gridded_stage3_gpu.txt`) the
+table is the same to the third decimal; there the Laplace run's change grew
+late enough to damp it, ending where the CPU's ended, which says the growth
+trigger sits close to the rounding on that case.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is

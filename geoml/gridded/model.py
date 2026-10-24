@@ -34,6 +34,7 @@ import geoml.models as _models
 import geoml.parameter as _gpr
 import geoml.warping as _warp
 from geoml.gridded import bo as _bo
+from geoml.gridded import expectations as _ex
 from geoml.gridded import interpolation as _interp
 from geoml.gridded import network as _network
 from geoml.gridded import posterior as _post
@@ -57,6 +58,18 @@ _HYBRID_SHARE = 0.5
 
 # prediction rows whose exact variance is computed at once
 _EXACT_CHUNK = 256
+
+# the E-step: a site's starting precision, the floor a precision is
+# clipped to, the step and its warm-up (the research's defaults, its E6),
+# the damped step, the most sweeps and the change at which they stop, and
+# the share of clipped sites that calls for damping: a quarter, a share the
+# research's diverging runs passed (96-100%) and its converging ones did not
+# (Walker's Student's t converged with 5% clipped, 16% at the peak; its E6)
+SITE_START = 1e-2
+SITE_FLOOR = 1e-8
+STEP, WARM_UP, DAMPED_STEP = 0.5, 5, 0.1
+SWEEPS, SWEEP_TOLERANCE = 30, 1e-6
+CLIPPED_SHARE = 0.25
 
 
 def _zscores(warping):
@@ -111,13 +124,7 @@ class GriddedVGP(_models._GPModel):
             raise ValueError("a gridded model takes one variable, as "
                              "{name: likelihood}")
         (name, likelihood), = variables.items()
-        if type(likelihood) is not _lk.Gaussian:
-            raise NotImplementedError(
-                "a gridded model takes a Gaussian likelihood for now, not %s"
-                % type(likelihood).__name__)
-        if likelihood.size != 1:
-            raise NotImplementedError("a gridded model takes a single "
-                                      "column for now")
+        _ex.check(likelihood)
         if not isinstance(latent_network, _network.GP):
             raise TypeError("the latent network must be a geoml.gridded.GP")
         if data.n_dim != latent_network.n_dim:
@@ -129,24 +136,42 @@ class GriddedVGP(_models._GPModel):
         self.leaf = latent_network
         self._n_dim = data.n_dim
         self.dtype = _tf.float32
-        # the leaf, then the likelihood, then the mean: a save stores the
-        # parameters by registration order
-        self._register(self.leaf)
-        self._register(likelihood)
-        self._add_parameter("mean", _gpr.RealParameter(
-            0.0, -1e300, 1e300, fixed=True))
+        self._gaussian = type(likelihood) is _lk.Gaussian
+        self._warped = hasattr(likelihood, "warping")
 
         y, has_value = data.variables[name].get_measurements()
         rows = _np.all(_np.asarray(has_value) == 1.0, axis=1)
         self._rows = _np.flatnonzero(rows)
         self.y = _np.asarray(y, dtype=float)[rows]
+
+        # the leaf, then the likelihood, then the mean, then the sites: a
+        # save stores the parameters by registration order
+        self._register(self.leaf)
+        self._register(likelihood)
+        # the Gaussian objective profiles the mean out; any other searches
+        # it, but a probit, whose shift is already one
+        self._add_parameter("mean", _gpr.RealParameter(
+            0.0, -1e300, 1e300, fixed=self._gaussian or not self._warped))
+        if not self._gaussian:
+            # one site per measurement: its location times its precision,
+            # and its precision, updated by the E-step and saved with the
+            # model so that a reloaded one predicts at once
+            self._add_parameter("site_location", _gpr.RealParameter(
+                _np.zeros(len(self.y)), _np.full(len(self.y), -1e300),
+                _np.full(len(self.y), 1e300), fixed=True))
+            self._add_parameter("site_precision", _gpr.RealParameter(
+                _np.full(len(self.y), SITE_START), _np.zeros(len(self.y)),
+                _np.full(len(self.y), 1e300), fixed=True))
+
         stored = data.metadata.get("declustering")
         weights = None if stored is None \
             else _np.asarray(stored.values, dtype=float).ravel()[rows]
         likelihood.initialize(self.y, weights=weights)
-        for zscore in _zscores(likelihood.warping):
-            for parameter in zscore.parameters.values():
-                parameter.fix()
+        if self._warped:
+            for zscore in _zscores(likelihood.warping):
+                for parameter in zscore.parameters.values():
+                    parameter.fix()
+        self.e_step_log = []
 
         coordinates = _np.asarray(data.coordinates, dtype=float)[rows]
         self.leaf.build(coordinates)
@@ -210,40 +235,245 @@ class GriddedVGP(_models._GPModel):
         return [owners[id(p)] for p in self._searched()
                 for _ in range(int(_np.prod(p.shape)))]
 
-    def _marginal(self, seed):
+    def _measurements(self):
+        """The measurements as the likelihood reads them -- warped, for a
+        continuous one -- and the warping's log-Jacobian, summed."""
         likelihood = self.likelihoods[0]
+        if not self._warped:
+            return self.y[:, 0], 0.0
         likelihood.warping.refresh()
         y_warped, log_derivative = likelihood.warping.forward(self.y)
-        noise = float(_np.asarray(likelihood.parameters["noise"].get_value())
-                      .ravel()[0])
+        return _np.asarray(y_warped)[:, 0], \
+            float(_np.sum(_np.asarray(log_derivative)))
+
+    def _noise(self):
+        return float(_np.asarray(self.likelihoods[0].parameters["noise"]
+                                 .get_value()).ravel()[0])
+
+    def _marginal(self, seed):
+        y_warped, jacobian = self._measurements()
         out = _post.gaussian_marginal(
-            self.leaf.prior(self.dtype), self._interpolation,
-            _np.asarray(y_warped)[:, 0], noise, seed)
-        return out, float(_np.sum(_np.asarray(log_derivative)))
+            self.leaf.prior(self.dtype), self._interpolation, y_warped,
+            self._noise(), seed)
+        return out, jacobian
+
+    def _sites(self, prior, residual):
+        """``β`` and ``ỹ``, the sites' precisions and pseudo-observations of
+        ``φ``, in the model's precision: in closed form under a Gaussian
+        likelihood (the noise and the residual, the centred measurements),
+        as the E-step left them otherwise."""
+        if self._gaussian:
+            y_warped, _ = self._measurements()
+            mean = float(self.parameters["mean"].get_value())
+            return 1.0 / (self._noise() + residual), \
+                _tf.constant(y_warped - mean, self.dtype)
+        beta = _np.asarray(self.parameters["site_precision"].get_value())
+        location = _np.asarray(self.parameters["site_location"].get_value())
+        return _tf.constant(beta, self.dtype), \
+            _tf.constant(location / beta, self.dtype)
+
+    def _data_marginals(self, posterior, ytilde, residual):
+        """The posterior of ``φ`` at the measurements, ``(μ, v)``, float64
+        numpy: exact by the dense factor up to `posterior.DENSE_MAX` sites,
+        the prediction's hybrid estimate beyond."""
+        sb = posterior.sqrt_beta
+        if posterior.dense:
+            cross = posterior.cross_matrix()
+            chol = posterior.cholesky
+            mean = _tf.linalg.matvec(cross, sb * _tf.linalg.cholesky_solve(
+                chol, (sb * ytilde)[:, None])[:, 0])
+            half = _tf.linalg.triangular_solve(chol, sb[:, None] * cross)
+            variance = _tf.linalg.diag_part(cross) \
+                - _tf.reduce_sum(half ** 2, axis=0)
+            return _np.asarray(mean, float), \
+                _np.maximum(_np.asarray(variance, float), 0.0)
+        state = self._prediction_state(0, posterior=posterior, ytilde=ytilde)
+        coordinates = _np.asarray(self.data.coordinates,
+                                  dtype=float)[self._rows]
+        mean, variance, _, _ = self._predict_rows(state, coordinates)
+        return _np.asarray(mean, float) - state["mean"], _np.maximum(
+            _np.asarray(variance, float) - _np.asarray(residual, float), 0.0)
+
+    def _elbo(self, seed):
+        """The site-form evidence lower bound at the current parameters and
+        sites, ``sum_n E_n - sum_n E_q[log t_n] + log Z_t`` with the
+        warping's log-Jacobian, ``log Z_t = -½ [log|A| + q] + ½ sum β ỹ²``,
+        the last two taken together as ``½ (A⁻¹ b)ᵀ B½ W Σ Wᵀ λ₁``.
+
+        Returns
+        -------
+        value : float
+        standard_error : float
+            The log-determinant's, zero where it is exact.
+        converged : bool
+        """
+        y_warped, jacobian = self._measurements()
+        prior = self.leaf.prior(self.dtype)
+        residual, _ = prior.residual(self._interpolation)
+        beta, ytilde = self._sites(prior, residual)
+        posterior = _post.SitePosterior(prior, self._interpolation, beta)
+        sb = posterior.sqrt_beta
+        location = _np.asarray(self.parameters["site_location"].get_value())
+        # ½ Σ β ỹ² - ½ bᵀ A⁻¹ b, b = B½ ỹ, is ½ (A⁻¹ b)ᵀ (A - I) b and
+        # (A - I) b = B½ W Σ Wᵀ λ₁: the two huge terms a clipped site makes
+        # (a tiny precision, a location kept) never meet
+        solved, converged = posterior.solve((sb * ytilde)[:, None])
+        w = self._interpolation
+        lam = _tf.constant(location, self.dtype)
+        image = sb * w.apply(prior.matvec(w.apply_transpose(lam)))
+        half_fit = 0.5 * float(_tf.reduce_sum(solved[:, 0] * image))
+        log_det = posterior.log_determinant(seed)
+        mean, variance = self._data_marginals(posterior, ytilde, residual)
+        expected = _ex.expected_log_likelihood(
+            self.likelihoods[0], _tf.constant(y_warped),
+            _tf.constant(mean + float(self.parameters["mean"].get_value())),
+            _tf.constant(variance), _tf.cast(residual, _tf.float64))
+        beta64 = _np.asarray(beta, float)
+        sites = _np.sum(location * mean - 0.5 * beta64 * (mean ** 2
+                                                          + variance))
+        log_zt = -0.5 * log_det.value + half_fit
+        value = float(_tf.reduce_sum(expected)) - sites + log_zt + jacobian
+        return value, log_det.standard_error, converged and log_det.converged
 
     def log_likelihood(self):
-        """The log marginal likelihood at the current parameters, and its
-        standard error (zero where it is computed exactly)."""
+        """The objective at the current parameters, and its standard error
+        (zero where it is computed exactly): the log marginal likelihood
+        under a Gaussian likelihood, the evidence lower bound at the
+        current sites under any other."""
+        if not self._gaussian:
+            value, error, _ = self._elbo([self.options.seed, 0])
+            return value, error
         out, jacobian = self._marginal([self.options.seed, 0])
         return out.value + jacobian, out.log_determinant.standard_error
 
-    def train(self, evaluations=100, guard=5):
+    # ---- the E-step -----------------------------------------------------------
+    def e_step(self, sweeps=SWEEPS, tolerance=SWEEP_TOLERANCE, update="cvi"):
+        """Update the sites at fixed hyperparameters, by conjugate-
+        computation variational inference.
+
+        Each sweep reads the posterior of ``φ`` at every measurement,
+        ``N(μ_n, v_n)``, and the expected log-likelihood's derivatives there,
+        ``a_n`` and ``b_n`` (`geoml.gridded.expectations`), and moves the
+        sites' natural parameters a step towards ``(a_n - 2 b_n μ_n, b_n)``;
+        a precision below `SITE_FLOOR` is clipped to it. The step ramps up
+        over `WARM_UP` sweeps to `STEP`. Where more than `CLIPPED_SHARE` of
+        the sites clip, or the posterior moves more from one sweep to the
+        next three times running, the step drops to `DAMPED_STEP`; where
+        that fails too, the sweeps go on by the Gauss-Newton update, whose
+        precision is a Fisher information and never clips
+        (`expectations.gauss_newton_precision`). Each call appends what it
+        did to `e_step_log`.
+
+        Parameters
+        ----------
+        sweeps : int
+            The most sweeps.
+        tolerance : float
+            The largest change of a marginal's mean or variance, relative
+            to the amplitude, at which the sweeps stop.
+        update : str
+            The update to start with: ``"cvi"``, or ``"gauss-newton"`` to
+            use it throughout.
+
+        Returns
+        -------
+        dict
+            ``sweeps`` taken, ``converged``, ``update`` (``"cvi"``,
+            ``"damped"`` or ``"gauss-newton"``, the last used), ``clipped``
+            sites at the last sweep, and ``change``, the last sweep's.
+        """
+        if self._gaussian:
+            return {"sweeps": 0, "converged": True, "update": "closed form",
+                    "clipped": 0, "change": 0.0}
+        likelihood = self.likelihoods[0]
+        y_warped, _ = self._measurements()
+        y = _tf.constant(y_warped)
+        offset = float(self.parameters["mean"].get_value())
+        prior = self.leaf.prior(self.dtype)
+        residual, _ = prior.residual(self._interpolation)
+        tau2 = _tf.cast(residual, _tf.float64)
+        scale = max(1.0, prior.amplitude)
+        location = _np.asarray(self.parameters["site_location"].get_value())
+        beta = _np.asarray(self.parameters["site_precision"].get_value())
+        if update not in ("cvi", "gauss-newton"):
+            raise ValueError("update must be 'cvi' or 'gauss-newton'")
+        growing, previous, last = 0, _np.inf, None
+        change = _np.inf
+        clipped, converged, taken = 0, False, 0
+        for sweep in range(sweeps):
+            posterior = _post.SitePosterior(prior, self._interpolation,
+                                            _tf.constant(beta, self.dtype))
+            mean, variance = self._data_marginals(
+                posterior, _tf.constant(location / beta, self.dtype),
+                residual)
+            if last is not None:
+                change = max(_np.max(_np.abs(mean - last[0])),
+                             _np.max(_np.abs(variance - last[1]))) / scale
+                if change < tolerance:
+                    converged = True
+                    break
+                # the warm-up's growing step makes the change grow by design
+                warmed = sweep > WARM_UP or update != "cvi"
+                growing = growing + 1 if warmed and change > previous else 0
+                previous = change
+            last = (mean, variance)
+            mu = _tf.constant(mean + offset)
+            var = _tf.constant(variance)
+            _, a, b = _ex.site_derivatives(likelihood, y, mu, var, tau2)
+            a, b = _np.asarray(a), _np.asarray(b)
+            if update == "gauss-newton":
+                precision = _np.asarray(_ex.gauss_newton_precision(
+                    likelihood, mu, var, tau2))
+                targets = (a + precision * mean, -0.5 * precision)
+            else:
+                targets = (a - 2.0 * b * mean, b)
+            step = DAMPED_STEP if update == "damped" else \
+                STEP * min(1.0, (sweep + 1) / (WARM_UP + 1))
+            if update == "gauss-newton":
+                step = DAMPED_STEP
+            location = (1.0 - step) * location + step * targets[0]
+            raw = -2.0 * ((1.0 - step) * (-0.5 * beta) + step * targets[1])
+            clipped = int(_np.sum(raw < SITE_FLOOR))
+            beta = _np.maximum(raw, SITE_FLOOR)
+            taken = sweep + 1
+            if clipped > CLIPPED_SHARE * len(beta) or growing >= 3:
+                if update == "cvi":
+                    update = "damped"
+                elif update == "damped":
+                    update = "gauss-newton"
+                growing, previous = 0, _np.inf
+        self.parameters["site_location"].set_value(location)
+        self.parameters["site_precision"].set_value(beta)
+        record = {"sweeps": taken, "converged": converged, "update": update,
+                  "clipped": clipped, "change": float(change)}
+        self.e_step_log.append(record)
+        return record
+
+    def train(self, evaluations=100, guard=5, epochs=3):
         """Search the hyperparameters by Bayesian optimization.
 
-        Each evaluation is the log marginal likelihood at one candidate; a
-        candidate whose solve did not converge counts as having failed. The
-        search starts where the parameters stand, and ends at the evaluated
-        point the search's surrogate rates best, checked against the next
-        best with independent probes when the likelihood is estimated (see
-        `geoml.gridded.bo.maximize`).
+        Under a Gaussian likelihood each evaluation is the log marginal
+        likelihood at one candidate, the sites following in closed form.
+        Under any other, ``epochs`` times: the sites are updated (`e_step`)
+        and the hyperparameters searched with the sites held, each
+        evaluation the evidence lower bound; a last E-step follows. A
+        candidate whose solve did not converge counts as having failed.
+        Each search starts where the parameters stand, and ends at the
+        evaluated point the search's surrogate rates best, checked against
+        the next best with independent probes when the objective is
+        estimated (see `geoml.gridded.bo.maximize`).
 
         Parameters
         ----------
         evaluations : int
-            Evaluations of the likelihood, the first design included.
+            Evaluations of the objective per search, the first design
+            included.
         guard : int
-            Points re-evaluated with independent probes; ignored where every
-            log-determinant is exact.
+            Points re-evaluated with independent probes; ignored where the
+            objective is exact.
+        epochs : int
+            Searches, each after an E-step; ignored under a Gaussian
+            likelihood.
 
         Warns
         -----
@@ -251,6 +481,20 @@ class GriddedVGP(_models._GPModel):
             Where the chosen point lies on the edge of the searched box,
             naming the parameter: the likelihood wants it further.
         """
+        epochs = 1 if self._gaussian else int(epochs)
+        total = epochs * evaluations
+        with _progress.reporting("train", total, "evaluation") as report:
+            for epoch in range(epochs):
+                if not self._gaussian:
+                    self.e_step()
+                self._search(evaluations, guard, report,
+                             epoch * evaluations)
+            if not self._gaussian:
+                self.e_step()
+        if self.options.verbose:
+            print("\n")
+
+    def _search(self, evaluations, guard, report, offset):
         call = self._train_calls
         self._train_calls += 1
         exact = self._interpolation.n_rows <= _post.DENSE_MAX
@@ -260,32 +504,34 @@ class GriddedVGP(_models._GPModel):
 
         def objective(theta, independent):
             self._set_theta(theta)
+            seed = [self.options.seed, 2 * call + 1 + int(independent)]
             try:
-                out, jacobian = self._marginal(
-                    [self.options.seed, 2 * call + 1 + int(independent)])
+                if self._gaussian:
+                    out, jacobian = self._marginal(seed)
+                    value = out.value + jacobian
+                    error = out.log_determinant.standard_error
+                    converged = out.converged
+                else:
+                    value, error, converged = self._elbo(seed)
             except _tf.errors.InvalidArgumentError:
                 return -_np.inf, 0.0
-            if not out.converged or not _np.isfinite(out.value):
+            if not converged or not _np.isfinite(value):
                 return -_np.inf, 0.0
-            return out.value + jacobian, out.log_determinant.standard_error
+            return value, error
 
-        with _progress.reporting("train", evaluations, "evaluation") \
-                as report:
-            def callback(done, value):
-                self.training_log.append(value)
-                if self.options.verbose:
-                    print("\rEvaluation %d | log likelihood: %s"
-                          % (done, value), end="")
-                report(done, bound=value)
+        def callback(done, value):
+            self.training_log.append(value)
+            if self.options.verbose:
+                print("\rEvaluation %d | objective: %s"
+                      % (offset + done, value), end="")
+            report(offset + done, bound=value)
 
-            choice = _bo.maximize(objective, start, box, evaluations, rng,
-                                  guard=0 if exact else guard,
-                                  callback=callback)
-        if self.options.verbose:
-            print("\n")
+        choice = _bo.maximize(objective, start, box, evaluations, rng,
+                              guard=0 if exact else guard, callback=callback)
         self._set_theta(choice.x)
-        out, _ = self._marginal([self.options.seed, 2 * call + 1])
-        self.parameters["mean"].set_value(out.mean)
+        if self._gaussian:
+            out, _ = self._marginal([self.options.seed, 2 * call + 1])
+            self.parameters["mean"].set_value(out.mean)
         edge = (_np.isclose(choice.x, box[:, 0]) | _np.isclose(
             choice.x, box[:, 1])) & (box[:, 1] > box[:, 0])
         for i in _np.flatnonzero(edge):
@@ -328,38 +574,40 @@ class GriddedVGP(_models._GPModel):
             centred, _tf.constant(frequencies, self.dtype),
             _tf.constant(weights, self.dtype))
 
-    def _prediction_state(self, n_sim):
+    def _prediction_state(self, n_sim, posterior=None, ytilde=None):
         """Everything a batch reads, solved once: the posterior mean on the
         grid, each draw's correction on the grid, and the variance's
         caches. Realization ``s`` at ``x*`` is ``μ + w*ᵀ (m - h_s) +
         f_s(x*)``, Matheron's rule with the prior draw ``f_s`` from random
         Fourier features and ``h_s`` the grid image of ``A⁻¹ b_s``,
-        ``b_s = ε_s + B½ f_s(X) ~ N(0, A)``."""
-        likelihood = self.likelihoods[0]
-        likelihood.warping.refresh()
-        y_warped = _np.asarray(likelihood.warping.forward(self.y)[0])[:, 0]
-        noise = float(_np.asarray(likelihood.parameters["noise"].get_value())
-                      .ravel()[0])
+        ``b_s = B½ (f_s(X) + ε_s) ~ N(0, A)``. ``posterior`` and ``ytilde``
+        override the model's own sites (the E-step's large-n marginals)."""
         mean = float(self.parameters["mean"].get_value())
-        prior = self.leaf.prior(self.dtype)
+        if posterior is None:
+            prior = self.leaf.prior(self.dtype)
+            residual, _ = prior.residual(self._interpolation)
+            beta, ytilde = self._sites(prior, residual)
+            posterior = _post.SitePosterior(prior, self._interpolation, beta)
+        else:
+            prior = posterior.prior
+            residual, _ = prior.residual(self._interpolation)
         w = self._interpolation
-        residual, _ = prior.residual(w)
-        posterior = _post.SitePosterior(prior, w, 1.0 / (noise + residual))
         sb = posterior.sqrt_beta
         dense = posterior.dense
         n_draws = n_sim + (0 if dense else VARIANCE_DRAWS)
-        frequencies, weights = self._features(n_draws, prior)
+        frequencies, weights = self._features(max(n_draws, 1), prior)
         at_data = self._prior_draws(
             self.leaf.to_frame(_np.asarray(self.data.coordinates,
                                            dtype=float)[self._rows]),
-            frequencies, weights, prior.amplitude)
-        # the measurement noise alone: the residual is in the prior draw,
-        # which reads the kernel at every scale, so that b_s has A's
-        # covariance, B⁻¹ = noise + τ²
-        noise_draws = _np.sqrt(noise) * _tf.random.stateless_normal(
+            frequencies, weights, prior.amplitude)[:, :n_draws]
+        # what a site says beyond the residual, which the prior draw already
+        # carries at every scale, so that b_s has A's covariance: the noise
+        # under a Gaussian likelihood, B⁻¹ = noise + τ²
+        spread = _tf.sqrt(_tf.maximum(1.0 / sb ** 2 - residual, 0.0))
+        noise_draws = spread[:, None] * _tf.random.stateless_normal(
             [posterior.n, n_draws],
             [self.options.seed, _zlib.crc32(b"site noise")], dtype=self.dtype)
-        b0 = sb * _tf.constant(y_warped - mean, self.dtype)
+        b0 = sb * ytilde
         rhs = _tf.concat([b0[:, None], sb[:, None] * (at_data + noise_draws)],
                          axis=1)
         solved, converged = posterior.solve(rhs)
@@ -394,7 +642,7 @@ class GriddedVGP(_models._GPModel):
         corrections = w.apply(state["grid_draws"])
         at_x = self._prior_draws(frame, state["frequencies"],
                                  state["weights"], prior.amplitude)
-        deviations = at_x - corrections
+        deviations = at_x[:, :corrections.shape[1]] - corrections
         realizations = mean[:, None] + deviations[:, :n_sim]
         variance_prior = prior.amplitude ** 2
         if "grid_root" not in state:

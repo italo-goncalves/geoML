@@ -1,0 +1,12 @@
+## E6 on Walker Lake: gridded E-step against dense CVI
+
+| case | started | sweeps | last update | clipped | mean rel. RMS | sd ratio | ELBO | - dense | held-out RMSE | s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Student's t | cvi | 40* | cvi | 30 | 0.0044 | 0.997 | -604.824 | 0.006 | 0.638 | 21.3 |
+| Student's t | gauss-newton | 40* | gauss-newton | 0 | 0.0187 | 1.152 | -611.163 | -6.332 | 0.639 | 14.8 |
+| Laplace | cvi | 40* | damped | 11 | 0.0056 | 1.000 | -629.938 | 0.930 | 0.640 | 4.1 |
+| Laplace | gauss-newton | 40* | gauss-newton | 0 | 0.0290 | 1.146 | -639.169 | -8.300 | 0.639 | 3.9 |
+| probit | cvi | 40* | cvi | 0 | 0.0039 | 0.996 | -201.990 | -0.031 |  | 2.2 |
+| probit | gauss-newton | 40* | gauss-newton | 0 | 0.0729 | 0.976 | -202.197 | -0.239 |  | 2.4 |
+
+* not converged to a change of 1e-6. Exact Gaussian-likelihood GP, held-out RMSE 0.703.
