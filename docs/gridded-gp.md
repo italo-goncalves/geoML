@@ -319,6 +319,40 @@ the CPU and the GPU. The gates (`docs/benchmarks/gridded_stage2.py`,
   research's E15: rank 0.5 n gave a standard error of about one nat). On
   the way: the dense route was faster than the estimate at 5000 sites (4 s
   against 10-16), so `DENSE_MAX` can rise.
+  **Decided 2026-10-23: float32 stays, and the 0.1-nat bound is retired
+  for estimated log-determinants**; a float32 estimate must sit within the
+  estimator's own standard error of the exact value, and the dense route
+  keeps the 0.1 nat.
+
+### The iterative loops compiled, 2026-10-23
+
+A prediction at 20 000 sites took 39.5 s on the CPU: 19.7 in the pivoted
+Cholesky, run eagerly a pivot at a time, 16.5 in the random-feature draws,
+taken in NumPy float64 a draw at a time, the conjugate gradients and
+Lanczos under three. Now conjugate gradients, Lanczos and the pivoted
+Cholesky are `tf.function`s of the operator's tensors -- the prior's
+factors, the mixture weights, the amplitude, ``W`` and ``B½``, never a
+closure -- so a new parameter value reuses the trace and only a new shape
+retraces; the features are one compiled `map_fn` in float32, the
+locations centred on the grid first. Two findings on the way. Compiling
+the greedy pivoted Cholesky alone left 8 s: each pivot reads the factor
+built so far, O(n rank²) in all, and neither writing it in place nor
+reading only the rows written changed that. `block_pivoted_cholesky`
+takes 16 pivots at a time, reading the factor once per block with one 2-D
+matrix product and eliminating within the block (8.1 s to 1.9), at the
+price of a somewhat weaker preconditioner: the log-determinant's standard
+error rose from 1.0 to 1.6 nats at 5000 sites and from 3.5 to 5.0 at
+20 000. And a sparse product's static shape is lost in a graph, which a
+loop's state cannot have (`posterior._apply` restores it).
+
+E9 (b), prediction seconds at 1e3 / 5e3 / 2e4 / 5e4 sites, the scores
+unchanged: before 1.7 / 17.4 / 38.4 / 79.2 on the CPU, now **1.5 / 2.7 / 6.1
+/ 15.0** (the research's 1.3 / 2.6 / 10.2 / 25.4). The objective at 20 000
+sites: 25.7 s in float32 before, 7.6 now. **The GPU is slower**: 0.7 / 21.4
+/ 30.0 / 73.5 s (`figures/gridded_stage2_e9b_gpu.txt`), and the tests take
+169 s there against 33 -- the loops' steps are many small kernels, which a
+GPU pays for per launch. Not yet looked into: whether the sparse products
+or the loops' launches are the cost, and whether XLA closes the gap.
 
 ## What changes in geoML's rules
 

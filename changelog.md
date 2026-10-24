@@ -22,6 +22,13 @@ Lake's 470 samples it matches the research prototype and the exact GP
 0.001 nat where the log-determinant is exact, and within the estimator's
 own error where it is estimated (`docs/gridded-gp.md`). TF32 matmuls are
 switched off when the model is built.
+* **The gridded GP's iterative loops are compiled**: conjugate gradients,
+Lanczos and a blocked pivoted Cholesky (`preconditioners.
+block_pivoted_cholesky`, 16 pivots a block) as graph functions of tensors,
+and the random features in float32. On the CPU a prediction at 5e4 sites
+takes 15 s, from 79, and the objective at 2e4 sites 7.6 s, from 25.7; the
+blocked preconditioner raises the log-determinant's standard error by about
+half. The GPU is slower than the CPU on these loops.
 * **TensorFlow 2.20's float32 batched matmul is wrong on the CPU** past a
 contraction of about 16 400 (oneDNN; order-one errors or NaN, no
 warning). The gridded code contracts long axes with 2-D matmuls or

@@ -85,21 +85,101 @@ def pivoted_cholesky(diagonal, row, rank, tolerance=1e-12):
         top = _tf.reduce_max(d)
         return (top > tolerance * largest) & (top > 0.0)
 
-    def body(m, d, factor, pivots):
+    # the factor is held transposed, ``[rank, n]``, a new column written as
+    # a row; each step reads the m rows written so far, which makes the
+    # whole O(n rank²) -- `block_pivoted_cholesky` reads it once a block
+    def body(m, d, factor_t, pivots):
         i = _tf.argmax(d, output_type=_tf.int32)
-        column = (row(i) - _tf.linalg.matvec(factor, factor[i])) \
+        done = factor_t[:m]
+        column = (row(i) - _tf.linalg.matvec(done, done[:, i],
+                                             transpose_a=True)) \
             / _tf.sqrt(d[i])
-        slot = _tf.one_hot(m, rank, dtype=dtype)
-        factor = factor + column[:, None] * slot[None, :]
-        d = (d - column ** 2) * (1.0 - _tf.one_hot(i, n, dtype=dtype))
-        pivots = pivots + _tf.one_hot(m, rank, dtype=_tf.int32) * i
-        return m + 1, d, factor, pivots
+        factor_t = _tf.tensor_scatter_nd_update(factor_t, [[m]],
+                                                column[None, :])
+        d = _tf.tensor_scatter_nd_update(d - column ** 2, [[i]],
+                                         _tf.zeros([1], dtype))
+        pivots = _tf.tensor_scatter_nd_update(pivots, [[m]], [i])
+        return m + 1, d, factor_t, pivots
 
-    state = (_tf.constant(0), diagonal, _tf.zeros([n, rank], dtype),
+    state = (_tf.constant(0), diagonal, _tf.zeros([rank, n], dtype),
              _tf.zeros([rank], _tf.int32))
-    m, d, factor, pivots = _tf.while_loop(cond, body, state,
-                                          maximum_iterations=rank)
-    return PivotedCholesky(factor=factor[:, :m], pivots=pivots[:m], rank=m,
+    m, d, factor_t, pivots = _tf.while_loop(cond, body, state,
+                                            maximum_iterations=rank)
+    return PivotedCholesky(factor=_tf.transpose(factor_t[:m]),
+                           pivots=pivots[:m], rank=m,
+                           residual_trace=_tf.reduce_sum(
+                               _tf.maximum(d, 0.0)))
+
+
+def block_pivoted_cholesky(diagonal, rows, rank, block=16,
+                           tolerance=1e-12):
+    """Pivoted Cholesky taking ``block`` pivots at a time.
+
+    Each block takes the largest residual diagonal entries as its pivots,
+    reads their rows of ``K`` at once and removes what the factor already
+    explains with one matrix product, then eliminates within the block one
+    pivot after another, a pivot whose residual has fallen to the tolerance
+    giving a column of zeros. The pivots differ from the greedy order's
+    where a block's later pivots are explained by its earlier ones, which
+    is what the elimination catches; the factor is read once per block
+    rather than once per pivot.
+
+    Parameters
+    ----------
+    diagonal : Tensor
+        ``[n]``, the diagonal of ``K``, with static ``n``.
+    rows : callable
+        ``I -> K[I, :]``, ``[b, n]`` for a vector of ``b`` indices.
+    rank : int
+        The most columns, a multiple of ``block``.
+    block : int
+    tolerance : float
+
+    Returns
+    -------
+    PivotedCholesky
+        Its factor may hold columns of zeros, harmless to a preconditioner.
+    """
+    n = int(diagonal.shape[0])
+    block = int(min(block, n))
+    rank = int(min(rank, n)) // block * block
+    dtype = diagonal.dtype
+    largest = _tf.reduce_max(diagonal)
+    floor = tolerance * largest
+
+    def cond(m, d, factor_t, pivots):
+        top = _tf.reduce_max(d)
+        return (top > floor) & (top > 0.0)
+
+    def body(m, d, factor_t, pivots):
+        index = _tf.math.top_k(d, block).indices
+        done = factor_t[:m]
+        residual = rows(index) - _tf.matmul(
+            _tf.gather(done, index, axis=1), done, transpose_a=True)
+        columns = []
+        for j in range(block):
+            for c in columns:
+                residual = _tf.tensor_scatter_nd_sub(
+                    residual, [[j]], (_tf.gather(c, index[j]) * c)[None, :])
+            pivot = residual[j, index[j]]
+            valid = pivot > floor
+            columns.append(_tf.where(valid, residual[j] / _tf.sqrt(
+                _tf.maximum(pivot, floor)), _tf.zeros([n], dtype)))
+        new = _tf.stack(columns)
+        d = d - _tf.reduce_sum(new ** 2, axis=0)
+        d = _tf.tensor_scatter_nd_update(d, index[:, None],
+                                         _tf.zeros([block], dtype))
+        at = m + _tf.range(block)
+        factor_t = _tf.tensor_scatter_nd_update(factor_t, at[:, None], new)
+        pivots = _tf.tensor_scatter_nd_update(pivots, at[:, None], index)
+        return m + block, d, factor_t, pivots
+
+    state = (_tf.constant(0), diagonal, _tf.zeros([rank, n], dtype),
+             _tf.zeros([rank], _tf.int32))
+    m, d, factor_t, pivots = _tf.while_loop(cond, body, state,
+                                            maximum_iterations=rank // block)
+    return PivotedCholesky(factor=_tf.transpose(factor_t[:m]),
+                           pivots=pivots[:m], rank=m,
                            residual_trace=_tf.reduce_sum(
                                _tf.maximum(d, 0.0)))
 

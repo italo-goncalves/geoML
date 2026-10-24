@@ -37,6 +37,8 @@ from typing import NamedTuple
 import numpy as _np
 import tensorflow as _tf
 
+from geoml.gridded import prior as _prior
+from geoml.math.linalg import kronecker as _kron
 from geoml.math.linalg import krylov as _krylov
 from geoml.math.linalg import preconditioners as _pre
 
@@ -105,11 +107,25 @@ class SitePosterior:
         """Whether the matrix is formed and factorized."""
         return self.n <= DENSE_MAX
 
+    def _operator(self):
+        # A as tensors alone, for the compiled loops
+        prior = self.prior
+        return (tuple(prior.factors), prior.weights,
+                _tf.constant(prior.amplitude, prior.dtype),
+                self.interpolation.matrix, self.sqrt_beta)
+
+    def _preconditioner_state(self):
+        pre = self.preconditioner
+        return (pre.factor, pre.capacitance_cholesky, pre.shift)
+
     def matvec(self, v):
         """``A V`` for ``V`` of shape ``[n, t]``."""
-        sb = self.sqrt_beta[:, None]
-        w = self.interpolation
-        return v + sb * w.apply(self.prior.matvec(w.apply_transpose(sb * v)))
+        return _apply(self._operator(), v)
+
+    def lanczos(self, start, steps):
+        """`krylov.lanczos` on ``A``, compiled, from ``start`` ``[n, s]``."""
+        return _krylov.LanczosResult(*_site_lanczos(
+            self._operator(), None, start, int(steps)))
 
     def _rows(self, rows):
         w = self.interpolation
@@ -143,16 +159,15 @@ class SitePosterior:
         ``A - I = B½ W Σ Wᵀ B½``, computed on first use."""
         if self._preconditioner is None:
             w = self.interpolation
+            prior = self.prior
             sb = self.sqrt_beta
-            diagonal = sb ** 2 * self.prior.row_quadratic_form(w)
-
-            def row(i):
-                index, weight = self._rows(i[None])
-                return sb[i] * sb * self.prior.cross_covariance(
-                    index, weight, w.index_by_axis, w.weight_by_axis)[0]
-
+            diagonal = sb ** 2 * prior.row_quadratic_form(w)
             rank = min(PRECONDITIONER_RANK, self.n // 4)
-            factor = _pre.pivoted_cholesky(diagonal, row, rank).factor
+            factor = _site_pivoted_cholesky(
+                tuple(prior.factors), prior.weights,
+                _tf.constant(prior.amplitude, prior.dtype),
+                tuple(w.index_by_axis), tuple(w.weight_by_axis), sb, diagonal,
+                rank)
             self._preconditioner = _pre.LowRankPreconditioner(factor, 1.0)
         return self._preconditioner
 
@@ -168,10 +183,10 @@ class SitePosterior:
         """
         if self.dense:
             return _tf.linalg.cholesky_solve(self.cholesky, b), True
-        x, info = _krylov.conjugate_gradients(
-            self.matvec, b, preconditioner=self.preconditioner.solve,
-            max_iterations=max_iterations)
-        return x, bool(_np.all(info.converged.numpy()))
+        x, converged = _site_cg(self._operator(),
+                                self._preconditioner_state(), b,
+                                int(max_iterations))
+        return x, bool(_np.all(converged.numpy()))
 
     def log_determinant(self, seed):
         """``log|A|``: the Cholesky's when dense, otherwise preconditioned
@@ -199,9 +214,10 @@ class SitePosterior:
             _tf.random.stateless_normal([self.n, SLQ_PROBES],
                                         [seed[0], seed[1] + 1], dtype=dtype))
         steps = min(SLQ_STEPS, self.n)
+        operator, pre_state = self._operator(), self._preconditioner_state()
         while True:
-            result = _krylov.lanczos(self.matvec, probes, steps,
-                                     preconditioner=pre.solve)
+            result = _krylov.LanczosResult(*_site_lanczos(
+                operator, pre_state, probes, steps))
             full = self.n * _quadrature(result, steps) + pre.logdet
             half = self.n * _quadrature(result, steps // 2) + pre.logdet
             values = full.numpy().astype(_np.float64)
@@ -215,6 +231,64 @@ class SitePosterior:
                                       standard_error, steps, "slq",
                                       exhausted or stable)
             steps = min(2 * steps, SLQ_MAX_STEPS, self.n)
+
+
+def _apply(operator, v):
+    # A V = V + B½ W Σ Wᵀ B½ V
+    factors, weights, amplitude, matrix, sb = operator
+    sb = sb[:, None]
+    u = _tf.sparse.sparse_dense_matmul(matrix, sb * v, adjoint_a=True)
+    k = 0.0
+    for q in range(int(weights.shape[0])):
+        k = k + weights[q] * _kron.kron_matvec([f[q] for f in factors], u)
+    out = _tf.sparse.sparse_dense_matmul(matrix, amplitude ** 2 * k)
+    # a sparse product's static shape is lost in a graph, which a loop's
+    # state cannot have
+    return v + sb * _tf.ensure_shape(out, v.shape)
+
+
+def _apply_preconditioner(state, v):
+    # P⁻¹ V by Woodbury, as `LowRankPreconditioner.solve`
+    factor, chol, shift = state
+    if chol is None:
+        return v / shift
+    coefficients = _tf.linalg.cholesky_solve(
+        chol, _tf.matmul(factor, v, transpose_a=True))
+    return (v - _tf.matmul(factor, coefficients)) / shift
+
+
+@_tf.function
+def _site_cg(operator, pre, rhs, max_iterations):
+    x, info = _krylov.conjugate_gradients(
+        lambda v: _apply(operator, v), rhs,
+        preconditioner=lambda v: _apply_preconditioner(pre, v),
+        max_iterations=max_iterations)
+    return x, info.converged
+
+
+@_tf.function
+def _site_lanczos(operator, pre, start, steps):
+    return tuple(_krylov.lanczos(
+        lambda v: _apply(operator, v), start, steps,
+        preconditioner=None if pre is None
+        else (lambda v: _apply_preconditioner(pre, v))))
+
+
+@_tf.function
+def _site_pivoted_cholesky(factors, weights, amplitude, index, weight,
+                           sqrt_beta, diagonal, rank):
+    # the preconditioner's factor in one graph: a block of pivots' rows of
+    # B½ W Σ Wᵀ B½ read from the prior's factors, every argument a tensor
+    # (but the rank), so new parameter values reuse the trace; the shapes
+    # stay static, the loop's buffers being sized by them
+    def rows(chosen):
+        index_i = [_tf.gather(x, chosen) for x in index]
+        weight_i = [_tf.gather(x, chosen) for x in weight]
+        return _tf.gather(sqrt_beta, chosen)[:, None] * sqrt_beta[None, :] \
+            * _prior.cross_covariance(factors, weights, amplitude, index_i,
+                                      weight_i, index, weight)
+
+    return _pre.block_pivoted_cholesky(diagonal, rows, rank).factor
 
 
 class GaussianMarginal(NamedTuple):

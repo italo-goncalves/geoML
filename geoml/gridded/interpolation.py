@@ -143,6 +143,11 @@ class Interpolation:
         self._squared = _tf.sparse.map_values(_tf.square, self._matrix)
 
     @property
+    def matrix(self):
+        """``W`` as a `tf.sparse.SparseTensor`, ``[N, U]``."""
+        return self._matrix
+
+    @property
     def n_rows(self):
         """Number of locations."""
         return int(self.index.shape[0])

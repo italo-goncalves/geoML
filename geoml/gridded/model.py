@@ -320,19 +320,13 @@ class GriddedVGP(_models._GPModel):
 
     def _prior_draws(self, frame, frequencies, weights, amplitude):
         """The prior draws at locations in the node's frame, ``[n,
-        n_draws]``. The phases are taken in float64 about the grid's origin,
-        the rest in the model's precision."""
-        centred = frame - self.leaf.grid.origin
-        draws = []
-        for s in range(frequencies.shape[0]):
-            phase = centred @ frequencies[s].T
-            basis = _tf.concat([_tf.cos(_tf.constant(phase, self.dtype)),
-                                _tf.sin(_tf.constant(phase, self.dtype))],
-                               axis=1)
-            coefficients = _tf.constant(_np.concatenate(
-                [weights[s, :, 0], weights[s, :, 1]]), self.dtype)
-            draws.append(_tf.linalg.matvec(basis, coefficients))
-        return amplitude / _np.sqrt(FEATURES) * _tf.stack(draws, axis=1)
+        n_draws]``. The locations are centred on the grid in float64 before
+        anything is cast, which keeps every phase within the grid's extent
+        times a frequency."""
+        centred = _tf.constant(frame - self.leaf.grid.origin, self.dtype)
+        return amplitude / _np.sqrt(FEATURES) * _fourier_draws(
+            centred, _tf.constant(frequencies, self.dtype),
+            _tf.constant(weights, self.dtype))
 
     def _prediction_state(self, n_sim):
         """Everything a batch reads, solved once: the posterior mean on the
@@ -503,10 +497,23 @@ class GriddedVGP(_models._GPModel):
                            "edge (up to %.1f%% of a batch)" % (100 * clamped))
 
 
+@_tf.function(reduce_retracing=True)
+def _fourier_draws(centred, frequencies, weights):
+    # one draw at a time, ``[n, draws]``: sum_f a_f cos(ω_f·x) + b_f sin(ω_f·x)
+    def draw(arguments):
+        omega, w = arguments
+        phase = _tf.matmul(centred, omega, transpose_b=True)
+        return _tf.linalg.matvec(_tf.cos(phase), w[:, 0]) \
+            + _tf.linalg.matvec(_tf.sin(phase), w[:, 1])
+
+    return _tf.transpose(_tf.map_fn(
+        draw, (frequencies, weights),
+        fn_output_signature=_tf.TensorSpec([None], centred.dtype)))
+
+
 def _krylov_basis(posterior, start):
     """A Lanczos basis of ``A`` from ``start``: ``(Q, alpha, beta)``."""
-    result = _post._krylov.lanczos(posterior.matvec, start[:, None],
-                                   VARIANCE_STEPS)
+    result = posterior.lanczos(start[:, None], VARIANCE_STEPS)
     taken = int(result.steps_taken.numpy()[0])
     return (result.basis[:, :taken, 0], result.alpha[:taken, 0],
             result.beta[:max(taken - 1, 0), 0])

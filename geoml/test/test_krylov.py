@@ -196,6 +196,24 @@ def test_the_pivoted_cholesky_is_the_prototypes():
                                rtol=1e-8)
 
 
+@pytest.mark.parametrize("dtype", [tf.float64, tf.float32])
+def test_the_blocked_pivoted_cholesky_is_as_good_as_the_greedy_one(dtype):
+    k = tf.constant(FIXTURES["preconditioner/k"], dtype)
+    diagonal = tf.linalg.diag_part(k)
+    greedy = preconditioners.pivoted_cholesky(diagonal, lambda i: k[i], 16)
+    blocked = preconditioners.block_pivoted_cholesky(
+        diagonal, lambda rows: tf.gather(k, rows), 16, block=4)
+    f = blocked.factor.numpy().astype(np.float64)
+    trace = np.trace(FIXTURES["preconditioner/k"] - f @ f.T)
+    assert np.isclose(float(blocked.residual_trace), trace, rtol=1e-3,
+                      atol=1e-4)
+    assert float(blocked.residual_trace) \
+        <= 1.5 * float(greedy.residual_trace) + 1e-6
+    # a factor of a positive semi-definite approximation from below
+    assert np.linalg.eigvalsh(FIXTURES["preconditioner/k"] - f @ f.T).min() \
+        > -1e-4
+
+
 def test_the_preconditioner_is_the_prototypes():
     factor = tf.constant(FIXTURES["preconditioner/factor"])
     pre = preconditioners.LowRankPreconditioner(factor, 0.1)

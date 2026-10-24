@@ -69,6 +69,22 @@ def kernel_mixture(kernel):
         "Matern52 kernel, not %s" % type(kernel).__name__)
 
 
+def cross_covariance(factors, weights, amplitude, index_a, weight_a,
+                     index_b, weight_b):
+    """`KroneckerPrior.cross_covariance` as a function of tensors alone, for
+    the compiled loops that read it (``factors`` the prior's, ``weights``
+    the mixture's, ``amplitude`` a scalar tensor)."""
+    form = 1.0
+    for d in range(len(factors)):
+        rows = _tf.gather(factors[d], index_a[d], axis=1)
+        half = _tf.reduce_sum(rows * weight_a[d][None, :, :, None], axis=2)
+        columns = _tf.gather(half, index_b[d], axis=2)
+        form = form * _tf.reduce_sum(
+            columns * weight_b[d][None, None, :, :], axis=3)
+    return amplitude ** 2 * _tf.reduce_sum(weights[:, None, None] * form,
+                                           axis=0)
+
+
 class ResidualReport(NamedTuple):
     """What `KroneckerPrior.residual` clipped.
 
@@ -244,15 +260,9 @@ class KroneckerPrior:
         Tensor
             ``[n_a, n_b]``.
         """
-        form = 1.0
-        for d in range(self.grid.n_dim):
-            rows = _tf.gather(self.factors[d], index_a[d], axis=1)
-            half = _tf.reduce_sum(rows * weight_a[d][None, :, :, None], axis=2)
-            columns = _tf.gather(half, index_b[d], axis=2)
-            form = form * _tf.reduce_sum(
-                columns * weight_b[d][None, None, :, :], axis=3)
-        return self.amplitude ** 2 * _tf.reduce_sum(
-            self.weights[:, None, None] * form, axis=0)
+        return cross_covariance(self.factors, self.weights,
+                                _tf.constant(self.amplitude, self.dtype),
+                                index_a, weight_a, index_b, weight_b)
 
     def residual(self, interpolation):
         """The variance the interpolation cannot represent,
