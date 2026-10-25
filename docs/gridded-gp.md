@@ -549,7 +549,8 @@ Built:
   (`_sparse_cross`), and the prior their quadratic forms pair of
   neighbours by pair (`_hidden_quadratic_form`).
 - *Realization-wise propagation* (`GriddedVGP._forward`): each hidden
-  node's posterior from its grid sites, drawn `REALIZATIONS` (4) times by
+  node's posterior from its grid sites, drawn `REALIZATIONS` times (8,
+  raised from 4 after the measurement below; the gate ran at 4) by
   the same random Fourier features and Matheron correction as the leaf's,
   at the coordinate grid's points; a node reading it is read once per
   draw, its sites shared across the draws at a weight of one over their
@@ -557,7 +558,7 @@ Built:
   the hidden values interpolated there, so a realization carries the
   residual as a correlated field, as the shallow ones do. A prediction
   mixes the draws by the law of total variance; realization ``k`` reads
-  hidden draw ``k`` modulo four.
+  hidden draw ``k`` modulo their number.
 - *Grid sites* updated with the leaf's sites in each E-step sweep, towards
   the diagonal of the Gauss-Newton matrix: ``g = Σ Wᵀ a J``,
   ``h = Σ (W∘W)ᵀ max(-2b, 0) J²``, ``J`` the derivative of the leaf's
@@ -622,6 +623,38 @@ the cooperative one for networks too large for it. In three of the four BO
 fits the leaf's hidden range ended at three spacings, its lower bound (an
 edge warning): the data may want a finer hidden axis than nine points
 give.
+
+**How many realizations** (`docs/benchmarks/gridded_realizations.py`,
+`figures/gridded_realizations_cpu.txt`; E11's deep model at the research's
+fit, an E-step of 30 sweeps from the prior, three seeds each, mean ± half
+the range):
+
+| S | leaf rows | RMSE | NLPD | bound | sweep s | bound s | peak MB |
+|---|---|---|---|---|---|---|---|
+| 2 | 500 | 0.1264 ± 0.0019 | -0.649 ± 0.017 | 90.7 ± 6.8 | 1.0 | 0.9 | 1159 |
+| 4 | 1000 | 0.1286 ± 0.0016 | -0.633 ± 0.014 | 71.7 ± 10.0 | 1.8 | 1.7 | 1309 |
+| 8 | 2000 | 0.1289 ± 0.0009 | -0.627 ± 0.002 | 70.8 ± 0.1 | 5.2 | 5.2 | 1615 |
+| 16 | 4000 | 0.1285 ± 0.0002 | -0.628 ± 0.001 | 70.5 ± 0.6 | 19.2 | 20.4 | 2231 |
+
+Four realizations predict as sixteen do on average, but each run is one
+draw of a noisy estimate: the scores' spread over seeds is eight to
+fourteen times sixteen's, and the bound's is ten nats, where eight
+realizations bring it to a tenth of one. Two realizations score better
+and bound higher, which is the optimism of sites fitted to few draws (the
+bound is a fixed-sample average they partly fit), not a better model. The
+costs are the leaf's: its site space is ``S`` times its sites, formed and
+factorized up to `posterior.DENSE_MAX` rows, so a sweep and an evaluation
+grow between ``S^1.4`` and ``S^2`` here (towards the Cholesky's ``S³``) and
+the memory beyond TensorFlow's own gigabyte as ``S²``; past the dense
+range conjugate gradients take over, linear in ``S`` per iteration --
+which on E11 is sixteen realizations, and on a thousand sites four. The
+research's E11 found 4, 8 and 16 alike within 0.004 of NLPD; ours agrees
+on the means and adds the spread. Measured at fixed hyperparameters: a
+search on four realizations may also settle on hyperparameters fitted to
+its draws, which this does not measure. **The default is eight** since
+2026-10-25 (the user's call on these numbers): the bound a search climbs
+is then the same within a tenth of a nat whatever the seed, at 2.8 times
+four's cost on E11; the deep tests take six minutes instead of one.
 
 ## What changes in geoML's rules
 

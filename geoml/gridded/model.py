@@ -81,9 +81,11 @@ STEP, WARM_UP, DAMPED_STEP = 0.5, 5, 0.1
 SWEEPS, SWEEP_TOLERANCE = 30, 1e-6
 CLIPPED_SHARE = 0.25
 
-# the hidden nodes' realizations a network is propagated with: the
-# research's E11 measured 4, 8 and 16 alike (NLPD within 0.004)
-REALIZATIONS = 4
+# the hidden nodes' realizations a network is propagated with: on E11, 4
+# predict as 16 do on average but their scores spread over seeds 8 to 14
+# times as much and their bound by ten nats, where 8 bring both close to
+# 16's at a third of their cost (`docs/benchmarks/gridded_realizations.py`)
+REALIZATIONS = 8
 
 # a hidden axis read from anything but a gridded node spans these quantiles
 # of the values it reads, widened by this share of their spread each side

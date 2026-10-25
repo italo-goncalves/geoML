@@ -69,7 +69,7 @@ hidden_points)` reads it -- alone, or set beside other nodes' outputs by
 `gridded.Concatenate`, each such column a hidden axis of the node's grid,
 read by kernel interpolation; `gridded.Scale`, `gridded.Bias` and a
 `gridded.Linear` away from the leaf act point by point. `GP(spacing=...)`
-is now `GP(Coordinates(spacing))`. A hidden node is propagated with four
+is now `GP(Coordinates(spacing))`. A hidden node is propagated with eight
 realizations, read at the coordinate grid's points, and carried by one
 grid site per point, updated from the leaf's data derivatives by the
 diagonal of the Gauss-Newton matrix; its axes' extents and sites are saved
@@ -78,7 +78,11 @@ with the model. A prediction mixes the realizations.
 (`gridded.bo.maximize_cooperative`). On the research's folded band (E11)
 the deep model beats the shallow one and the exact GP (RMSE 0.110 and
 0.117 against 0.136 and 0.135), and cooperative BO beats the research's
-cooperative PSO at equal budget, so PSO is not ported.
+cooperative PSO at equal budget, so PSO is not ported. Eight
+realizations, not four: on E11 four predict as sixteen on average, but
+their scores spread over seeds 8 to 14 times as much and their bound by
+ten nats, which eight bring to a tenth of one at 2.8 times the cost
+(`docs/benchmarks/gridded_realizations.py`).
 
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape

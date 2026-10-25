@@ -110,7 +110,8 @@ def test_a_pinned_hidden_node_leaves_the_leafs_marginal_likelihood():
     model.e_step(sweeps=2, refresh=False)
     outputs, units, inputs = model._forward()
     np.testing.assert_allclose(np.asarray(outputs[id(hidden)])[..., 0],
-                               np.broadcast_to(values, (4, len(values))),
+                               np.broadcast_to(values, (model.n_realizations,
+                                                 len(values))),
                                atol=0.05)
     # the leaf against the dense model at those hidden values: y ~ N(μ,
     # W Σ Wᵀ + noise + τ²), one realization's rows standing for all
