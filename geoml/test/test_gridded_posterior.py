@@ -17,6 +17,7 @@ import geoml.gridded.posterior as gp
 import geoml.kernels as kr
 from geoml.gridded.grid import InducingGrid
 from geoml.gridded.interpolation import Interpolation
+from geoml.gridded.link import Link
 from geoml.gridded.prior import KroneckerPrior
 
 FIXTURES = np.load(os.path.join(os.path.dirname(__file__), "fixtures",
@@ -35,7 +36,7 @@ def _model(dtype, x=None):
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_the_marginal_is_the_prototypes(dtype):
     prior, w = _model(dtype)
-    out = gp.gaussian_marginal(prior, w, FIXTURES["marginal/y"], 0.05,
+    out = gp.gaussian_marginal(Link.single(prior, w), FIXTURES["marginal/y"], 0.05,
                                [1, 2], mean=0.3)
     tolerance = {tf.float64: 1e-8, tf.float32: 0.05}[dtype]
     assert out.converged and out.log_determinant.method == "dense"
@@ -49,7 +50,7 @@ def test_the_marginal_is_the_prototypes(dtype):
 def test_the_site_matrix_is_the_dense_one():
     prior, w = _model(tf.float64, FIXTURES["marginal/x"][:60])
     beta = tf.constant(np.linspace(1.0, 20.0, 60))
-    posterior = gp.SitePosterior(prior, w, beta)
+    posterior = gp.SitePosterior(Link.single(prior, w), beta)
     rows = w.to_dense().numpy()
     k = prior.matvec(tf.eye(prior.size, dtype=tf.float64)).numpy()
     sb = np.sqrt(beta.numpy())
@@ -64,11 +65,11 @@ def test_the_site_matrix_is_the_dense_one():
 def test_the_profiled_mean_maximizes_the_likelihood():
     prior, w = _model(tf.float64)
     y = FIXTURES["marginal/y"]
-    best = gp.gaussian_marginal(prior, w, y, 0.05, [1, 2])
-    again = gp.gaussian_marginal(prior, w, y, 0.05, [1, 2], mean=best.mean)
+    best = gp.gaussian_marginal(Link.single(prior, w), y, 0.05, [1, 2])
+    again = gp.gaussian_marginal(Link.single(prior, w), y, 0.05, [1, 2], mean=best.mean)
     assert abs(best.value - again.value) <= 1e-8
     for step in (-0.05, 0.05):
-        other = gp.gaussian_marginal(prior, w, y, 0.05, [1, 2],
+        other = gp.gaussian_marginal(Link.single(prior, w), y, 0.05, [1, 2],
                                      mean=best.mean + step)
         assert other.value < best.value
 
@@ -80,9 +81,9 @@ def test_the_iterative_route_agrees_with_the_dense_one(dtype, monkeypatch):
     y = np.sin(x[:, 0] / 2.0) + 0.5 * np.cos(x[:, 1]) \
         + 0.3 * rng.standard_normal(4500)
     prior, w = _model(dtype, x)
-    iterative = gp.gaussian_marginal(prior, w, y, 0.09, [5, 6])
+    iterative = gp.gaussian_marginal(Link.single(prior, w), y, 0.09, [5, 6])
     monkeypatch.setattr(gp, "DENSE_MAX", 10000)
-    dense = gp.gaussian_marginal(prior, w, y, 0.09, [5, 6])
+    dense = gp.gaussian_marginal(Link.single(prior, w), y, 0.09, [5, 6])
     assert iterative.log_determinant.method == "slq"
     assert dense.log_determinant.method == "dense"
     assert iterative.converged
@@ -91,4 +92,4 @@ def test_the_iterative_route_agrees_with_the_dense_one(dtype, monkeypatch):
                - dense.log_determinant.value) <= max(4 * error, 0.1)
     assert abs(iterative.quadratic - dense.quadratic) \
         <= 1e-3 * abs(dense.quadratic)
-    assert abs(iterative.mean - dense.mean) <= 1e-3
+    assert np.all(np.abs(iterative.mean - dense.mean) <= 1e-3)

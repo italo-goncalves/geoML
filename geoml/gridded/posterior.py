@@ -17,7 +17,8 @@
 """The posterior of a gridded node's inducing values, carried by sites.
 
 Each site is a Gaussian pseudo-observation ``ỹ_n`` with precision
-``β_n`` read through the interpolation row ``w_n``, so that
+``β_n`` read through its link row ``w_n`` (`link`: an interpolation row,
+or the rows of several blocks mixed), so that
 
     S⁻¹ = Σ⁻¹ + Wᵀ B W,     m = S Wᵀ B ỹ,     B = diag(β),
 
@@ -37,7 +38,7 @@ from typing import NamedTuple
 import numpy as _np
 import tensorflow as _tf
 
-from geoml.gridded import prior as _prior
+from geoml.gridded import link as _link
 from geoml.math.linalg import kronecker as _kron
 from geoml.math.linalg import krylov as _krylov
 from geoml.math.linalg import preconditioners as _pre
@@ -87,18 +88,17 @@ class SitePosterior:
 
     Parameters
     ----------
-    prior : KroneckerPrior
-    interpolation : Interpolation
-        The sites' rows, one per site.
+    link : link.Link
+        The sites' rows, one per site, and the blocks' priors.
     beta : Tensor
         ``[n]`` site precisions, positive.
     """
 
-    def __init__(self, prior, interpolation, beta):
-        self.prior = prior
-        self.interpolation = interpolation
-        self.sqrt_beta = _tf.sqrt(_tf.cast(beta, prior.dtype))
-        self.n = interpolation.n_rows
+    def __init__(self, link, beta):
+        self.link = link
+        self.dtype = link.dtype
+        self.sqrt_beta = _tf.sqrt(_tf.cast(beta, link.dtype))
+        self.n = link.n_rows
         self._cholesky = None
         self._preconditioner = None
         self._cross = None
@@ -110,10 +110,10 @@ class SitePosterior:
 
     def _operator(self):
         # A as tensors alone, for the compiled loops
-        prior = self.prior
-        return (tuple(prior.factors), prior.weights,
-                _tf.constant(prior.amplitude, prior.dtype),
-                self.interpolation.matrix, self.sqrt_beta)
+        return (tuple((factors, weights, amplitude, matrix)
+                      for (factors, weights, amplitude, _, _, _), matrix
+                      in zip(self.link.blocks(), self.link.matrices)),
+                self.sqrt_beta)
 
     def _preconditioner_state(self):
         pre = self.preconditioner
@@ -128,29 +128,20 @@ class SitePosterior:
         return _krylov.LanczosResult(*_site_lanczos(
             self._operator(), None, start, int(steps)))
 
-    def _rows(self, rows):
-        w = self.interpolation
-        return ([_tf.gather(i, rows) for i in w.index_by_axis],
-                [_tf.gather(x, rows) for x in w.weight_by_axis])
-
     def cross_matrix(self):
         """``W Σ Wᵀ`` as a dense ``[n, n]`` matrix, assembled from the
-        interpolation rows and the prior's factors, computed on first use."""
+        link's rows and the priors' factors, computed on first use."""
         if self._cross is None:
-            w = self.interpolation
-            blocks = []
-            for lo in range(0, self.n, _DENSE_CHUNK):
-                index, weight = self._rows(
-                    _tf.range(lo, min(lo + _DENSE_CHUNK, self.n)))
-                blocks.append(self.prior.cross_covariance(
-                    index, weight, w.index_by_axis, w.weight_by_axis))
-            self._cross = _tf.concat(blocks, axis=0)
+            self._cross = _tf.concat(
+                [self.link.cross_covariance(
+                    rows=_tf.range(lo, min(lo + _DENSE_CHUNK, self.n)))
+                 for lo in range(0, self.n, _DENSE_CHUNK)], axis=0)
         return self._cross
 
     def dense_matrix(self):
         """``A`` as a dense ``[n, n]`` matrix."""
         sb = self.sqrt_beta
-        return _tf.eye(self.n, dtype=self.prior.dtype) \
+        return _tf.eye(self.n, dtype=self.dtype) \
             + sb[:, None] * self.cross_matrix() * sb[None, :]
 
     @property
@@ -165,16 +156,11 @@ class SitePosterior:
         """``P = I + F Fᵀ``, ``F`` the pivoted Cholesky of
         ``A - I = B½ W Σ Wᵀ B½``, computed on first use."""
         if self._preconditioner is None:
-            w = self.interpolation
-            prior = self.prior
             sb = self.sqrt_beta
-            diagonal = sb ** 2 * prior.row_quadratic_form(w)
+            diagonal = sb ** 2 * self.link.diagonal()
             rank = min(PRECONDITIONER_RANK, self.n // 4)
-            factor = _site_pivoted_cholesky(
-                tuple(prior.factors), prior.weights,
-                _tf.constant(prior.amplitude, prior.dtype),
-                tuple(w.index_by_axis), tuple(w.weight_by_axis), sb, diagonal,
-                rank)
+            factor = _site_pivoted_cholesky(self.link.blocks(), sb, diagonal,
+                                            rank)
             self._preconditioner = _pre.LowRankPreconditioner(factor, 1.0)
         return self._preconditioner
 
@@ -214,7 +200,7 @@ class SitePosterior:
                 _tf.linalg.diag_part(self.cholesky)))
             return LogDeterminant(float(value), 0.0, 0, "dense", True)
         pre = self.preconditioner
-        dtype = self.prior.dtype
+        dtype = self.dtype
         rank = int(pre.factor.shape[1])
         probes = pre.sample(
             _tf.random.stateless_normal([rank, SLQ_PROBES], seed, dtype=dtype),
@@ -241,14 +227,17 @@ class SitePosterior:
 
 
 def _apply(operator, v):
-    # A V = V + B½ W Σ Wᵀ B½ V
-    factors, weights, amplitude, matrix, sb = operator
+    # A V = V + B½ W Σ Wᵀ B½ V, a block at a time
+    blocks, sb = operator
     sb = sb[:, None]
-    u = _tf.sparse.sparse_dense_matmul(matrix, sb * v, adjoint_a=True)
-    k = 0.0
-    for q in range(int(weights.shape[0])):
-        k = k + weights[q] * _kron.kron_matvec([f[q] for f in factors], u)
-    out = _tf.sparse.sparse_dense_matmul(matrix, amplitude ** 2 * k)
+    out = 0.0
+    for factors, weights, amplitude, matrix in blocks:
+        u = _tf.sparse.sparse_dense_matmul(matrix, sb * v, adjoint_a=True)
+        k = 0.0
+        for q in range(int(weights.shape[0])):
+            k = k + weights[q] * _kron.kron_matvec([f[q] for f in factors],
+                                                   u)
+        out = out + _tf.sparse.sparse_dense_matmul(matrix, amplitude ** 2 * k)
     # a sparse product's static shape is lost in a graph, which a loop's
     # state cannot have
     return v + sb * _tf.ensure_shape(out, v.shape)
@@ -282,18 +271,14 @@ def _site_lanczos(operator, pre, start, steps):
 
 
 @_tf.function
-def _site_pivoted_cholesky(factors, weights, amplitude, index, weight,
-                           sqrt_beta, diagonal, rank):
+def _site_pivoted_cholesky(blocks, sqrt_beta, diagonal, rank):
     # the preconditioner's factor in one graph: a block of pivots' rows of
-    # B½ W Σ Wᵀ B½ read from the prior's factors, every argument a tensor
+    # B½ W Σ Wᵀ B½ read from the priors' factors, every argument a tensor
     # (but the rank), so new parameter values reuse the trace; the shapes
     # stay static, the loop's buffers being sized by them
     def rows(chosen):
-        index_i = [_tf.gather(x, chosen) for x in index]
-        weight_i = [_tf.gather(x, chosen) for x in weight]
         return _tf.gather(sqrt_beta, chosen)[:, None] * sqrt_beta[None, :] \
-            * _prior.cross_covariance(factors, weights, amplitude, index_i,
-                                      weight_i, index, weight)
+            * _link.cross_covariance(_link._gathered(blocks, chosen), blocks)
 
     return _pre.block_pivoted_cholesky(diagonal, rows, rank).factor
 
@@ -308,8 +293,8 @@ class GaussianMarginal(NamedTuple):
     log_determinant : LogDeterminant
     quadratic : float
         ``q``, the data term ``(y - μ)ᵀ B½ A⁻¹ B½ (y - μ)``.
-    mean : float
-        ``μ``, given or profiled.
+    mean : ndarray
+        ``μ``, one per output, given or profiled.
     converged : bool
         Whether every solve converged; a false one means the value is not
         to be trusted.
@@ -317,52 +302,59 @@ class GaussianMarginal(NamedTuple):
     value: float
     log_determinant: LogDeterminant
     quadratic: float
-    mean: float
+    mean: _np.ndarray
     converged: bool
 
 
-def gaussian_marginal(prior, interpolation, y, noise, seed, mean=None):
+def gaussian_marginal(link, y, noise, seed, mean=None):
     """The log marginal likelihood of the gridded model under Gaussian
     noise, the interpolation's residual collapsed into it:
 
-        y ~ N(μ, W Σ Wᵀ + diag(noise + τ²)),   τ² = σ² (1 - wᵀ K w),
+        y ~ N(μ, W Σ Wᵀ + diag(noise + τ²)),   τ² the link's residual,
 
     exact for that model, so no site needs updating: they are
     ``β = 1 / (noise + τ²)`` and ``ỹ = y - μ``.
 
     Parameters
     ----------
-    prior : KroneckerPrior
-    interpolation : Interpolation
+    link : link.Link
         One row per measurement.
     y : array_like
         ``[n]`` measurements, already warped.
-    noise : float
-        The noise variance.
+    noise : float or array_like
+        The noise variance, or one per measurement.
     seed : tuple of int
         For the log-determinant's probes, when it is estimated.
-    mean : float, optional
-        The constant prior mean; ``None`` profiles it out, the value that
-        maximizes the likelihood (ordinary kriging's unknown mean).
+    mean : array_like, optional
+        The constant prior mean of each output; ``None`` profiles them out,
+        the values that maximize the likelihood -- ordinary kriging's
+        unknown mean, by generalized least squares over the outputs.
 
     Returns
     -------
     GaussianMarginal
     """
-    dtype = prior.dtype
-    residual, _ = prior.residual(interpolation)
-    variance = noise + residual
-    posterior = SitePosterior(prior, interpolation, 1.0 / variance)
+    dtype = link.dtype
+    residual, _ = link.residual()
+    variance = _tf.constant(noise, dtype) + residual
+    posterior = SitePosterior(link, 1.0 / variance)
     sb = posterior.sqrt_beta
     by = sb * _tf.constant(_np.asarray(y, dtype=_np.float64), dtype)
+    # each site's output indicator: the mean's design
+    design = _tf.constant(_np.eye(link.n_outputs)[link.output], dtype)
     if mean is None:
-        x, converged = posterior.solve(_tf.stack([by, sb], axis=1))
-        yy, y1 = _tf.reduce_sum(by * x[:, 0]), _tf.reduce_sum(sb * x[:, 0])
-        one = _tf.reduce_sum(sb * x[:, 1])
-        mean = float(y1 / one)
-        quadratic = float(yy - y1 ** 2 / one)
+        x, converged = posterior.solve(_tf.concat(
+            [by[:, None], sb[:, None] * design], axis=1))
+        x = _np.asarray(x, _np.float64)
+        scaled = _np.asarray(sb[:, None] * design, _np.float64)
+        fit = scaled.T @ x[:, 0]
+        mean = _np.linalg.solve(scaled.T @ x[:, 1:], fit)
+        quadratic = float(_np.asarray(by, _np.float64) @ x[:, 0]
+                          - fit @ mean)
     else:
-        b = by - mean * sb
+        mean = _np.broadcast_to(_np.asarray(mean, dtype=_np.float64),
+                                [link.n_outputs])
+        b = by - sb * _tf.linalg.matvec(design, _tf.constant(mean, dtype))
         x, converged = posterior.solve(b[:, None])
         quadratic = float(_tf.reduce_sum(b * x[:, 0]))
     log_det = posterior.log_determinant(seed)
@@ -370,7 +362,7 @@ def gaussian_marginal(prior, interpolation, y, noise, seed, mean=None):
     n = posterior.n
     value = -0.5 * (log_det.value + quadratic) - 0.5 * log_variance \
         - 0.5 * n * _np.log(2.0 * _np.pi)
-    return GaussianMarginal(value, log_det, quadratic, float(mean),
+    return GaussianMarginal(value, log_det, quadratic, _np.array(mean),
                             converged and log_det.converged)
 
 

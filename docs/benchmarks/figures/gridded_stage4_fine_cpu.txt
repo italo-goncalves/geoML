@@ -1,0 +1,17 @@
+## E10b on Jura's Cr, Ni, Zn: grid spacing 0.01 km (cpu)
+
+| arm | RMSE | MAE | NLPD | CRPS | coverage 50/80/90/95 | LML | evaluations | s |
+|---|---|---|---|---|---|---|---|---|
+grid (448, 522) per latent, 777 sites
+| check: joint L=2 at the research's fit | 0.9261 | 0.6616 | 1.3388 | 0.4894 | 0.587 0.873 0.930 0.953 | -666.74 |  |  |
+| research: joint L=2 | 0.9261 | 0.6616 | 1.3388 | 0.4894 | 0.587 0.873 0.930 0.953 | -666.74 |  |  |
+| exact GP at the research's fit | 0.8955 | 0.6616 | 1.3132 | 0.4804 | 0.567 0.863 0.920 0.940 | -820.28 |  |  |
+| research: exact GP | 0.8955 | 0.6616 | 1.3132 | 0.4804 | 0.567 0.863 0.920 0.940 |  |  |  |
+| joint L=2 | 0.9293 | 0.6469 | 1.3259 | 0.4764 | 0.570 0.867 0.937 0.957 | -665.61 | 1200 | 757.8 |
+| research: joint L=2 | 0.9261 | 0.6616 | 1.3388 | 0.4894 | 0.587 0.873 0.930 0.953 | -666.74 |  |  |
+  ranges [[0.167, 0.15], [2.614, 1.257]]; weights [[-0.969, -0.698, -0.704], [0.174, 0.697, 0.41]]; noise [0.101, 0.048, 0.373]
+| independent | 0.8923 | 0.6558 | 1.3080 | 0.4782 | 0.563 0.860 0.913 0.943 | -819.69 | 1200 | 53.0 |
+| research: independent | 0.8951 | 0.6613 | 1.3122 | 0.4802 | 0.563 0.860 0.920 0.940 | -820.33 |  |  |
+| whitened L=3 (samples) | 0.9156 | 0.6548 | 1.3232 | 0.4816 | 0.557 0.833 0.917 0.937 |  | 1200 | 1225.1 |
+
+LML: the log marginal likelihood of the standardized log values, the warping's Jacobian taken off (the whitened arm's is in other units and not shown).

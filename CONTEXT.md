@@ -266,8 +266,17 @@ what one piece of information says about a gridded node. Exact when that
 information is a Gaussian measurement, an approximation otherwise. A
 **data site** belongs to one measurement and is read where the measurement
 was taken; a **grid site** belongs to one point of the coordinate grid of a
-node that no likelihood reads directly.
+node that no likelihood reads directly. A **joint site** is a data site of
+a leaf that mixes several gridded nodes: one per measured output at each
+location, reading every node at once.
 _Avoid_: dual parameter, pseudo-datum
+
+**Member**:
+A gridded node a `gridded.Linear` leaf mixes into its outputs. Members are
+independent in the prior, each on its own inducing grid, and their
+amplitudes are fixed at one: the mixing weights carry the scale.
+_Avoid_: block (the code's word for a member's share of the stacked grid
+values), latent (alone)
 
 **Gridded network**:
 A latent network made only of gridded nodes and the operations between

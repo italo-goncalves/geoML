@@ -133,11 +133,10 @@ def gridded_model(x, y, likelihood, hyper, binary=False):
 
 
 def readouts(model):
-    prior = model.leaf.prior(model.dtype)
-    residual, _ = prior.residual(model._interpolation)
-    beta, ytilde = model._sites(prior, residual)
-    posterior = gridded.posterior.SitePosterior(prior, model._interpolation,
-                                                beta)
+    link = model._link()
+    residual, _ = link.residual()
+    beta, ytilde = model._sites(link, residual)
+    posterior = gridded.posterior.SitePosterior(link, beta)
     return model._data_marginals(posterior, ytilde, residual)
 
 
@@ -191,7 +190,7 @@ reference = dense_cvi(probit, k_bern, y_bin, 0.0)
 for update in ("cvi", "gauss-newton"):
     model = gridded_model(x, y_bin, probit, BERN, binary=True)
     # which label is one, as the model reads it
-    measured = model.y[:, 0]
+    measured = model.y[0][:, 0]
     if not np.array_equal(measured, y_bin):
         raise RuntimeError("the indicator's coding differs from the reference")
     compare("probit", model, reference, update)

@@ -16,9 +16,10 @@
 
 """The nodes of a gridded network.
 
-So far one: `GP`, a gridded node reading the coordinates, alone in its
-network. The operations, hidden axes and the walk come with the stages that
-use them (`docs/gridded-gp.md`).
+So far `GP`, a gridded node reading the coordinates, and the two operations
+a leaf mixing several of them needs: `Concatenate`, which sets them side by
+side, and `Linear`, which mixes them into the outputs. Hidden axes and the
+walk come with the stages that use them (`docs/gridded-gp.md`).
 """
 
 import numpy as _np
@@ -126,3 +127,91 @@ class GP(_gpr.Parametric):
             self.grid, self.kernel,
             _np.asarray(self.parameters["ranges"].get_value()),
             float(self.parameters["amplitude"].get_value()), dtype)
+
+
+class Concatenate(_gpr.Parametric):
+    """Gridded nodes side by side, one output each, independent in the
+    prior.
+
+    Parameters
+    ----------
+    *parents : GP
+        The nodes, each on its own grid with its own kernel and ranges.
+
+    See Also
+    --------
+    Linear : What mixes them into a leaf's outputs.
+    """
+
+    def __init__(self, *parents):
+        super().__init__()
+        if not parents or not all(isinstance(p, GP) for p in parents):
+            raise TypeError("a gridded Concatenate takes gridded GP nodes")
+        self.parents = list(parents)
+        for parent in self.parents:
+            self._register(parent)
+
+    @property
+    def size(self):
+        """The number of outputs."""
+        return len(self.parents)
+
+    @property
+    def members(self):
+        """The gridded nodes, in order."""
+        return list(self.parents)
+
+
+class Linear(_gpr.Parametric):
+    """The linear model of coregionalization: ``size`` outputs, each a
+    weighted sum of the parent's,
+
+        φ_o(x) = Σ_l M_lo u_l(x),
+
+    with one joint site per measured output at each location. The parents'
+    amplitudes are fixed at one, the weights carrying the scale.
+
+    The weights start as the identity -- output ``o`` reading parent
+    ``o`` -- which is the right start where the warping has whitened the
+    outputs; initialization belongs to the warping.
+
+    Parameters
+    ----------
+    parent : GP or Concatenate
+    size : int
+        The number of outputs.
+
+    See Also
+    --------
+    geoml.latent.Linear : The scattered model's counterpart, a different
+        class.
+    """
+
+    def __init__(self, parent, size=1):
+        super().__init__()
+        if not isinstance(parent, (GP, Concatenate)):
+            raise TypeError("a gridded Linear takes a gridded GP or "
+                            "Concatenate")
+        self.parent = parent
+        self._size = int(size)
+        self._register(parent)
+        n_in = len(self.members)
+        self._add_parameter("weights", _gpr.RealParameter(
+            _np.eye(n_in, self._size), _np.full([n_in, self._size], -10.0),
+            _np.full([n_in, self._size], 10.0)))
+
+    @property
+    def size(self):
+        """The number of outputs."""
+        return self._size
+
+    @property
+    def members(self):
+        """The gridded nodes it reads, in order."""
+        return [self.parent] if isinstance(self.parent, GP)             else self.parent.members
+
+    @property
+    def mixing(self):
+        """``M``, ``[n_members, size]``."""
+        return _np.asarray(self.parameters["weights"].get_value(),
+                           dtype=_np.float64)

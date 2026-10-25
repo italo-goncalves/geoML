@@ -78,7 +78,7 @@ def test_the_site_form_bound_is_the_dense_bound():
     mean, variance = rows @ m, np.einsum("nu,uv,nv->n", rows, s, rows)
     residual, _ = prior.residual(w)
     expected = ex.expected_log_likelihood(
-        model.likelihoods[0], tf.constant(model.y[:, 0]),
+        model.likelihoods[0], tf.constant(model.y[0][:, 0]),
         tf.constant(mean), tf.constant(variance), residual)
     chol_s = np.linalg.cholesky(s + 1e-12 * np.eye(len(s)))
     chol_p = np.linalg.cholesky(sigma + 1e-12 * np.eye(len(s)))
@@ -171,15 +171,13 @@ def test_a_reopened_model_keeps_its_sites(tmp_path):
 def test_the_large_n_marginals_agree_with_the_dense_ones(monkeypatch):
     model = _model(_data(), _student())
     model.e_step(sweeps=3)
-    prior = model.leaf.prior(model.dtype)
-    residual, _ = prior.residual(model._interpolation)
-    beta, ytilde = model._sites(prior, residual)
-    dense = model._data_marginals(
-        gp.SitePosterior(prior, model._interpolation, beta), ytilde,
-        residual)
+    link = model._link()
+    residual, _ = link.residual()
+    beta, ytilde = model._sites(link, residual)
+    dense = model._data_marginals(gp.SitePosterior(link, beta), ytilde,
+                                  residual)
     monkeypatch.setattr(gp, "DENSE_MAX", 50)
-    iterative = model._data_marginals(
-        gp.SitePosterior(prior, model._interpolation, beta), ytilde,
-        residual)
+    iterative = model._data_marginals(gp.SitePosterior(link, beta), ytilde,
+                                      residual)
     np.testing.assert_allclose(iterative[0], dense[0], atol=1e-3)
     assert np.all(np.abs(iterative[1] - dense[1]) <= 0.02 + 0.3 * dense[1])

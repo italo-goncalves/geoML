@@ -88,8 +88,8 @@ def build(x, y, spacing, ranges, amplitude, noise, dtype=tf.float32,
     likelihood.parameters["noise"].set_value(np.full([1, 1, 1], noise))
     if dtype != model.dtype:
         model.dtype = dtype
-        model._interpolation = Interpolation(
-            node.grid, node.to_frame(x), dtype)
+        model._interpolations = [Interpolation(
+            node.grid, node.to_frame(x), dtype)]
     return model
 
 
@@ -151,8 +151,7 @@ def e3():
                 # the gridded likelihood profiles its mean: evaluate the
                 # exact one there too, for a like-for-like difference
                 gls = gridded.posterior.gaussian_marginal(
-                    model.leaf.prior(dtype), model._interpolation, y, noise,
-                    [1, 2], mean=mu)
+                    model._link(), y, noise, [1, 2], mean=mu)
                 say("| %d | %d | %s | %.3g | %.3g | %.3f | %s |" % (
                     dataset, ratio, dtype.name,
                     np.max(np.abs(mean_g - mean_o) / np.sqrt(var_o)),
@@ -247,12 +246,11 @@ def e9b():
                       extent=[lower, upper])
         # the effective nugget the research's: the noise less the mean
         # residual, which the collapsed objective adds back
-        residual, _ = model.leaf.prior(model.dtype).residual(
-            model._interpolation)
+        residual, _ = model._link().residual()
         model.likelihoods[0].parameters["noise"].set_value(np.full(
             [1, 1, 1], shared["noise"] - float(np.mean(residual))))
         out, _ = model._marginal([1, 2])
-        model.parameters["mean"].set_value(out.mean)
+        model._set_means(out.mean)
         mean, var, seconds = predict(model, xg[held], n_sim=2)
         s = scores(zg[held], mean, var + shared["s_micro_sq"])
         say("| %d | %.3f | %.3f | %.3f | %.3f | %.1f |" % (

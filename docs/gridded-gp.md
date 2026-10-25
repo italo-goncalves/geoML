@@ -418,6 +418,94 @@ table is the same to the third decimal; there the Laplace run's change grew
 late enough to damp it, ending where the CPU's ended, which says the growth
 trigger sits close to the rounding on that case.
 
+### Stage 4, 2026-10-25
+
+Built: `link.py`, the sites' link to the grid values -- one or several
+*members*, each a gridded node on its own grid, mixed by a weight matrix
+into the outputs, ``φ_{n,o} = Σ_l M_lo w_{n,l}ᵀ u_l`` -- which every
+operation of the site posterior now goes through, a single node being the
+case of one member and one output; `gridded.Concatenate` and
+`gridded.Linear`, the leaf mixing members into a likelihood's columns, its
+weights starting as the identity and the members' amplitudes fixed at one;
+and in `GriddedVGP` one *joint* site per measured output at each location,
+several variables (a likelihood each, columns in order) or a vector
+variable, a constant mean per output (profiled under Gaussian likelihoods
+by generalized least squares), the CVI E-step per output with that column's
+parameters, and predictions of every output from the joint posterior.
+Tests: `test_gridded_joint.py`.
+
+Decided with the user on 2026-10-25:
+
+- *The data meet the model as they meet `VGPNetwork`.* Each likelihood
+  reads its variable's columns through its warping and one site stands for
+  each warped column measured at a location, so a vector variable whose
+  warping mixes its columns -- a whitening PCA -- is read exactly as geoML
+  reads it, the noise being independent between the warped columns. A
+  geoML vector variable has no partially missing rows; outputs measured at
+  different locations are several variables.
+- *Initialization belongs to the warping.* The weights start as the
+  identity, output ``o`` reading member ``o``, the right start where the
+  warping has whitened the outputs. No PCA start of the weights.
+- *Missing outputs and non-Gaussian outputs* are covered (the E-step needed
+  nothing but each output's parameters); the gate is Gaussian.
+
+What the gate found:
+
+- *One search does not reach the joint optimum.* BO's box is three
+  transformed units either side of the start, and from the identity the
+  first search of 300 stopped at -743.5, a weight on its box's edge, 31
+  nats short of the research's -712.75 (whose own swarm, from its own
+  starts, had reached -735.8 and -745.5 before a start at the mean-field
+  optimum found it). Searching again from where the last search ended, the
+  box centred anew: -715.7, -710.4, -710.3 -- above the research's. One
+  search of 1200 instead had not finished in 29 minutes, against 12 for
+  the four of 300: the surrogate's refits grow with the number of
+  evaluations. The gate searches four times; whether `train` should
+  (`epochs` is ignored under a Gaussian likelihood) is the user's to say.
+
+**The gate, E10 and E10b on Jura** (`docs/benchmarks/gridded_stage4.py`,
+`figures/gridded_stage4_{coarse,fine}_cpu.txt`; Cr, Ni, Zn on the validation
+points, standardized log units, the mean over the metals; the research's in
+brackets):
+
+| arm | spacing | RMSE | CRPS | NLPD | LML |
+|---|---|---|---|---|---|
+| joint L=2 at the research's fit | 0.05 | 0.9558 (0.9558) | 0.5195 (0.5195) | 1.4364 (1.4364) | -712.75 (-712.75) |
+| joint L=2, searched | 0.05 | 0.9508 (0.9558) | 0.5150 (0.5195) | 1.4307 (1.4364) | -710.34 (-712.75) |
+| independent nodes | 0.05 | 0.8953 (0.8943) | 0.4739 (0.4735) | 1.3651 (1.3640) | -844.00 (-844.74) |
+| whitened L=3 | 0.05 | 0.9065 (L=3: 0.9439) | 0.4814 (0.5132) | 1.3923 (1.4255) | |
+| exact GP, the research's fit | | 0.8952 (0.8952) | 0.4802 (0.4802) | 1.3121 (1.3121) | -820.28 |
+| joint L=2 at the research's fit | 0.01 | 0.9261 (0.9261) | 0.4894 (0.4894) | 1.3388 (1.3388) | -666.74 (-666.74) |
+| joint L=2, searched | 0.01 | 0.9293 (0.9261) | 0.4764 (0.4894) | 1.3259 (1.3388) | -665.61 (-666.74) |
+| independent nodes | 0.01 | 0.8923 (0.8951) | 0.4782 (0.4802) | 1.3080 (1.3122) | -819.69 (-820.33) |
+| whitened L=3 | 0.01 | 0.9156 | 0.4816 | 1.3232 | |
+| exact GP, the research's fit | | 0.8955 (0.8955) | 0.4804 (0.4804) | 1.3132 (1.3132) | -820.28 |
+
+The searches' wall times on the CPU: at 0.05 km, 720 s for the joint
+model's 1200 evaluations, 36 s for the independent nodes' 3600, 1053 s for
+the whitened model's 1200; at 0.01 km, 758, 53 and 1225 s -- the finer grid
+costing little, the sites being 777 either way. How a joint search's time
+divides between the objective and BO's surrogate (300 points in 13 or 18
+dimensions, against 100 in 4 for a node alone) was not measured. On the
+GPU (`gridded_stage4_coarse_gpu.txt`; the fine grid was not run there) the
+check arm is the same to four digits and the searches end within their own
+noise of the CPU's -- joint L=2 at -710.92 (RMSE 0.9504), the independent
+nodes identical, the whitened arm at 0.9086 -- in about the same time (700,
+51 and 1116 s).
+
+At the research's hyperparameters the port is the prototype: the same grid
+(94 x 109 and 448 x 522), the same log marginal likelihood and every score
+to four digits, in float32. Searched, every arm's bound is above the
+research's and its RMSE within 0.005 of it (the gate's margin was E10's
+bootstrap interval, 0.04), the joint model's CRPS and NLPD better on both
+grids. The whitened arm -- `Log -> PCA -> ZScore`, three members
+from the identity, scored from 2000 realizations with their noise taken
+back through the warping -- has no counterpart in the research; it is the
+vector-variable door working, and it predicts better than the research's
+joint L=3 and close to independent nodes, at the price of the slowest
+search. E10's own conclusion stands: on Jura's isotopic validation points
+coupling the metals buys nothing over independent nodes.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is

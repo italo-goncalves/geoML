@@ -22,6 +22,19 @@ Lake's 470 samples it matches the research prototype and the exact GP
 0.001 nat where the log-determinant is exact, and within the estimator's
 own error where it is estimated (`docs/gridded-gp.md`). TF32 matmuls are
 switched off when the model is built.
+* **Stage 4: several outputs, joint sites** -- `gridded.Linear` mixes the
+gridded nodes `gridded.Concatenate` sets side by side into a leaf's
+outputs (the linear model of coregionalization), its weights starting as
+the identity and the nodes' amplitudes fixed at one; `GriddedVGP` takes
+several variables or a vector variable, one site per measured warped
+column at each location, so outputs measured at different locations and a
+whitening warping are read as `VGPNetwork` reads them, with a constant
+mean per output. Every site-space operation goes through
+`gridded.link.Link`, a single node being its simplest case. On Jura's Cr,
+Ni and Zn the model at the research prototype's fitted hyperparameters is
+the prototype to four digits on both of its grids; searched by BO, it
+reaches a higher bound than the prototype's after four re-centred
+searches.
 * **Stage 3: `GriddedVGP` under non-Gaussian likelihoods** -- Laplace,
 Student's t, Huber, epsilon-insensitive and the probit `Bernoulli`. One site
 per measurement, saved with the model; a CVI E-step (step 0.5 after five
