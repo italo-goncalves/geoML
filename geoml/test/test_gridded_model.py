@@ -13,6 +13,7 @@ import tensorflow as tf
 
 import geoml
 import geoml.gridded as gridded
+import geoml.gridded.model as gm
 import geoml.gridded.posterior as gp
 
 RANGE, NOISE, MEAN = 3.0, 0.05, 0.4
@@ -104,7 +105,7 @@ def test_training_raises_the_likelihood_and_stays_in_its_box():
     box = model._box()
     events = []
     with geoml.progress(events.append):
-        model.train(evaluations=20)
+        model.train(evaluations=20, epochs=1)
     end, _ = model.log_likelihood()
     assert end >= start
     theta = model._theta()
@@ -112,6 +113,33 @@ def test_training_raises_the_likelihood_and_stays_in_its_box():
                                                          + 1e-9)
     assert [e.done for e in events if e.task == "train"] == list(range(1, 21))
     assert len(model.training_log) == 20
+
+
+def test_each_search_starts_where_the_last_ended(monkeypatch):
+    model = _model(_data(), spacing=0.25)
+    starts, ends = [], []
+    maximize = gridded.bo.maximize
+
+    def recording(function, x0, bounds, *args, **kwargs):
+        starts.append((np.array(x0), np.array(bounds)))
+        choice = maximize(function, x0, bounds, *args, **kwargs)
+        ends.append(np.array(choice.x))
+        return choice
+
+    monkeypatch.setattr(gridded.bo, "maximize", recording)
+    events = []
+    with geoml.progress(events.append):
+        model.train(evaluations=10, epochs=3)
+    assert len(starts) == 3
+    for (x0, bounds), end in zip(starts[1:], ends[:-1]):
+        np.testing.assert_allclose(x0, end)
+        # the box centred there, but where a parameter's own bound cuts it
+        lo, hi = bounds[:, 0], bounds[:, 1]
+        cut = (lo > x0 - gm.BOX_WIDTH + 1e-9) \
+            | (hi < x0 + gm.BOX_WIDTH - 1e-9)
+        np.testing.assert_allclose((0.5 * (lo + hi))[~cut], x0[~cut])
+    assert [e.done for e in events if e.task == "train"] == list(range(1, 31))
+    assert len(model.training_log) == 30
 
 
 def test_a_cancelled_training_raises_out():

@@ -460,8 +460,11 @@ What the gate found:
   box centred anew: -715.7, -710.4, -710.3 -- above the research's. One
   search of 1200 instead had not finished in 29 minutes, against 12 for
   the four of 300: the surrogate's refits grow with the number of
-  evaluations. The gate searches four times; whether `train` should
-  (`epochs` is ignored under a Gaussian likelihood) is the user's to say.
+  evaluations. So, decided with the user the same day, `train(epochs=)`
+  runs that many searches under any likelihood, each centred where the
+  last ended (it was one search under a Gaussian likelihood); the default
+  is three, and only the last search's edges warn, an edge before it
+  being where the next search starts. The gate trains with four.
 
 **The gate, E10 and E10b on Jura** (`docs/benchmarks/gridded_stage4.py`,
 `figures/gridded_stage4_{coarse,fine}_cpu.txt`; Cr, Ni, Zn on the validation

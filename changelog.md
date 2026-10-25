@@ -35,6 +35,11 @@ Ni and Zn the model at the research prototype's fitted hyperparameters is
 the prototype to four digits on both of its grids; searched by BO, it
 reaches a higher bound than the prototype's after four re-centred
 searches.
+* **`GriddedVGP.train(epochs=)` searches that many times under a Gaussian
+likelihood too** (three by default, where it was one), each search's box
+centred where the last ended, and only the last search's edges warn: one
+search from the identity stopped 31 nats short on Jura, its box's edge in
+the way.
 * **Stage 3: `GriddedVGP` under non-Gaussian likelihoods** -- Laplace,
 Student's t, Huber, epsilon-insensitive and the probit `Bernoulli`. One site
 per measurement, saved with the model; a CVI E-step (step 0.5 after five

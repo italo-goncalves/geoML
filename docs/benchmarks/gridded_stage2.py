@@ -192,7 +192,8 @@ def e9a():
     likelihood.parameters["noise"].set_value(
         np.full([1, 1, 1], 0.25 * np.var(z)))
     start = time.perf_counter()
-    model.train(evaluations=100)
+    # one search, as when its results were recorded
+    model.train(evaluations=100, epochs=1)
     fit = time.perf_counter() - start
     sample = set(map(tuple, np.round(x).astype(int)))
     keep = np.array([tuple(p) not in sample

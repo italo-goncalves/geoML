@@ -580,16 +580,18 @@ class GriddedVGP(_models._GPModel):
     def train(self, evaluations=100, guard=5, epochs=3):
         """Search the hyperparameters by Bayesian optimization.
 
-        Under Gaussian likelihoods each evaluation is the log marginal
-        likelihood at one candidate, the sites following in closed form.
-        Under any other, ``epochs`` times: the sites are updated (`e_step`)
-        and the hyperparameters searched with the sites held, each
-        evaluation the evidence lower bound; a last E-step follows. A
+        ``epochs`` searches, each starting where the last one ended, its
+        box centred there: a search's box reaches `BOX_WIDTH` transformed
+        units either side of its start, and one search from a poor start
+        can stop on the box's edge short of the optimum. Under Gaussian
+        likelihoods each evaluation is the log marginal likelihood at one
+        candidate, the sites following in closed form. Under any other, the
+        sites are updated (`e_step`) before each search and held during it,
+        each evaluation the evidence lower bound; a last E-step follows. A
         candidate whose solve did not converge counts as having failed.
-        Each search starts where the parameters stand, and ends at the
-        evaluated point the search's surrogate rates best, checked against
-        the next best with independent probes when the objective is
-        estimated (see `geoml.gridded.bo.maximize`).
+        Each search ends at the evaluated point its surrogate rates best,
+        checked against the next best with independent probes when the
+        objective is estimated (see `geoml.gridded.bo.maximize`).
 
         Parameters
         ----------
@@ -600,29 +602,30 @@ class GriddedVGP(_models._GPModel):
             Points re-evaluated with independent probes; ignored where the
             objective is exact.
         epochs : int
-            Searches, each after an E-step; ignored under Gaussian
-            likelihoods.
+            Searches, each centred where the last ended (and, under a
+            likelihood that is not Gaussian, after an E-step).
 
         Warns
         -----
         UserWarning
-            Where the chosen point lies on the edge of the searched box,
-            naming the parameter: the likelihood wants it further.
+            Where the last search's chosen point lies on the edge of its
+            box, naming the parameter: the likelihood wants it further.
         """
-        epochs = 1 if self._gaussian else int(epochs)
+        epochs = int(epochs)
         total = epochs * evaluations
         with _progress.reporting("train", total, "evaluation") as report:
             for epoch in range(epochs):
                 if not self._gaussian:
                     self.e_step()
+                # an edge before the last search is where the next starts
                 self._search(evaluations, guard, report,
-                             epoch * evaluations)
+                             epoch * evaluations, warn=epoch == epochs - 1)
             if not self._gaussian:
                 self.e_step()
         if self.options.verbose:
             print("\n")
 
-    def _search(self, evaluations, guard, report, offset):
+    def _search(self, evaluations, guard, report, offset, warn=True):
         call = self._train_calls
         self._train_calls += 1
         exact = len(self._site_location) <= _post.DENSE_MAX
@@ -661,7 +664,7 @@ class GriddedVGP(_models._GPModel):
             out, _ = self._marginal([self.options.seed, 2 * call + 1])
             self._set_means(out.mean)
         edge = (_np.isclose(choice.x, box[:, 0]) | _np.isclose(
-            choice.x, box[:, 1])) & (box[:, 1] > box[:, 0])
+            choice.x, box[:, 1])) & (box[:, 1] > box[:, 0]) & warn
         for i in _np.flatnonzero(edge):
             _warnings.warn("%s ended on the edge of its searched box (%.4g "
                            "in its transformed units): the likelihood wants "

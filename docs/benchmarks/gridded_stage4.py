@@ -14,7 +14,7 @@ training and validation alike, as there. The arms:
   its prior mean at zero as there -- the log marginal likelihood (the
   warping's Jacobian taken off) against the research's, and the scores;
 - *joint L=2*: `Linear(Concatenate(GP, GP), 3)` from the identity, every
-  hyperparameter searched by BO -- `SEARCHES` successive searches, each
+  hyperparameter searched by BO -- `train(epochs=SEARCHES)`, each search's
   box centred where the last ended (one search of 300 stopped 31 nats
   short of the research's optimum, a weight on its box's edge);
 - *independent*: one `GP` per metal, each searched the same way;
@@ -248,8 +248,7 @@ def warped_predictive(model, n_sim=0):
 
 def train_model(model, evaluations):
     start = time.perf_counter()
-    for _ in range(SEARCHES):
-        model.train(evaluations=evaluations)
+    model.train(evaluations=evaluations, epochs=SEARCHES)
     return time.perf_counter() - start
 
 
