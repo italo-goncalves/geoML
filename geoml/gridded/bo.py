@@ -443,3 +443,55 @@ def maximize(function, x0, bounds, budget, rng, guard=5, callback=None):
                       float(search.standard_error[best]), search)
     return Choice(candidates[j], float(values[j]), float(again[j][1]),
                   search)
+
+
+def maximize_cooperative(function, x0, bounds, blocks, budget, rng, guard=5,
+                         callback=None, rounds=2):
+    """`maximize` one block of coordinates at a time, the others held where
+    they stand, cycling over the blocks ``rounds`` times: the cooperative
+    search, for a network whose parameters fall into one block per node and
+    are too many for one surrogate.
+
+    Each block gets an equal share of the budget per round, at least its
+    first design and two more; a block's search starts where the block
+    stands, so its chosen point is never one the search has not seen.
+
+    Parameters
+    ----------
+    function, x0, bounds, budget, rng, guard, callback
+        As in `maximize`; ``budget`` is the total over every block and
+        round, the callback counting evaluations across them.
+    blocks : list of array_like
+        Each block's coordinates, together covering ``x0``'s.
+    rounds : int
+        Passes over the blocks.
+
+    Returns
+    -------
+    Choice
+        ``search`` is the last block's.
+    """
+    bounds = _np.asarray(bounds, float)
+    x = _np.clip(_np.array(x0, dtype=float), bounds[:, 0], bounds[:, 1])
+    blocks = [_np.asarray(b, dtype=int) for b in blocks if len(b)]
+    share = budget // (rounds * len(blocks))
+    done = 0
+    choice = None
+    for _ in range(rounds):
+        for block in blocks:
+            evaluations = max(share, 2 * len(block) + 3)
+
+            def part(z, independent, block=block):
+                trial = x.copy()
+                trial[block] = z
+                return function(trial, independent)
+
+            def counted(n, value, offset=done):
+                if callback is not None:
+                    callback(offset + n, value)
+
+            choice = maximize(part, x[block], bounds[block], evaluations, rng,
+                              guard=guard, callback=counted)
+            x[block] = choice.x
+            done += evaluations
+    return Choice(x, choice.value, choice.standard_error, choice.search)

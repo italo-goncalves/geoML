@@ -45,7 +45,7 @@ def _vector_data(n=60, seed=0):
 
 
 def _leaf(spacing=0.4, kernel=None, n_members=2, size=3):
-    members = [gridded.GP(spacing=[spacing, spacing],
+    members = [gridded.GP(gridded.Coordinates([spacing, spacing]),
                           kernel=kernel or geoml.kernels.Matern32())
                for _ in range(n_members)]
     return gridded.Linear(gridded.Concatenate(*members), size=size), members
@@ -162,7 +162,7 @@ def test_the_joint_prediction_is_the_dense_conditioning():
     out, _ = model._marginal([1, 2])
     model._set_means(out.mean)
     xs = _locations(15, 9)
-    mean, variance, _, _ = model._predict_rows(model._prediction_state(0), xs)
+    mean, variance, _, _ = model._predict_rows(model._prediction(0)[0], xs)
     expected_mean, expected_covariance = _dense_prediction(model, out.mean,
                                                            xs)
     np.testing.assert_allclose(np.ravel(mean), expected_mean, atol=1e-8)
@@ -218,7 +218,7 @@ def test_an_identity_mixing_of_independent_nodes_is_independent_models():
     assert np.array_equal(leaf.mixing, np.eye(2))
     total, singles = 0.0, []
     for v, ranges in zip("AB", RANGES):
-        node = gridded.GP(spacing=[0.4, 0.4],
+        node = gridded.GP(gridded.Coordinates([0.4, 0.4]),
                           kernel=geoml.kernels.Matern32())
         single = gridded.GriddedVGP(
             data, {v: geoml.likelihood.Gaussian(geoml.warping.Identity(1))},
@@ -251,13 +251,13 @@ def test_the_iterative_route_agrees_with_the_dense_one(monkeypatch):
     model._set_means(out.mean)
     xs = _locations(30, 9)
     dense_mean, dense_var, _, _ = model._predict_rows(
-        model._prediction_state(0), xs)
+        model._prediction(0)[0], xs)
     monkeypatch.setattr(gp, "DENSE_MAX", 100)
     iterative, _ = model._marginal([1, 2])
     assert iterative.log_determinant.method == "slq"
     error = iterative.log_determinant.standard_error
     assert abs(iterative.value - out.value) <= max(4 * error, 0.5)
-    mean, var, _, _ = model._predict_rows(model._prediction_state(0), xs)
+    mean, var, _, _ = model._predict_rows(model._prediction(0)[0], xs)
     np.testing.assert_allclose(np.asarray(mean), np.asarray(dense_mean),
                                atol=2e-3)
     assert np.all(np.abs(np.asarray(var) - np.asarray(dense_var))
@@ -272,11 +272,7 @@ def test_the_e_step_under_a_students_t_is_dense_cvi():
     model = _float64(_vector_model(_vector_data(n=40), likelihood))
     record = model.e_step(sweeps=60, tolerance=1e-8)
     assert record["update"] == "cvi"
-    link = model._link()
-    residual, _ = link.residual()
-    beta, ytilde = model._sites(link, residual)
-    mean, variance = model._data_marginals(gp.SitePosterior(link, beta),
-                                           ytilde, residual)
+    mean, variance = model._marginals(model._leaf_unit({}))
     # dense CVI on the same sites' prior, each column with its own
     # parameters
     cross, tau2 = _dense(model)
@@ -311,7 +307,7 @@ def test_the_realizations_carry_the_outputs_covariance():
     model._set_means(out.mean)
     xs = np.array([[5.0, 5.0]])
     _, expected = _dense_prediction(model, out.mean, xs)
-    state = model._prediction_state(3000)
+    state = model._prediction(3000)[0]
     realizations = np.asarray(model._predict_rows(state, xs)[2], float)[0]
     # between the outputs at one place: the posterior keeps part of the
     # mixing's coupling, and the ensemble has to carry it
@@ -368,4 +364,4 @@ def test_a_leaf_must_fit_its_likelihoods():
     with pytest.raises(TypeError):
         gridded.Linear("not a node", size=3)
     with pytest.raises(TypeError):
-        gridded.Concatenate(leaf)
+        gridded.Concatenate("not a node")

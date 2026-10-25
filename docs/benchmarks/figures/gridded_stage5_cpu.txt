@@ -1,0 +1,19 @@
+## E11 on the folded band (cpu)
+
+| arm | RMSE | RMSE vs f | NLPD | CRPS | cov 90 | bound | s | |
+|---|---|---|---|---|---|---|---|---|
+| exact GP at the research's fit | 0.1351 | 0.0924 | -0.605 | 0.0750 | 0.90 |  |  |  |
+| research: exact GP | 0.1351 | 0.0924 | -0.605 | 0.0750 | 0.90 |  |  |  |
+| check: deep at the research's fit | 0.1274 | 0.0788 | -0.636 | 0.0707 | 0.95 | 79.0 | 15 | E-step 60 sweeps, not converged |
+| research: deep plain | 0.1235 | 0.0731 | -0.659 | 0.0690 | 0.95 |  |  |  |
+| shallow | 0.1360 | 0.0933 | -0.595 | 0.0754 | 0.91 | 81.6 | 7 |  |
+| research: shallow | 0.1495 | 0.1104 | -0.512 | 0.0821 | 0.90 |  |  |  |
+| deep, joint BO | 0.1166 | 0.0601 | -0.744 | 0.0648 | 0.91 | 107.4 | 110 | final E-step not converged |
+  hidden ranges [0.398, 0.84]; leaf ranges [1.976, 0.9, 3.0], amplitude 0.508; noise 0.0113
+| deep, cooperative BO | 0.1100 | 0.0467 | -0.784 | 0.0620 | 0.92 | 110.4 | 103 | final E-step not converged |
+  hidden ranges [0.464, 0.822]; leaf ranges [0.921, 3.5, 3.0], amplitude 0.488; noise 0.0114
+| deep, cooperative PSO (research) | 0.1182 | 0.0638 | -0.641 | 0.0680 | 0.98 | 74.0 | 101 | final E-step not converged |
+  hidden ranges [0.389, 0.765]; leaf ranges [0.796, 0.626, 3.833], amplitude 0.428; noise 0.0209
+| research: deep plain | 0.1235 | 0.0731 | -0.659 | 0.0690 | 0.95 |  |  |  |
+
+Bound: the log marginal likelihood (shallow) or the evidence lower bound at the final sites (deep); the two are not comparable.

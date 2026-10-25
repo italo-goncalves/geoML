@@ -31,8 +31,8 @@ def _data(n=200, seed=0):
 
 def _model(data, spacing=0.2, **kwargs):
     geoml.set_seed(11)
-    node = gridded.GP(spacing=[spacing, spacing],
-                      kernel=geoml.kernels.Matern32(), **kwargs)
+    node = gridded.GP(gridded.Coordinates([spacing, spacing], **kwargs),
+                      kernel=geoml.kernels.Matern32())
     likelihood = geoml.likelihood.Gaussian(geoml.warping.Identity(1))
     model = gridded.GriddedVGP(data, {"V": likelihood}, node,
                                options=geoml.models._ModelOptions(

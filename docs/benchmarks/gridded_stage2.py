@@ -73,8 +73,8 @@ def build(x, y, spacing, ranges, amplitude, noise, dtype=tf.float32,
     """A `GriddedVGP` at given hyperparameters, in a given precision."""
     data = geoml.data.PointData.from_array(x)
     data.add_continuous_variable("Z", y)
-    node = gridded.GP(spacing=spacing, kernel=geoml.kernels.Matern32(),
-                      extent=extent)
+    node = gridded.GP(gridded.Coordinates(spacing, extent=extent),
+                      kernel=geoml.kernels.Matern32())
     likelihood = geoml.likelihood.Gaussian(geoml.warping.Identity(1))
     model = gridded.GriddedVGP(data, {"Z": likelihood}, node,
                                options=geoml.models._ModelOptions(
@@ -178,8 +178,9 @@ def e9a():
     data.add_continuous_variable("Z", z)
     geoml.set_seed(20261013)
     # the grid over the exhaustive field, which reaches past the samples
-    node = gridded.GP(spacing=[3.8, 3.8], kernel=geoml.kernels.Matern32(),
-                      extent=[xg.min(axis=0), xg.max(axis=0)])
+    node = gridded.GP(gridded.Coordinates(
+        [3.8, 3.8], extent=[xg.min(axis=0), xg.max(axis=0)]),
+        kernel=geoml.kernels.Matern32())
     likelihood = geoml.likelihood.Gaussian(geoml.warping.Identity(1))
     model = gridded.GriddedVGP(data, {"Z": likelihood}, node,
                                options=geoml.models._ModelOptions(

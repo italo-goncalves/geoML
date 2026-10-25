@@ -57,9 +57,6 @@ SLQ_STEPS = 40
 SLQ_MAX_STEPS = 200
 SLQ_TOLERANCE = 1e-2
 
-# the rows of the dense matrix assembled at once
-_DENSE_CHUNK = 256
-
 
 class LogDeterminant(NamedTuple):
     """``log|A|`` and how it was had.
@@ -110,9 +107,10 @@ class SitePosterior:
 
     def _operator(self):
         # A as tensors alone, for the compiled loops
-        return (tuple((factors, weights, amplitude, matrix)
-                      for (factors, weights, amplitude, _, _, _), matrix
-                      in zip(self.link.blocks(), self.link.matrices)),
+        return (tuple((tuple(p.factors), p.weights,
+                       _tf.constant(p.amplitude, p.dtype), matrix)
+                      for p, matrix in zip(self.link.priors,
+                                           self.link.matrices)),
                 self.sqrt_beta)
 
     def _preconditioner_state(self):
@@ -132,10 +130,7 @@ class SitePosterior:
         """``W Σ Wᵀ`` as a dense ``[n, n]`` matrix, assembled from the
         link's rows and the priors' factors, computed on first use."""
         if self._cross is None:
-            self._cross = _tf.concat(
-                [self.link.cross_covariance(
-                    rows=_tf.range(lo, min(lo + _DENSE_CHUNK, self.n)))
-                 for lo in range(0, self.n, _DENSE_CHUNK)], axis=0)
+            self._cross = self.link.cross_covariance()
         return self._cross
 
     def dense_matrix(self):
@@ -278,7 +273,7 @@ def _site_pivoted_cholesky(blocks, sqrt_beta, diagonal, rank):
     # stay static, the loop's buffers being sized by them
     def rows(chosen):
         return _tf.gather(sqrt_beta, chosen)[:, None] * sqrt_beta[None, :] \
-            * _link.cross_covariance(_link._gathered(blocks, chosen), blocks)
+            * _link.cross_rows(blocks, chosen)
 
     return _pre.block_pivoted_cholesky(diagonal, rows, rank).factor
 

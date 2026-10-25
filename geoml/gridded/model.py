@@ -19,7 +19,16 @@
 A model of its own beside `VGPNetwork`, sharing its containers and
 likelihoods but no bound, and fitted without gradients: its
 hyperparameters are searched by Bayesian optimization (`bo`), and with a
-Gaussian likelihood its sites follow from them in closed form.
+Gaussian likelihood on a shallow network its sites follow from them in
+closed form.
+
+A network with hidden nodes is propagated realization by realization: each
+hidden node's posterior, carried by one *grid site* per point of the
+coordinate grid, is drawn `REALIZATIONS` times, and every node reading it
+is read once per draw -- its sites shared across the draws, each read with
+a weight of one over their number (the research's spec, §8). The leaf's
+sites follow from the data by CVI, the hidden nodes' from the leaf's
+by the diagonal of the Gauss-Newton matrix (`docs/gridded-gp.md`).
 """
 
 import warnings as _warnings
@@ -72,6 +81,15 @@ STEP, WARM_UP, DAMPED_STEP = 0.5, 5, 0.1
 SWEEPS, SWEEP_TOLERANCE = 30, 1e-6
 CLIPPED_SHARE = 0.25
 
+# the hidden nodes' realizations a network is propagated with: the
+# research's E11 measured 4, 8 and 16 alike (NLPD within 0.004)
+REALIZATIONS = 4
+
+# a hidden axis read from anything but a gridded node spans these quantiles
+# of the values it reads, widened by this share of their spread each side
+HIDDEN_QUANTILES = (0.001, 0.999)
+HIDDEN_PADDING = 0.1
+
 
 def _zscores(warping):
     links = list(warping.warpings) if isinstance(
@@ -79,25 +97,68 @@ def _zscores(warping):
     return [w for w in links if isinstance(w, _warp.ZScore)]
 
 
+def _topological(leaf):
+    """The nodes the leaf reads, parents before children, each once."""
+    order, seen = [], set()
+
+    def visit(node):
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        for parent in _parents(node):
+            visit(parent)
+        order.append(node)
+
+    visit(leaf)
+    return order
+
+
+def _parents(node):
+    if isinstance(node, _network.Concatenate):
+        return list(node.parents)
+    if isinstance(node, _network.Coordinates):
+        return []
+    return [node.parent]
+
+
+class _Unit:
+    """One posterior over gridded values, carried by sites: the leaf's (data
+    sites) or a hidden node's (grid sites), with what reading it needs."""
+
+    def __init__(self, link, beta, ytilde, keys, key):
+        self.link = link
+        self.beta = beta
+        self.ytilde = ytilde
+        self.keys = keys
+        self.key = key
+        self.residual, _ = link.residual()
+        self.posterior = _post.SitePosterior(link, beta)
+
+
 class GriddedVGP(_models._GPModel):
     """A Gaussian process on a regular grid of inducing values, fitted
     without gradients.
 
-    The hyperparameters -- the nodes' ranges and amplitudes, a `Linear`
-    leaf's weights, the noise and whatever the warpings train -- are
-    searched by Bayesian optimization of the log marginal likelihood under
-    Gaussian likelihoods, and of the evidence lower bound at sites updated
-    by CVI under any other; the variance the interpolation cannot represent
-    is collapsed into the likelihood. A `ZScore` in a warping is fixed once
-    initialized, its scale being the amplitude's and the noise's to set,
-    and a constant prior mean per output takes its place, profiled out in
-    closed form under Gaussian likelihoods.
+    The hyperparameters -- the nodes' ranges and amplitudes, the weights of
+    `Linear` and `Scale` nodes, the offsets of `Bias` nodes, the noise and
+    whatever the warpings train -- are searched by Bayesian optimization of
+    the log marginal likelihood under Gaussian likelihoods on a shallow
+    network, and of the evidence lower bound at sites updated by CVI
+    otherwise; the variance the interpolation cannot represent is collapsed
+    into the likelihood. A `ZScore` in a warping is fixed once initialized,
+    its scale being the amplitude's and the noise's to set, and a constant
+    prior mean per output takes its place, profiled out in closed form
+    where the marginal likelihood is.
 
     The data meet the model as they meet `VGPNetwork`: each likelihood
     reads its variable's columns through its warping, and one site stands
     for each warped column measured at each location. A vector variable
     whose warping mixes its columns (a PCA, say) is read the same way, the
     noise being independent between the warped columns.
+
+    A network with hidden nodes -- gridded nodes another reads -- is
+    propagated with `REALIZATIONS` draws of each, read at the points of the
+    one coordinate grid they share, and a prediction mixes the draws.
 
     TensorFlow's TF32 matmuls are switched off when the model is built:
     they would cost float32 three of its digits on a GPU, and no float64
@@ -120,7 +181,7 @@ class GriddedVGP(_models._GPModel):
     --------
     .. code-block:: python
 
-        node = geoml.gridded.GP(spacing=[5.0, 5.0],
+        node = geoml.gridded.GP(geoml.gridded.Coordinates([5.0, 5.0]),
                                 kernel=geoml.kernels.Matern32())
         model = geoml.gridded.GriddedVGP(
             data, {"V": geoml.likelihood.Gaussian()}, node)
@@ -131,11 +192,21 @@ class GriddedVGP(_models._GPModel):
 
     .. code-block:: python
 
-        a = geoml.gridded.GP(spacing=[0.01, 0.01])
-        b = geoml.gridded.GP(spacing=[0.01, 0.01])
+        coordinates = geoml.gridded.Coordinates([0.01, 0.01])
+        a = geoml.gridded.GP(coordinates)
+        b = geoml.gridded.GP(coordinates)
         leaf = geoml.gridded.Linear(geoml.gridded.Concatenate(a, b), size=3)
         model = geoml.gridded.GriddedVGP(
             data, {"Metals": geoml.likelihood.Gaussian(warping)}, leaf)
+
+    A hidden node the leaf reads beside the coordinates:
+
+    .. code-block:: python
+
+        coordinates = geoml.gridded.Coordinates([0.04, 0.04])
+        hidden = geoml.gridded.GP(coordinates)
+        leaf = geoml.gridded.GP(geoml.gridded.Concatenate(coordinates, hidden),
+                                hidden_points=9)
     """
 
     def __init__(self, data, variables, latent_network, options=None):
@@ -157,6 +228,17 @@ class GriddedVGP(_models._GPModel):
         self.members = [latent_network] \
             if isinstance(latent_network, _network.GP) \
             else latent_network.members
+        self._nodes = _topological(latent_network)
+        member_ids = {id(m) for m in self.members}
+        self._hidden = [n for n in self._nodes if isinstance(n, _network.GP)
+                        and id(n) not in member_ids]
+        # members first, so a shallow model keys its draws as it always did
+        self._gps = self.members + self._hidden
+        self.deep = any(g.n_hidden for g in self._gps)
+        if self.deep and len({id(g.coordinates) for g in self._gps}) != 1:
+            raise ValueError("a gridded network with hidden nodes is read on "
+                             "one coordinate grid: every node must read the "
+                             "same Coordinates")
         sizes = [lik.size for lik in self.likelihoods]
         self._columns = _np.cumsum([0] + sizes)
         self.n_outputs = int(self._columns[-1])
@@ -165,19 +247,23 @@ class GriddedVGP(_models._GPModel):
         if leaf_size != self.n_outputs:
             raise ValueError("the leaf has %d outputs and the likelihoods %d "
                              "columns" % (leaf_size, self.n_outputs))
-        for member in self.members:
+        for member in self._gps:
             if data.n_dim != member.n_dim:
                 raise ValueError("a node has %d dimensions and the data %d"
                                  % (member.n_dim, data.n_dim))
         self._n_dim = data.n_dim
         self.dtype = _tf.float32
+        self.n_realizations = REALIZATIONS if self.deep else 1
         self._gaussian = all(_ex.family(lik) is _lk.Gaussian
                              for lik in self.likelihoods)
-        if isinstance(latent_network, _network.Linear):
-            # the weights carry the scale
-            for member in self.members:
-                member.parameters["amplitude"].set_value(1.0)
-                member.parameters["amplitude"].fix()
+        # the marginal likelihood is closed only on a shallow network
+        self._closed = self._gaussian and not self.deep
+        unit_amplitude = self._hidden if isinstance(
+            latent_network, _network.GP) else self._gps
+        for node in unit_amplitude:
+            # the weights or a Scale carry the scale
+            node.parameters["amplitude"].set_value(1.0)
+            node.parameters["amplitude"].fix()
 
         # which locations each likelihood measures, and the sites: one per
         # measured output at each location, location-major
@@ -206,13 +292,17 @@ class GriddedVGP(_models._GPModel):
                               for o in range(self.n_outputs)]
         n_sites = len(self._site_location)
 
+        coordinates = _np.asarray(data.coordinates, dtype=float)[self._rows]
+        for node in self._gps:
+            node.build(coordinates)
+
         # the leaf, then the likelihoods, then the means, then the sites: a
         # save stores the parameters by registration order
         self._register(self.leaf)
         for likelihood in self.likelihoods:
             self._register(likelihood)
-        # a constant mean per output: profiled out under Gaussian
-        # likelihoods, searched under the others, but a probit's, whose
+        # a constant mean per output: profiled out where the marginal
+        # likelihood is closed, searched otherwise, but a probit's, whose
         # shift is already one
         self._mean_names = []
         for name, likelihood in zip(self.variables, self.likelihoods):
@@ -221,9 +311,9 @@ class GriddedVGP(_models._GPModel):
             self._add_parameter(key, _gpr.RealParameter(
                 _np.zeros(shape), _np.full(shape, -1e300),
                 _np.full(shape, 1e300),
-                fixed=self._gaussian or not hasattr(likelihood, "warping")))
+                fixed=self._closed or not hasattr(likelihood, "warping")))
             self._mean_names.append(key)
-        if not self._gaussian:
+        if not self._closed:
             # one site per measurement: its location times its precision,
             # and its precision, updated by the E-step and saved with the
             # model so that a reloaded one predicts at once
@@ -233,6 +323,22 @@ class GriddedVGP(_models._GPModel):
             self._add_parameter("site_precision", _gpr.RealParameter(
                 _np.full(n_sites, SITE_START), _np.zeros(n_sites),
                 _np.full(n_sites, 1e300), fixed=True))
+        # each hidden node's grid sites, at its prior to start with, and
+        # each hidden axis's extent, both saved so that a reloaded model
+        # reads its hidden nodes where it left them
+        for i, node in enumerate(self._hidden):
+            size = node.grid.size
+            self._add_parameter("grid_location_%d" % i, _gpr.RealParameter(
+                _np.zeros(size), _np.full(size, -1e300),
+                _np.full(size, 1e300), fixed=True))
+            self._add_parameter("grid_precision_%d" % i, _gpr.RealParameter(
+                _np.full(size, SITE_START), _np.zeros(size),
+                _np.full(size, 1e300), fixed=True))
+        for i, node in enumerate(self._gps):
+            if node.n_hidden:
+                self._add_parameter("hidden_extent_%d" % i, _gpr.RealParameter(
+                    node.hidden_extent, _np.full([2, node.n_hidden], -1e300),
+                    _np.full([2, node.n_hidden], 1e300), fixed=True))
 
         stored = data.metadata.get("declustering")
         for likelihood, y, m in zip(self.likelihoods, self.y,
@@ -246,12 +352,10 @@ class GriddedVGP(_models._GPModel):
                         parameter.fix()
         self.e_step_log = []
 
-        coordinates = _np.asarray(data.coordinates, dtype=float)[self._rows]
-        self._interpolations = []
-        for member in self.members:
-            member.build(coordinates)
-            self._interpolations.append(_interp.Interpolation(
-                member.grid, member.to_frame(coordinates), self.dtype))
+        self._interpolations = [_interp.Interpolation(
+            m.grid, m.to_frame(coordinates), self.dtype)
+            for m in self.members]
+        self._grid_points = {}
         clamped = max(w.clamped_fraction for w in self._interpolations)
         if clamped > 0:
             _warnings.warn("%.1f%% of the training data lie outside the grid "
@@ -263,13 +367,15 @@ class GriddedVGP(_models._GPModel):
         variables = "\n".join(" \t%s (%s)" % (v, type(lik).__name__)
                               for v, lik in zip(self.variables,
                                                 self.likelihoods))
-        grids = "\n".join(" \t%s points, spacing %s"
-                          % (m.grid.shape, list(m.spacing))
-                          for m in self.members)
+        grids = "\n".join(" \t%s points, spacing %s%s"
+                          % (m.grid.shape, list(m.spacing),
+                             ", %d hidden axes" % m.n_hidden
+                             if m.n_hidden else "")
+                          for m in self._gps)
         return "Gridded variational GP model\n\nVariables:\n%s\n\nGrids:\n%s" \
             "\n" % (variables, grids)
 
-    # ---- the objective ------------------------------------------------------
+    # ---- parameters ---------------------------------------------------------
     def _searched(self):
         """The unfixed parameters, in registration order."""
         return [p for p in self._all_parameters if not p.fixed]
@@ -318,12 +424,6 @@ class GriddedVGP(_models._GPModel):
         return _np.ones([1, 1]) if isinstance(self.leaf, _network.GP) \
             else self.leaf.mixing
 
-    def _link(self):
-        """The sites' link at the current parameters."""
-        return _link.Link([m.prior(self.dtype) for m in self.members],
-                          self._interpolations, self._mixing(),
-                          self._site_location, self._site_output)
-
     def _means(self):
         """The constant prior mean of each output, ``[O]``."""
         return _np.concatenate([_np.ravel(
@@ -364,128 +464,333 @@ class GriddedVGP(_models._GPModel):
              for lik in self.likelihoods])
         return per_output[self._site_output]
 
-    def _marginal(self, seed):
-        y_warped, jacobian = self._measurements()
-        out = _post.gaussian_marginal(self._link(), y_warped, self._noise(),
-                                      seed)
-        return out, jacobian
+    # ---- the network ----------------------------------------------------------
+    def _points(self, node):
+        """The coordinate grid read at its own points, kept."""
+        grid = node.grid
+        if id(grid) not in self._grid_points:
+            self._grid_points[id(grid)] = _interp.GridPoints(grid, self.dtype)
+        return self._grid_points[id(grid)]
+
+    def _extent_parameter(self, node):
+        return self.parameters["hidden_extent_%d" % self._gps.index(node)]
+
+    def _hidden_inputs(self, node, outputs, refresh):
+        """A node's hidden inputs at the coordinate grid's points, ``[S, U_c,
+        n_hidden]``, its axes' extent set (from these values where
+        ``refresh`` and an axis is not fixed) and its prior's ranges bounded
+        by it."""
+        values = _np.stack([_np.asarray(outputs[id(source)])[..., c]
+                            for source, c in node.hidden_sources], axis=-1)
+        parameter = self._extent_parameter(node)
+        extent = _np.array(parameter.get_value().numpy(), dtype=float)
+        if refresh:
+            fixed = node.fixed_extent()
+            for k in range(node.n_hidden):
+                if fixed[k]:
+                    extent[:, k] = _network.UNIT_EXTENT
+                    continue
+                lo, hi = _np.quantile(values[..., k], HIDDEN_QUANTILES)
+                if hi <= lo:
+                    lo, hi = lo - 0.5, hi + 0.5
+                pad = HIDDEN_PADDING * (hi - lo)
+                extent[:, k] = lo - pad, hi + pad
+            parameter.set_value(extent)
+        node.set_hidden_extent(extent)
+        return values
+
+    def _axes(self, node):
+        grid = node.own_grid()
+        return grid.axes[node.n_dim:]
+
+    def _reading(self, node, coordinate, hidden):
+        """``node``'s rows through a reading of the coordinate grid, through
+        its hidden axes where it has any."""
+        if not node.n_hidden:
+            return coordinate
+        ranges = _np.asarray(node.parameters["ranges"].get_value())
+        return _interp.HiddenReading(coordinate, hidden, self._axes(node),
+                                     ranges[node.n_dim:], self.dtype)
+
+    def _forward(self, refresh=False):
+        """Realization-wise propagation at the current parameters and sites.
+
+        Returns
+        -------
+        outputs : dict
+            ``id(node) -> [S, U_c, size]``: every node but the leaf at the
+            coordinate grid's points, realization by realization.
+        hidden : dict
+            ``id(node) -> (unit, state, inputs)`` of each hidden node.
+        inputs : dict
+            ``id(member) -> [S, U_c, n_hidden]``, the hidden inputs of each
+            of the leaf's members that has any.
+        """
+        n_sim = self.n_realizations
+        outputs, hidden, inputs = {}, {}, {}
+        if not self.deep:
+            return outputs, hidden, inputs
+        member_ids = {id(m) for m in self.members}
+        for node in self._nodes:
+            if node is self.leaf and isinstance(node, _network.Linear):
+                continue
+            if isinstance(node, _network.Coordinates):
+                frame = node.grid.points()
+                outputs[id(node)] = _np.broadcast_to(
+                    frame[None], (n_sim,) + frame.shape)
+            elif isinstance(node, _network.Concatenate):
+                outputs[id(node)] = _np.concatenate(
+                    [_np.asarray(outputs[id(p)]) for p in node.parents],
+                    axis=-1)
+            elif isinstance(node, _network.Scale):
+                outputs[id(node)] = _np.asarray(outputs[id(node.parent)]) \
+                    * _np.asarray(node.parameters["scale"].get_value())
+            elif isinstance(node, _network.Bias):
+                outputs[id(node)] = _np.asarray(outputs[id(node.parent)]) \
+                    + _np.asarray(node.parameters["bias"].get_value())
+            elif isinstance(node, _network.Linear):
+                outputs[id(node)] = _np.asarray(outputs[id(node.parent)]) \
+                    @ node.mixing
+            elif id(node) in member_ids:
+                if node.n_hidden:
+                    inputs[id(node)] = self._hidden_inputs(node, outputs,
+                                                           refresh)
+            else:
+                values = self._hidden_inputs(node, outputs, refresh) \
+                    if node.n_hidden else None
+                unit = self._hidden_unit(node, values)
+                state = self._unit_state(unit, n_sim, variance=False)
+                mean, _, draws, _ = self._read(state, unit.link,
+                                               variance=False)
+                rows = self._own_rows(unit, n_sim)
+                draws = _np.asarray(draws)
+                outputs[id(node)] = _np.stack(
+                    [draws[rows[s], s] for s in range(n_sim)])[..., None]
+                hidden[id(node)] = (unit, state, values)
+        return outputs, hidden, inputs
+
+    def _own_rows(self, unit, n_sim):
+        """``[S, U_c]``: the row of a hidden unit that reads each grid point
+        for each realization."""
+        size = self._points(self._hidden[unit.key - len(self.members)]) \
+            .n_rows
+        stacked = unit.link.n_rows == n_sim * size
+        base = _np.arange(size)
+        return _np.stack([base + (s * size if stacked else 0)
+                          for s in range(n_sim)])
+
+    def _hidden_unit(self, node, values):
+        """A hidden node's posterior: its grid sites, read at the coordinate
+        grid's points, once per realization of its inputs if it has any --
+        the sites shared across them, each with a weight of one over their
+        number."""
+        i = self._hidden.index(node)
+        n_sim = self.n_realizations
+        reading = self._reading(node, self._points(node), values)
+        link = _link.Link([node.prior(self.dtype)], [reading], [[1.0]],
+                          location=_np.arange(reading.n_rows),
+                          output=_np.zeros(reading.n_rows, dtype=int))
+        location = _np.asarray(self.parameters[
+            "grid_location_%d" % i].get_value())
+        precision = _np.asarray(self.parameters[
+            "grid_precision_%d" % i].get_value())
+        if reading.n_rows != len(precision):
+            location = _np.tile(location, n_sim) / n_sim
+            precision = _np.tile(precision, n_sim) / n_sim
+        return _Unit(link, _tf.constant(precision, self.dtype),
+                     _tf.constant(location / precision, self.dtype),
+                     [len(self.members) + i], len(self.members) + i)
+
+    def _leaf_link(self, inputs):
+        """The leaf's link: each member's reading of the data, through its
+        hidden axes at every realization where it has any, the sites
+        realization-major then."""
+        readings = [self._reading(m, w, inputs.get(id(m)))
+                    for m, w in zip(self.members, self._interpolations)]
+        priors = [m.prior(self.dtype) for m in self.members]
+        stacked = [m.n_hidden > 0 for m in self.members]
+        if not any(stacked):
+            return _link.Link(priors, readings, self._mixing(),
+                              self._site_location, self._site_output)
+        n_sim, n = self.n_realizations, self._interpolations[0].n_rows
+        s = _np.repeat(_np.arange(n_sim), len(self._site_location))
+        location = _np.tile(self._site_location, n_sim)
+        return _link.Link(
+            priors, readings, self._mixing(), location,
+            _np.tile(self._site_output, n_sim),
+            block_location=[s * n + location if h else location
+                            for h in stacked])
+
+    def _link(self):
+        """The leaf's link at the current parameters and sites."""
+        return self._leaf_link(self._forward()[2])
 
     def _sites(self, link, residual):
-        """``β`` and ``ỹ``, the sites' precisions and pseudo-observations of
-        ``φ``, in the model's precision: in closed form under Gaussian
-        likelihoods (the noise and the residual, the centred measurements),
-        as the E-step left them otherwise."""
-        if self._gaussian:
+        """``β`` and ``ỹ``, the leaf's site precisions and pseudo-observations
+        of ``φ`` on its link's rows, in the model's precision: in closed form
+        under Gaussian likelihoods on a shallow network (the noise and the
+        residual, the centred measurements), as the E-step left them
+        otherwise -- each over the number of realizations where the rows
+        repeat for each."""
+        if self._closed:
             y_warped, _ = self._measurements()
             centred = y_warped - self._means()[self._site_output]
             return 1.0 / (_tf.constant(self._noise(), self.dtype) + residual), \
                 _tf.constant(centred, self.dtype)
         beta = _np.asarray(self.parameters["site_precision"].get_value())
         location = _np.asarray(self.parameters["site_location"].get_value())
-        return _tf.constant(beta, self.dtype), \
-            _tf.constant(location / beta, self.dtype)
+        repeats = link.n_rows // len(beta)
+        return _tf.constant(_np.tile(beta, repeats) / repeats, self.dtype), \
+            _tf.constant(_np.tile(location / beta, repeats), self.dtype)
 
-    def _data_marginals(self, posterior, ytilde, residual):
-        """The posterior of ``φ`` at the sites, ``(μ, v)``, float64 numpy:
-        exact by the dense factor up to `posterior.DENSE_MAX` sites, the
-        prediction's hybrid estimate beyond."""
+    def _leaf_unit(self, inputs):
+        link = self._leaf_link(inputs)
+        residual, _ = link.residual()
+        beta, ytilde = self._sites(link, residual)
+        return _Unit(link, beta, ytilde, list(range(len(self.members))), 0)
+
+    def _marginal(self, seed):
+        y_warped, jacobian = self._measurements()
+        _, _, inputs = self._forward()
+        out = _post.gaussian_marginal(self._leaf_link(inputs), y_warped,
+                                      self._noise(), seed)
+        return out, jacobian
+
+    def _marginals(self, unit):
+        """The posterior of a unit's values at its link's rows, ``(μ, v)``,
+        float64 numpy: exact by the dense factor up to
+        `posterior.DENSE_MAX` sites, the prediction's hybrid estimate
+        beyond."""
+        posterior = unit.posterior
         sb = posterior.sqrt_beta
         if posterior.dense:
             cross = posterior.cross_matrix()
             chol = posterior.cholesky
             mean = _tf.linalg.matvec(cross, sb * _tf.linalg.cholesky_solve(
-                chol, (sb * ytilde)[:, None])[:, 0])
+                chol, (sb * unit.ytilde)[:, None])[:, 0])
             half = _tf.linalg.triangular_solve(chol, sb[:, None] * cross)
             variance = _tf.linalg.diag_part(cross) \
                 - _tf.reduce_sum(half ** 2, axis=0)
             return _np.asarray(mean, float), \
                 _np.maximum(_np.asarray(variance, float), 0.0)
-        state = self._prediction_state(0, posterior=posterior, ytilde=ytilde)
-        coordinates = _np.asarray(self.data.coordinates,
-                                  dtype=float)[self._rows]
-        mean, variance, _, _ = self._predict_rows(state, coordinates)
-        at = (self._site_location, self._site_output)
-        mean = _np.asarray(mean, float)[at] - state["mean"][self._site_output]
-        return mean, _np.maximum(_np.asarray(variance, float)[at]
-                                 - _np.asarray(residual, float), 0.0)
+        state = self._unit_state(unit, 0)
+        mean, variance, _, _ = self._read(state, unit.link)
+        return _np.asarray(mean, float), _np.maximum(
+            _np.asarray(variance, float) - _np.asarray(unit.residual, float),
+            0.0)
 
     def _expected(self, y, mu, var, tau2):
-        """Each site's expected log-likelihood, by its own likelihood and
-        column."""
-        out = _np.zeros(len(y))
+        """Each leaf row's expected log-likelihood, by its own likelihood
+        and column; the rows repeat the sites once per realization."""
+        repeats = len(mu) // len(y)
+        out = _np.zeros(len(mu))
         for likelihood, c, sites in self._groups():
-            out[sites] = _ex.expected_log_likelihood(
-                likelihood, *(_tf.constant(t[sites]) for t in
-                              (y, mu, var, tau2)), column=c)
+            rows = (sites[None, :] + len(y) * _np.arange(repeats)[:, None]) \
+                .ravel()
+            out[rows] = _ex.expected_log_likelihood(
+                likelihood, _tf.constant(_np.tile(y[sites], repeats)),
+                *(_tf.constant(t[rows]) for t in (mu, var, tau2)), column=c)
         return out
+
+    def _unit_bound(self, unit, seed):
+        """A unit's share of the bound in site form, ``log Z_t - Σ E_q[log
+        t]``, with the log-determinant's standard error, whether it
+        converged, and the unit's marginals at its rows.
+
+        ``log Z_t = -½ [log|A| + q] + ½ Σ β ỹ²``, the last two taken together
+        as ``½ (A⁻¹ b)ᵀ B½ W Σ Wᵀ λ₁``: a clipped site's two huge terms (a tiny
+        precision, a location kept) never meet."""
+        link, posterior = unit.link, unit.posterior
+        sb = posterior.sqrt_beta
+        location = unit.beta * unit.ytilde
+        solved, converged = posterior.solve((sb * unit.ytilde)[:, None])
+        image = sb * link.apply(link.prior_matvec(link.apply_transpose(
+            location)))
+        half_fit = 0.5 * float(_tf.reduce_sum(solved[:, 0] * image))
+        log_det = posterior.log_determinant(seed)
+        mean, variance = self._marginals(unit)
+        beta = _np.asarray(unit.beta, float)
+        sites = _np.sum(_np.asarray(location, float) * mean
+                        - 0.5 * beta * (mean ** 2 + variance))
+        value = -0.5 * log_det.value + half_fit - sites
+        return value, log_det.standard_error, \
+            converged and log_det.converged, (mean, variance)
 
     def _elbo(self, seed):
         """The site-form evidence lower bound at the current parameters and
-        sites, ``sum_n E_n - sum_n E_q[log t_n] + log Z_t`` with the
-        warping's log-Jacobian, ``log Z_t = -½ [log|A| + q] + ½ sum β ỹ²``,
-        the last two taken together as ``½ (A⁻¹ b)ᵀ B½ W Σ Wᵀ λ₁``.
+        sites: the leaf's expected log-likelihood (averaged over the
+        realizations), the warping's log-Jacobian, and every unit's
+        ``log Z_t - Σ E_q[log t]``.
 
         Returns
         -------
         value : float
         standard_error : float
-            The log-determinant's, zero where it is exact.
+            The log-determinants', zero where they are exact.
         converged : bool
         """
         y_warped, jacobian = self._measurements()
-        link = self._link()
-        residual, _ = link.residual()
-        beta, ytilde = self._sites(link, residual)
-        posterior = _post.SitePosterior(link, beta)
-        sb = posterior.sqrt_beta
-        location = _np.asarray(self.parameters["site_location"].get_value())
-        # ½ Σ β ỹ² - ½ bᵀ A⁻¹ b, b = B½ ỹ, is ½ (A⁻¹ b)ᵀ (A - I) b and
-        # (A - I) b = B½ W Σ Wᵀ λ₁: the two huge terms a clipped site makes
-        # (a tiny precision, a location kept) never meet
-        solved, converged = posterior.solve((sb * ytilde)[:, None])
-        lam = _tf.constant(location, self.dtype)
-        image = sb * link.apply(link.prior_matvec(link.apply_transpose(lam)))
-        half_fit = 0.5 * float(_tf.reduce_sum(solved[:, 0] * image))
-        log_det = posterior.log_determinant(seed)
-        mean, variance = self._data_marginals(posterior, ytilde, residual)
+        _, hidden, inputs = self._forward()
+        leaf = self._leaf_unit(inputs)
+        value, error, converged, (mean, variance) = self._unit_bound(leaf,
+                                                                     seed)
+        errors = [error ** 2]
+        repeats = leaf.link.n_rows // len(y_warped)
         expected = self._expected(
-            y_warped, mean + self._means()[self._site_output], variance,
-            _np.asarray(residual, float))
-        beta64 = _np.asarray(beta, float)
-        sites = _np.sum(location * mean - 0.5 * beta64 * (mean ** 2
-                                                          + variance))
-        log_zt = -0.5 * log_det.value + half_fit
-        value = float(_np.sum(expected)) - sites + log_zt + jacobian
-        return value, log_det.standard_error, converged and log_det.converged
+            y_warped, mean + _np.tile(self._means()[self._site_output],
+                                      repeats),
+            variance, _np.asarray(leaf.residual, float))
+        value += float(_np.sum(expected)) / repeats + jacobian
+        for unit, _, _ in hidden.values():
+            v, e, c, _ = self._unit_bound(unit, seed)
+            value += v
+            errors.append(e ** 2)
+            converged = converged and c
+        return value, float(_np.sqrt(sum(errors))), converged
 
     def log_likelihood(self):
         """The objective at the current parameters, and its standard error
         (zero where it is computed exactly): the log marginal likelihood
-        under Gaussian likelihoods, the evidence lower bound at the current
-        sites under any other."""
-        if not self._gaussian:
+        where it is closed, the evidence lower bound at the current sites
+        otherwise."""
+        if not self._closed:
             value, error, _ = self._elbo([self.options.seed, 0])
             return value, error
         out, jacobian = self._marginal([self.options.seed, 0])
         return out.value + jacobian, out.log_determinant.standard_error
 
     # ---- the E-step -----------------------------------------------------------
-    def e_step(self, sweeps=SWEEPS, tolerance=SWEEP_TOLERANCE, update="cvi"):
+    def e_step(self, sweeps=SWEEPS, tolerance=SWEEP_TOLERANCE, update="cvi",
+               refresh=True):
         """Update the sites at fixed hyperparameters, by conjugate-
         computation variational inference.
 
-        Each sweep reads the posterior of ``φ`` at every site,
-        ``N(μ_n, v_n)``, and the expected log-likelihood's derivatives there,
-        ``a_n`` and ``b_n`` (`geoml.gridded.expectations`), and moves the
-        sites' natural parameters a step towards ``(a_n - 2 b_n μ_n, b_n)``;
-        a precision below `SITE_FLOOR` is clipped to it. The step ramps up
-        over `WARM_UP` sweeps to `STEP`. Where more than `CLIPPED_SHARE` of
-        the sites clip, or the posterior moves more from one sweep to the
-        next three times running, the step drops to `DAMPED_STEP`; where
-        that fails too, the sweeps go on by the Gauss-Newton update, whose
-        precision is a Fisher information and never clips
-        (`expectations.gauss_newton_precision`). Each call appends what it
-        did to `e_step_log`.
+        Each sweep reads the leaf's posterior at every site, ``N(μ_n, v_n)``
+        -- once per realization of the hidden nodes, where there are any --
+        and the expected log-likelihood's derivatives there, ``a_n`` and
+        ``b_n`` (`geoml.gridded.expectations`), and moves the sites' natural
+        parameters a step towards ``(a_n - 2 b_n μ_n, b_n)``, averaged over
+        the realizations; a precision below `SITE_FLOOR` is clipped to it.
+        The step ramps up over `WARM_UP` sweeps to `STEP`; a Gaussian
+        likelihood's sites take the whole step, their targets being exact.
+        Where more than `CLIPPED_SHARE` of the sites clip, or the posterior
+        moves more from one sweep to the next three times running, the step
+        drops to `DAMPED_STEP`; where that fails too, the sweeps go on by
+        the Gauss-Newton update, whose precision is a Fisher information and
+        never clips (`expectations.gauss_newton_precision`).
+
+        A hidden node's grid sites take the same step towards the diagonal
+        of the Gauss-Newton matrix of the leaf's expected log-likelihood in
+        the node's values at the coordinate grid's points: with ``J`` the
+        derivative of the leaf's reading there in the node's value (through
+        the operations between them, and through each gridded node that
+        reads it by the derivative of its hidden axes' weights),
+        ``g = Σ Wᵀ a J`` and ``h = Σ (W∘W)ᵀ max(-2b, 0) J²``, the targets are
+        ``(g + h μ, -h/2)``, averaged over the realizations (the research's
+        GGN grid sites; the variance's dependence on the hidden values is
+        ignored).
+
+        Each call appends what it did to `e_step_log`.
 
         Parameters
         ----------
@@ -497,6 +802,9 @@ class GriddedVGP(_models._GPModel):
         update : str
             The update to start with: ``"cvi"``, or ``"gauss-newton"`` to
             use it throughout.
+        refresh : bool
+            Whether the first sweep sets the hidden axes' extents afresh
+            from the realizations it reads; they hold through the rest.
 
         Returns
         -------
@@ -505,32 +813,39 @@ class GriddedVGP(_models._GPModel):
             ``"damped"`` or ``"gauss-newton"``, the last used), ``clipped``
             sites at the last sweep, and ``change``, the last sweep's.
         """
-        if self._gaussian:
+        if self._closed:
             return {"sweeps": 0, "converged": True, "update": "closed form",
                     "clipped": 0, "change": 0.0}
-        y_warped, _ = self._measurements()
-        offset = self._means()[self._site_output]
-        link = self._link()
-        residual, _ = link.residual()
-        tau2 = _np.asarray(residual, float)
-        scale = max(1.0, float(_np.sqrt(_np.max(_np.asarray(
-            link.prior_variance(), float)))))
-        location = _np.asarray(self.parameters["site_location"].get_value())
-        beta = _np.asarray(self.parameters["site_precision"].get_value())
         if update not in ("cvi", "gauss-newton"):
             raise ValueError("update must be 'cvi' or 'gauss-newton'")
+        y_warped, _ = self._measurements()
+        n_sites = len(y_warped)
+        n_sim = self.n_realizations
+        location = _np.asarray(self.parameters["site_location"].get_value())
+        beta = _np.asarray(self.parameters["site_precision"].get_value())
+        gaussian = _np.zeros(n_sites, dtype=bool)
+        for likelihood, _, sites in self._groups():
+            gaussian[sites] = _ex.family(likelihood) is _lk.Gaussian
         growing, previous, last = 0, _np.inf, None
         change = _np.inf
         clipped, converged, taken = 0, False, 0
         for sweep in range(sweeps):
-            posterior = _post.SitePosterior(link,
-                                            _tf.constant(beta, self.dtype))
-            mean, variance = self._data_marginals(
-                posterior, _tf.constant(location / beta, self.dtype),
-                residual)
+            self.parameters["site_location"].set_value(location)
+            self.parameters["site_precision"].set_value(beta)
+            outputs, hidden, inputs = self._forward(refresh=refresh
+                                                    and sweep == 0)
+            leaf = self._leaf_unit(inputs)
+            mean, variance = self._marginals(leaf)
+            scale = max(1.0, float(_np.sqrt(_np.max(_np.asarray(
+                leaf.link.prior_variance(), float)))))
+            hidden_means = {k: self._grid_mean(u, s) for k, (u, s, _)
+                            in hidden.items()}
             if last is not None:
                 change = max(_np.max(_np.abs(mean - last[0])),
-                             _np.max(_np.abs(variance - last[1]))) / scale
+                             _np.max(_np.abs(variance - last[1])),
+                             *[_np.max(_np.abs(hidden_means[k]
+                                               - last[2][k]))
+                               for k in hidden_means]) / scale
                 if change < tolerance:
                     converged = True
                     break
@@ -538,31 +853,57 @@ class GriddedVGP(_models._GPModel):
                 warmed = sweep > WARM_UP or update != "cvi"
                 growing = growing + 1 if warmed and change > previous else 0
                 previous = change
-            last = (mean, variance)
+            last = (mean, variance, hidden_means)
+            offset = _np.tile(self._means()[self._site_output], n_sim)
             mu = mean + offset
+            tau2 = _np.asarray(leaf.residual, float)
             a, b = _np.zeros(len(mu)), _np.zeros(len(mu))
             precision = _np.zeros(len(mu))
             for likelihood, c, sites in self._groups():
-                args = [_tf.constant(t[sites]) for t in
-                        (y_warped, mu, variance, tau2)]
+                rows = (sites[None, :] + n_sites
+                        * _np.arange(n_sim)[:, None]).ravel()
+                args = [_tf.constant(_np.tile(y_warped[sites], n_sim))] \
+                    + [_tf.constant(t[rows]) for t in (mu, variance, tau2)]
                 _, a_g, b_g = _ex.site_derivatives(likelihood, *args,
                                                    column=c)
-                a[sites], b[sites] = _np.asarray(a_g), _np.asarray(b_g)
+                a[rows], b[rows] = _np.asarray(a_g), _np.asarray(b_g)
                 if update == "gauss-newton":
-                    precision[sites] = _np.asarray(_ex.gauss_newton_precision(
-                        likelihood, *args[1:], column=c))
+                    precision[rows] = _np.asarray(
+                        _ex.gauss_newton_precision(likelihood, *args[1:],
+                                                   column=c))
             if update == "gauss-newton":
-                targets = (a + precision * mean, -0.5 * precision)
+                t1, t2 = a + precision * mean, -0.5 * precision
             else:
-                targets = (a - 2.0 * b * mean, b)
+                t1, t2 = a - 2.0 * b * mean, b
+            targets = (t1.reshape(n_sim, n_sites).mean(axis=0),
+                       t2.reshape(n_sim, n_sites).mean(axis=0))
             step = DAMPED_STEP if update == "damped" else \
                 STEP * min(1.0, (sweep + 1) / (WARM_UP + 1))
             if update == "gauss-newton":
                 step = DAMPED_STEP
-            location = (1.0 - step) * location + step * targets[0]
-            raw = -2.0 * ((1.0 - step) * (-0.5 * beta) + step * targets[1])
+            steps = _np.where(gaussian, 1.0, step)
+            location = (1.0 - steps) * location + steps * targets[0]
+            raw = -2.0 * ((1.0 - steps) * (-0.5 * beta) + steps * targets[1])
             clipped = int(_np.sum(raw < SITE_FLOOR))
             beta = _np.maximum(raw, SITE_FLOOR)
+            # the hidden nodes' grid sites, from the same pass
+            for key, (unit, state, values) in hidden.items():
+                node = next(h for h in self._hidden if id(h) == key)
+                g, h = self._gauss_newton(node, outputs, hidden, inputs,
+                                          leaf, a, b)
+                i = self._hidden.index(node)
+                old_location = _np.asarray(self.parameters[
+                    "grid_location_%d" % i].get_value())
+                old_beta = _np.asarray(self.parameters[
+                    "grid_precision_%d" % i].get_value())
+                grid_step = step if update != "gauss-newton" else DAMPED_STEP
+                new_location = (1.0 - grid_step) * old_location \
+                    + grid_step * (g + h * hidden_means[key])
+                new_beta = _np.maximum((1.0 - grid_step) * old_beta
+                                       + grid_step * h, SITE_FLOOR)
+                self.parameters["grid_location_%d" % i].set_value(
+                    new_location)
+                self.parameters["grid_precision_%d" % i].set_value(new_beta)
             taken = sweep + 1
             if clipped > CLIPPED_SHARE * len(beta) or growing >= 3:
                 if update == "cvi":
@@ -577,21 +918,159 @@ class GriddedVGP(_models._GPModel):
         self.e_step_log.append(record)
         return record
 
-    def train(self, evaluations=100, guard=5, epochs=3):
+    def _grid_mean(self, unit, state):
+        """A hidden node's posterior mean at the coordinate grid's points,
+        ``[U_c]``, averaged over the realizations it is read at."""
+        rows = self._own_rows(unit, self.n_realizations)
+        mean = _np.asarray(unit.link.apply(state["grid_mean"]))
+        return mean[rows].mean(axis=0)
+
+    def _gauss_newton(self, target, outputs, hidden, inputs, leaf, a, b):
+        """The Gauss-Newton statistics of a hidden node at the coordinate
+        grid's points, ``(g, h)``, averaged over the realizations: the
+        gradient and the diagonal curvature of the leaf's expected
+        log-likelihood in the node's value there, the data read through
+        the coordinate grid (`e_step`)."""
+        n_sim = self.n_realizations
+        size = target.grid.size
+        jacobian = {id(target): _np.ones([n_sim, size, 1])}
+        started = False
+        member_ids = {id(m) for m in self.members}
+        for node in self._nodes:
+            if node is target:
+                started = True
+                continue
+            if not started or (node is self.leaf
+                               and isinstance(node, _network.Linear)):
+                continue
+            parents = _parents(node)
+            if not any(id(p) in jacobian for p in parents):
+                continue
+            if isinstance(node, _network.Concatenate):
+                jacobian[id(node)] = _np.concatenate(
+                    [jacobian.get(id(p), _np.zeros([n_sim, size, p.size]))
+                     for p in parents], axis=-1)
+            elif isinstance(node, _network.Scale):
+                jacobian[id(node)] = jacobian[id(node.parent)] * _np.asarray(
+                    node.parameters["scale"].get_value())
+            elif isinstance(node, _network.Bias):
+                jacobian[id(node)] = jacobian[id(node.parent)]
+            elif isinstance(node, _network.Linear):
+                jacobian[id(node)] = jacobian[id(node.parent)] @ node.mixing
+            elif isinstance(node, _network.GP) and node.n_hidden:
+                incoming = _np.stack(
+                    [jacobian.get(id(source), _np.zeros(
+                        [n_sim, size, source.size]))[..., c]
+                     for source, c in node.hidden_sources], axis=-1)
+                if not _np.any(incoming):
+                    continue
+                if id(node) in member_ids:
+                    values = inputs[id(node)]
+                    grid = self._member_grid_mean(leaf, node)
+                    derivative = self._derivative(node, values, grid, None)
+                else:
+                    unit, state, values = hidden[id(node)]
+                    derivative = self._derivative(node, values, None, state)
+                jacobian[id(node)] = _np.sum(derivative * incoming, axis=-1,
+                                             keepdims=True)
+        # the leaf's reading at the grid's points, output by output
+        mixing = self._mixing()
+        reading = _np.zeros([n_sim, size, self.n_outputs])
+        for l, member in enumerate(self.members):
+            if id(member) in jacobian:
+                reading += jacobian[id(member)] * mixing[l][None, None, :]
+        # the data's derivatives at each location, output and realization
+        n_sites = len(self._site_location)
+        n = self._interpolations[0].n_rows
+        a_grid = _np.zeros([n_sim, n, self.n_outputs])
+        k_grid = _np.zeros([n_sim, n, self.n_outputs])
+        kappa = _np.maximum(-2.0 * b, 0.0)
+        for s in range(n_sim):
+            part = slice(s * n_sites, (s + 1) * n_sites)
+            a_grid[s, self._site_location, self._site_output] = a[part]
+            k_grid[s, self._site_location, self._site_output] = kappa[part]
+        w = self._interpolations[0]
+        g = _np.zeros(size)
+        h = _np.zeros(size)
+        for s in range(n_sim):
+            at = _np.asarray(w.apply_transpose(_tf.constant(a_grid[s],
+                                                            self.dtype)))
+            kt = _np.asarray(w.apply_transpose_squared(
+                _tf.constant(k_grid[s], self.dtype)))
+            g += _np.sum(at * reading[s], axis=1) / n_sim
+            h += _np.sum(kt * reading[s] ** 2, axis=1) / n_sim
+        return g, h
+
+    def _member_grid_mean(self, leaf, member):
+        """A member's posterior mean on its own grid, from the leaf's
+        sites."""
+        posterior, link = leaf.posterior, leaf.link
+        sb = posterior.sqrt_beta
+        solved, _ = posterior.solve((sb * leaf.ytilde)[:, None])
+        grid = link.prior_matvec(link.apply_transpose(sb * solved[:, 0]))
+        return _np.asarray(link._split(grid)[self.members.index(member)])
+
+    def _derivative(self, node, values, grid, state):
+        """``[S, U_c, n_hidden]``: the derivative of a node's reading at the
+        coordinate grid's points in each of its hidden inputs there,
+        realization by realization -- of its posterior mean on its grid
+        (``grid``) for the leaf's members, of each realization (``state``)
+        for a hidden node."""
+        n_sim = self.n_realizations
+        reading = self._reading(node, self._points(node), values)
+        size = node.grid.size
+        rows = reading.n_rows
+        counts = [node.hidden_points] * node.n_hidden
+        if grid is not None:
+            fields = _np.broadcast_to(_np.asarray(grid)[:, None],
+                                      (len(grid), n_sim))
+        else:
+            fields = _np.asarray(state["grid_mean"])[:, None] \
+                - _np.asarray(state["grid_draws"])[:, :n_sim]
+        out = _np.zeros([n_sim, size, node.n_hidden])
+        weights = [_np.asarray(v)[:, 0, :] for v in reading.hidden_weight]
+        derivatives = [_np.asarray(v)[:, 0, :]
+                       for v in reading.hidden_derivative]
+        for s in range(n_sim):
+            field = fields[:, s].reshape([size] + counts)
+            part = slice(s * size, (s + 1) * size) if rows > size \
+                else slice(0, size)
+            for k in range(node.n_hidden):
+                t = field
+                for kk in range(node.n_hidden):
+                    w = derivatives[kk][part] if kk == k \
+                        else weights[kk][part]
+                    t = _np.einsum("ug...,ug->u...", t, w)
+                out[s, :, k] = t
+        if state is not None:
+            # the prior draw's own slope in each hidden value
+            features = state["features"][0]
+            prior = state["unit"].link.priors[0]
+            points = reading.points
+            for k in range(node.n_hidden):
+                slope = _np.asarray(self._prior_gradient(
+                    points, features, prior.amplitude, node.n_dim + k))
+                for s in range(n_sim):
+                    part = slice(s * size, (s + 1) * size) if rows > size \
+                        else slice(0, size)
+                    out[s, :, k] += slope[part, s]
+        return out
+
+    def train(self, evaluations=100, guard=5, epochs=3, cooperative=False):
         """Search the hyperparameters by Bayesian optimization.
 
         ``epochs`` searches, each starting where the last one ended, its
         box centred there: a search's box reaches `BOX_WIDTH` transformed
         units either side of its start, and one search from a poor start
-        can stop on the box's edge short of the optimum. Under Gaussian
-        likelihoods each evaluation is the log marginal likelihood at one
-        candidate, the sites following in closed form. Under any other, the
-        sites are updated (`e_step`) before each search and held during it,
-        each evaluation the evidence lower bound; a last E-step follows. A
-        candidate whose solve did not converge counts as having failed.
-        Each search ends at the evaluated point its surrogate rates best,
-        checked against the next best with independent probes when the
-        objective is estimated (see `geoml.gridded.bo.maximize`).
+        can stop on the box's edge short of the optimum. Where the marginal
+        likelihood is closed each evaluation is it, at one candidate, the
+        sites following in closed form. Otherwise the sites are updated
+        (`e_step`) before each search and held during it, each evaluation
+        the evidence lower bound; a last E-step follows. A candidate whose
+        solve did not converge counts as having failed. Each search ends at
+        the evaluated point its surrogate rates best, checked against the
+        next best with independent probes when the objective is estimated
+        (see `geoml.gridded.bo.maximize`).
 
         Parameters
         ----------
@@ -602,8 +1081,13 @@ class GriddedVGP(_models._GPModel):
             Points re-evaluated with independent probes; ignored where the
             objective is exact.
         epochs : int
-            Searches, each centred where the last ended (and, under a
-            likelihood that is not Gaussian, after an E-step).
+            Searches, each centred where the last ended (and, where the
+            marginal likelihood is not closed, after an E-step).
+        cooperative : bool
+            Whether each search goes one node's parameters at a time, the
+            others held (`geoml.gridded.bo.maximize_cooperative`): a block
+            for each gridded node and operation, the likelihoods and the
+            means with the leaf's.
 
         Warns
         -----
@@ -615,20 +1099,41 @@ class GriddedVGP(_models._GPModel):
         total = epochs * evaluations
         with _progress.reporting("train", total, "evaluation") as report:
             for epoch in range(epochs):
-                if not self._gaussian:
+                if not self._closed:
                     self.e_step()
                 # an edge before the last search is where the next starts
                 self._search(evaluations, guard, report,
-                             epoch * evaluations, warn=epoch == epochs - 1)
-            if not self._gaussian:
-                self.e_step()
+                             epoch * evaluations, warn=epoch == epochs - 1,
+                             cooperative=cooperative)
+            if not self._closed:
+                self.e_step(refresh=False)
         if self.options.verbose:
             print("\n")
 
-    def _search(self, evaluations, guard, report, offset, warn=True):
+    def _blocks(self):
+        """The searched numbers' indices, one block per node: each gridded
+        node's and operation's own parameters, everything else (the
+        likelihoods, their warpings, the means) with the leaf's."""
+        owner = {}
+        for node in self._nodes:
+            for p in node.parameters.values():
+                owner[id(p)] = id(node)
+        groups, at = {}, 0
+        for p in self._searched():
+            n = int(_np.prod(p.shape))
+            key = owner.get(id(p), id(self.leaf))
+            groups.setdefault(key, []).extend(range(at, at + n))
+            at += n
+        return [_np.array(v) for v in groups.values()]
+
+    def _search(self, evaluations, guard, report, offset, warn=True,
+                cooperative=False):
         call = self._train_calls
         self._train_calls += 1
-        exact = len(self._site_location) <= _post.DENSE_MAX
+        exact = len(self._site_location) * self.n_realizations \
+            <= _post.DENSE_MAX and all(
+                g.grid.size * (self.n_realizations if g.n_hidden else 1)
+                <= _post.DENSE_MAX for g in self._hidden)
         names, box, start = self._names(), self._box(), self._theta()
         rng = _np.random.default_rng(
             [self.options.seed, _zlib.crc32(b"bo"), call])
@@ -637,7 +1142,7 @@ class GriddedVGP(_models._GPModel):
             self._set_theta(theta)
             seed = [self.options.seed, 2 * call + 1 + int(independent)]
             try:
-                if self._gaussian:
+                if self._closed:
                     out, jacobian = self._marginal(seed)
                     value = out.value + jacobian
                     error = out.log_determinant.standard_error
@@ -657,10 +1162,16 @@ class GriddedVGP(_models._GPModel):
                       % (offset + done, value), end="")
             report(offset + done, bound=value)
 
-        choice = _bo.maximize(objective, start, box, evaluations, rng,
-                              guard=0 if exact else guard, callback=callback)
+        if cooperative:
+            choice = _bo.maximize_cooperative(
+                objective, start, box, self._blocks(), evaluations, rng,
+                guard=0 if exact else guard, callback=callback)
+        else:
+            choice = _bo.maximize(objective, start, box, evaluations, rng,
+                                  guard=0 if exact else guard,
+                                  callback=callback)
         self._set_theta(choice.x)
-        if self._gaussian:
+        if self._closed:
             out, _ = self._marginal([self.options.seed, 2 * call + 1])
             self._set_means(out.mean)
         edge = (_np.isclose(choice.x, box[:, 0]) | _np.isclose(
@@ -671,87 +1182,85 @@ class GriddedVGP(_models._GPModel):
                            "it further" % (names[i], choice.x[i]))
 
     # ---- prediction ---------------------------------------------------------
-    def _features(self, n_draws, l, prior):
-        """Random Fourier features of member ``l``'s prior, ``n_draws``
-        sets of `FEATURES`: exact for a mixture of Gaussians, whose
-        spectral density is a mixture of Gaussians -- a component drawn by
-        its weight, then a frequency of variance ``2 ρ_q / r_d²`` along each
-        axis.
+    def _features(self, n_draws, key, prior):
+        """Random Fourier features of a node's prior, ``n_draws`` sets of
+        `FEATURES`: exact for a mixture of Gaussians, whose spectral
+        density is a mixture of Gaussians -- a component drawn by its weight,
+        then a frequency of variance ``2 ρ_q / r_d²`` along each axis of the
+        node's grid. ``key`` names the node (its place among the members and
+        then the hidden nodes).
 
         Returns
         -------
         frequencies : ndarray
-            ``[n_draws, FEATURES, n_dim]``, in the node's frame.
+            ``[n_draws, FEATURES, n_axes]``, in the node's frame.
         weights : ndarray
             ``[n_draws, FEATURES, 2]``, the cosines' and the sines'.
         """
-        member = self.members[l]
-        rates, mixture = _prior.kernel_mixture(member.kernel)
+        node = self._gps[key]
+        rates, mixture = _prior.kernel_mixture(node.kernel)
         rng = _np.random.default_rng(
-            [self.options.seed, _zlib.crc32(b"fourier features"), l])
+            [self.options.seed, _zlib.crc32(b"fourier features"), key])
         component = rng.choice(len(rates), size=(n_draws, FEATURES),
                                p=mixture / mixture.sum())
         scale = _np.sqrt(2.0 * rates[component])[:, :, None] \
             / prior.ranges[None, None, :]
         frequencies = rng.standard_normal(
-            (n_draws, FEATURES, member.n_dim)) * scale
+            (n_draws, FEATURES, len(prior.ranges))) * scale
         return frequencies, rng.standard_normal((n_draws, FEATURES, 2))
 
-    def _prior_draws(self, l, x, features, amplitude):
-        """Member ``l``'s prior draws at locations ``x``, ``[n, n_draws]``.
-        The locations are put in the node's frame and centred on its grid in
-        float64 before anything is cast, which keeps every phase within the
-        grid's extent times a frequency."""
-        member = self.members[l]
+    def _prior_draws(self, points, features, amplitude):
+        """A node's prior draws at points of its grid's space (from the
+        grid's first point, float64), ``[n, n_draws]``: every phase stays
+        within the grid's extent times a frequency."""
         frequencies, weights = features
-        centred = _tf.constant(member.to_frame(x) - member.grid.origin,
-                               self.dtype)
         return amplitude / _np.sqrt(FEATURES) * _fourier_draws(
-            centred, _tf.constant(frequencies, self.dtype),
+            _tf.constant(points, self.dtype),
+            _tf.constant(frequencies, self.dtype),
             _tf.constant(weights, self.dtype))
 
-    def _site_draws(self, link, x, features):
-        """The prior draws at the link's sites, ``[n, n_draws]``: each
-        member's at the sites' locations ``x``, mixed."""
+    def _prior_gradient(self, points, features, amplitude, axis):
+        """The prior draws' derivative along one axis, ``[n, n_draws]``."""
+        frequencies, weights = features
+        return amplitude / _np.sqrt(FEATURES) * _fourier_slopes(
+            _tf.constant(points, self.dtype),
+            _tf.constant(frequencies, self.dtype),
+            _tf.constant(weights, self.dtype), axis)
+
+    def _site_draws(self, link, features):
+        """The prior draws at a link's sites, ``[n, n_draws]``: each block's
+        at its reading's points, mixed."""
         out = 0.0
-        for l, (prior, c) in enumerate(zip(link.priors, link.coefficients)):
-            draws = self._prior_draws(l, x, features[l], prior.amplitude)
-            out = out + c[:, None] * _tf.gather(draws, link.location)
+        for prior, reading, block, c, f in zip(
+                link.priors, link.readings, link.block_location,
+                link.coefficients, features):
+            draws = self._prior_draws(reading.points, f, prior.amplitude)
+            out = out + c[:, None] * _tf.gather(draws, block)
         return out
 
-    def _prediction_state(self, n_sim, posterior=None, ytilde=None):
-        """Everything a batch reads, solved once: the posterior mean on the
-        grids, each draw's correction on the grids, and the variance's
-        caches. Realization ``s`` at ``x*`` is ``μ + w*ᵀ (m - h_s) +
-        f_s(x*)``, Matheron's rule with the prior draw ``f_s`` from random
-        Fourier features and ``h_s`` the grids' image of ``A⁻¹ b_s``,
-        ``b_s = B½ (f_s(X) + ε_s) ~ N(0, A)``. ``posterior`` and ``ytilde``
-        override the model's own sites (the E-step's large-n marginals)."""
-        means = self._means()
-        if posterior is None:
-            link = self._link()
-            residual, _ = link.residual()
-            beta, ytilde = self._sites(link, residual)
-            posterior = _post.SitePosterior(link, beta)
-        else:
-            link = posterior.link
-            residual, _ = link.residual()
+    def _unit_state(self, unit, n_sim, variance=True):
+        """Everything a reading of a unit needs, solved once: the posterior
+        mean on the grids, each draw's correction on the grids, and the
+        variance's caches. Realization ``s`` at a row ``w*`` is ``w*ᵀ (m -
+        h_s) + f_s(x*)``, Matheron's rule with the prior draw ``f_s`` from
+        random Fourier features and ``h_s`` the grids' image of ``A⁻¹ b_s``,
+        ``b_s = B½ (f_s(X) + ε_s) ~ N(0, A)``."""
+        link, posterior = unit.link, unit.posterior
         sb = posterior.sqrt_beta
         dense = posterior.dense
-        n_draws = n_sim + (0 if dense else VARIANCE_DRAWS)
-        features = [self._features(max(n_draws, 1), l, prior)
-                    for l, prior in enumerate(link.priors)]
-        coordinates = _np.asarray(self.data.coordinates,
-                                  dtype=float)[self._rows]
-        at_data = self._site_draws(link, coordinates, features)[:, :n_draws]
+        n_draws = n_sim + (0 if dense or not variance else VARIANCE_DRAWS)
+        features = [self._features(max(n_draws, 1), key, prior)
+                    for key, prior in zip(unit.keys, link.priors)]
+        at_data = self._site_draws(link, features)[:, :n_draws]
         # what a site says beyond the residual, which the prior draw already
         # carries at every scale, so that b_s has A's covariance: the noise
         # under a Gaussian likelihood, B⁻¹ = noise + τ²
-        spread = _tf.sqrt(_tf.maximum(1.0 / sb ** 2 - residual, 0.0))
+        spread = _tf.sqrt(_tf.maximum(1.0 / sb ** 2 - unit.residual, 0.0))
         noise_draws = spread[:, None] * _tf.random.stateless_normal(
             [posterior.n, n_draws],
-            [self.options.seed, _zlib.crc32(b"site noise")], dtype=self.dtype)
-        b0 = sb * ytilde
+            [self.options.seed, _zlib.crc32(b"site noise") + unit.key],
+            dtype=self.dtype)
+        b0 = sb * unit.ytilde
         rhs = _tf.concat([b0[:, None], sb[:, None] * (at_data + noise_draws)],
                          axis=1)
         solved, converged = posterior.solve(rhs)
@@ -759,10 +1268,10 @@ class GriddedVGP(_models._GPModel):
             _warnings.warn("the prediction's solve did not converge in 1000 "
                            "iterations; its answer is not to be trusted")
         on_grid = link.prior_matvec(link.apply_transpose(sb[:, None] * solved))
-        state = dict(link=link, posterior=posterior, mean=means,
+        state = dict(unit=unit, posterior=posterior,
                      grid_mean=on_grid[:, 0], grid_draws=on_grid[:, 1:],
                      features=features, n_sim=n_sim)
-        if not dense:
+        if variance and not dense:
             # the variance's exact part from a Lanczos basis of A, and the
             # draws deflated by it for the Monte Carlo remainder
             q, alpha, beta = _krylov_basis(posterior, b0)
@@ -776,21 +1285,19 @@ class GriddedVGP(_models._GPModel):
                 sb[:, None] * deflated))
         return state
 
-    def _predict_rows(self, state, x):
-        """Mean, latent variance and realizations of every output at
-        locations ``x``, ``[n, O]``, ``[n, O]`` and ``[n, O, n_sim]``, and
-        the share clamped."""
-        train, n_sim = state["link"], state["n_sim"]
-        at = train.at([_interp.Interpolation(m.grid, m.to_frame(x),
-                                             self.dtype)
-                       for m in self.members])
-        n, o = x.shape[0], self.n_outputs
-        mean = _tf.constant(state["mean"][at.output], self.dtype) \
-            + at.apply(state["grid_mean"])
+    def _read(self, state, at, variance=True):
+        """Mean, latent variance and realizations at the sites of a link
+        ``at`` reading the same blocks as the state's unit, ``[n]``, ``[n]``
+        (`None` without ``variance``) and ``[n, n_sim]``, and the share
+        clamped; the means of the outputs are not added."""
+        train, n_sim = state["unit"].link, state["n_sim"]
+        mean = at.apply(state["grid_mean"])
         corrections = at.apply(state["grid_draws"])
-        at_x = self._site_draws(at, x, state["features"])
+        at_x = self._site_draws(at, state["features"])
         deviations = at_x[:, :corrections.shape[1]] - corrections
         realizations = mean[:, None] + deviations[:, :n_sim]
+        if not variance:
+            return mean, None, realizations, at.clamped_fraction
         variance_prior = at.prior_variance()
         if "grid_root" not in state:
             # exact: σ² - cᵀ A⁻¹ c, c = B½ W Σ w*, a chunk of rows at a time
@@ -814,9 +1321,45 @@ class GriddedVGP(_models._GPModel):
             use = (monte_carlo <= _HYBRID_SHARE * pathwise) \
                 & (corrected >= 0.0)
             variance = _tf.where(use, corrected, pathwise)
-        return _tf.reshape(mean, [n, o]), \
-            _tf.reshape(_tf.maximum(variance, 0.0), [n, o]), \
-            _tf.reshape(realizations, [n, o, -1]), at.clamped_fraction
+        return mean, _tf.maximum(variance, 0.0), realizations, \
+            at.clamped_fraction
+
+    def _prediction(self, n_sim):
+        """The leaf's state for a prediction, and the hidden inputs it is
+        read with."""
+        _, _, inputs = self._forward()
+        return self._unit_state(self._leaf_unit(inputs), n_sim), inputs
+
+    def _predict_rows(self, state, x, inputs=None):
+        """Mean, latent variance and realizations of every output at
+        locations ``x``, ``[n, O]``, ``[n, O]`` and ``[n, O, n_sim]``, and the
+        share clamped. Where the leaf reads hidden nodes, each of their
+        realizations reads it once: the moments mix the realizations (the
+        law of total variance) and realization ``k`` reads hidden
+        realization ``k`` modulo their number."""
+        inputs = inputs or {}
+        train, n_sim = state["unit"].link, state["n_sim"]
+        readings = [self._reading(m, _interp.Interpolation(
+            m.grid, m.to_frame(x), self.dtype), inputs.get(id(m)))
+            for m in self.members]
+        repeats = self.n_realizations if any(m.n_hidden
+                                             for m in self.members) else 1
+        at = train.at(readings, n_sim=repeats)
+        mean, variance, realizations, clamped = self._read(state, at)
+        n, o = x.shape[0], self.n_outputs
+        means = _tf.constant(self._means()[at.output], self.dtype)
+        mean = _tf.reshape(mean + means, [repeats, n, o])
+        variance = _tf.reshape(variance, [repeats, n, o])
+        realizations = _tf.reshape(realizations + means[:, None],
+                                   [repeats, n, o, -1])
+        mixed_mean = _tf.reduce_mean(mean, axis=0)
+        mixed_variance = _tf.reduce_mean(variance, axis=0) + _tf.reduce_mean(
+            (mean - mixed_mean[None]) ** 2, axis=0)
+        k = int(realizations.shape[-1])
+        picked = _tf.stack([realizations[j % repeats, :, :, j]
+                            for j in range(k)], axis=-1) if k \
+            else realizations[0]
+        return mixed_mean, mixed_variance, picked, clamped
 
     def predict(self, newdata, n_sim=None, include_noise=True, where=None):
         """Predict at new locations, writing the answer into the container.
@@ -859,7 +1402,7 @@ class GriddedVGP(_models._GPModel):
                 newdata.variables[name].allocate_simulations(n_sim)
             inputs.append(self.data.variables[name].prediction_input())
 
-        state = self._prediction_state(n_sim)
+        state, hidden = self._prediction(n_sim)
         batch_size = max(1, self.options.prediction_batch_size
                          // newdata.rows_per_location)
         rows = _np.arange(newdata.n_data) if where is None \
@@ -874,7 +1417,7 @@ class GriddedVGP(_models._GPModel):
                       % (i + 1, len(batches)), end="")
             x, splits = newdata.get_batched_coordinates(batch)
             mean, variance, realizations, fraction = self._predict_rows(
-                state, _np.asarray(x, dtype=float))
+                state, _np.asarray(x, dtype=float), hidden)
             clamped = max(clamped, fraction)
             mean = _tf.cast(mean, _tf.float64)
             variance = _tf.cast(variance, _tf.float64)
@@ -908,6 +1451,21 @@ def _fourier_draws(centred, frequencies, weights):
         phase = _tf.matmul(centred, omega, transpose_b=True)
         return _tf.linalg.matvec(_tf.cos(phase), w[:, 0]) \
             + _tf.linalg.matvec(_tf.sin(phase), w[:, 1])
+
+    return _tf.transpose(_tf.map_fn(
+        draw, (frequencies, weights),
+        fn_output_signature=_tf.TensorSpec([None], centred.dtype)))
+
+
+@_tf.function(reduce_retracing=True)
+def _fourier_slopes(centred, frequencies, weights, axis):
+    # the draws' derivative along one axis: sum_f ω_fd (b_f cos - a_f sin)
+    def draw(arguments):
+        omega, w = arguments
+        phase = _tf.matmul(centred, omega, transpose_b=True)
+        slope = (_tf.cos(phase) * w[None, :, 1]
+                 - _tf.sin(phase) * w[None, :, 0]) * omega[None, :, axis]
+        return _tf.reduce_sum(slope, axis=1)
 
     return _tf.transpose(_tf.map_fn(
         draw, (frequencies, weights),

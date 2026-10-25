@@ -509,6 +509,120 @@ joint L=3 and close to independent nodes, at the price of the slowest
 search. E10's own conclusion stands: on Jura's isotopic validation points
 coupling the metals buys nothing over independent nodes.
 
+### Stage 5, 2026-10-25
+
+Decided with the user on 2026-10-25:
+
+- *A `Coordinates` node holds the coordinate grid.* `gridded.Coordinates
+  (spacing, azimuth, dip, rake, extent)` is the frame, the spacing and the
+  box; `gridded.GP(parent, kernel, hidden_points)` reads it alone, or set
+  beside other nodes' outputs by `Concatenate`, each such column a hidden
+  axis of the node's grid -- latent's `BasicInput -> BasicGP`, in gridded
+  form. `GP(spacing=...)` became `GP(Coordinates(spacing))` across stages
+  2-4 (nothing was released). A network with hidden nodes reads one
+  `Coordinates`; a `Linear` leaf's members without hidden nodes may each
+  have their own.
+- *Hidden nodes start at their prior* (sites at zero, precision
+  `SITE_START`), kgp's default. The research's E11 found that start the
+  best free one with the plain topology and the worst with a `Scale`
+  between, where a projection or a shallow fit's ridge rescued it; no
+  start is offered until a case asks for one.
+- *The gate is the research's fit and the exact GP*, not kgp's dense-S
+  hidden reference, which E11 found indistinguishable from diagonal sites
+  (warp correlation 0.9999).
+- *kgp's cooperative PSO is imported read-only* by the gate, as the
+  fixture generator imports kgp; nothing of it is copied.
+
+Built:
+
+- *Hidden axes* (`interpolation.HiddenReading`): a node's grid is the
+  coordinate grid times one axis of `hidden_points` per hidden column; a
+  row is ``Σ_c α_c e_{j_c} ⊗ v(h_{s, j_c})``, the coordinate reading's
+  weights times the hidden axes' weights at the hidden values each
+  coordinate neighbour holds -- the hidden inputs are known at the
+  coordinate grid's points only (the research's ADR-0002). A hidden axis
+  is read by kgp's kernel interpolation, ``(K + εI)⁻¹ k(z)`` with a
+  Gaussian factor at the axis's range, every point of the axis read:
+  three to four and a half spacings per range is where Keys errs by
+  percents. Such rows are no Kronecker product, so `link.Link` takes their
+  ``W Σ Wᵀ`` through the sparse rows and the prior's products
+  (`_sparse_cross`), and the prior their quadratic forms pair of
+  neighbours by pair (`_hidden_quadratic_form`).
+- *Realization-wise propagation* (`GriddedVGP._forward`): each hidden
+  node's posterior from its grid sites, drawn `REALIZATIONS` (4) times by
+  the same random Fourier features and Matheron correction as the leaf's,
+  at the coordinate grid's points; a node reading it is read once per
+  draw, its sites shared across the draws at a weight of one over their
+  number. A prior draw at a data location is evaluated at the location and
+  the hidden values interpolated there, so a realization carries the
+  residual as a correlated field, as the shallow ones do. A prediction
+  mixes the draws by the law of total variance; realization ``k`` reads
+  hidden draw ``k`` modulo four.
+- *Grid sites* updated with the leaf's sites in each E-step sweep, towards
+  the diagonal of the Gauss-Newton matrix: ``g = Σ Wᵀ a J``,
+  ``h = Σ (W∘W)ᵀ max(-2b, 0) J²``, ``J`` the derivative of the leaf's
+  reading in the hidden value at each grid point -- through `Scale`, `Bias`
+  and `Linear` by their weights, through a gridded node by its hidden
+  axes' weight derivatives (its posterior mean at the leaf, each
+  realization and its prior draw's slope at a hidden node). A Gaussian
+  leaf in a deep network has no closed marginal any more; its sites take
+  the whole step, their targets exact.
+- *Extents*: a hidden axis fed straight by a gridded node spans [-4, 4];
+  any other, the 0.1-99.9% quantiles of what it reads, widened by a tenth,
+  set at the first sweep of each epoch's E-step and held through the
+  search. Extents and grid sites are saved as fixed parameters, so a
+  reloaded model reads its hidden nodes where it left them. Hidden ranges
+  lie within 3 and 4.5 of their axis's spacings (the research's E11
+  bounds); every gridded node but the leaf has unit amplitude.
+- *Cooperative BO* (`bo.maximize_cooperative`, `train(cooperative=True)`):
+  each node's own parameters a block, the likelihoods, warpings and means
+  with the leaf's, the blocks searched in turn with the others held, two
+  rounds.
+
+Where the port departs from kgp: the prior on a hidden axis is the node's
+kernel across every axis (the mixture's components scaled on the hidden
+axes too), where kgp puts a Gaussian factor on hidden axes whatever the
+coordinates' kernel -- the same thing for E11's Gaussian kernel; and a deep
+model searches its constant mean, which kgp fixed at the data's.
+
+Found on the way: the block pivoted Cholesky in float32 broke when a
+block's pivot rows were computed in another summation order from the
+diagonal they are compared with, the transposed product being the cheap
+one for a sparse block; `link.cross_rows` keeps the separable blocks' rows
+in the diagonal's order.
+
+**The gate, E11** (`docs/benchmarks/gridded_stage5.py`,
+`figures/gridded_stage5_{cpu,gpu}.txt`; the research's folded band, its
+own generator and data; 1500 held-out points, noise included; the
+research's numbers in brackets; deep searches three epochs of an E-step
+and 100 evaluations):
+
+| arm | RMSE | NLPD | CRPS | cov 90 | bound | s (CPU) |
+|---|---|---|---|---|---|---|
+| exact GP, the research's fit | 0.1351 (0.1351) | -0.605 (-0.605) | 0.0750 (0.0750) | 0.90 | | |
+| deep at the research's fit | 0.1274 (0.1235) | -0.636 (-0.659) | 0.0707 (0.0690) | 0.95 | 79.0 | 15 |
+| shallow | 0.1360 (0.1495) | -0.595 (-0.512) | 0.0754 (0.0821) | 0.91 | 81.6 | 7 |
+| deep, joint BO | 0.1166 | -0.744 | 0.0648 | 0.91 | 107.4 | 110 |
+| deep, cooperative BO | 0.1100 | -0.784 | 0.0620 | 0.92 | 110.4 | 103 |
+| deep, kgp's cooperative PSO | 0.1182 | -0.641 | 0.0680 | 0.98 | 74.0 | 101 |
+
+On the GPU: the first three rows the same to the third decimal; joint BO
+0.1174 at a bound of 100.9, cooperative BO 0.1169 at 90.2, PSO 0.1182 at
+74.0, each fit faster (73, 62, 57 s).
+
+The deep model is the prototype's within the E-step's own spread (from the
+prior to 60 sweeps here; kgp's sites came from twelve warm ones), and,
+searched, it beats the shallow model and the exact GP as the research's
+best free model did (0.1235). **Cooperative BO beats cooperative PSO** at
+equal budget on both devices -- a bound 16 to 36 higher, RMSE better --
+**so PSO is not ported.** Joint against cooperative BO is not settled: one
+device's runs favour each, the network having seven parameters, well
+within one surrogate's reach; `train` keeps the joint search by default,
+the cooperative one for networks too large for it. In three of the four BO
+fits the leaf's hidden range ended at three spacings, its lower bound (an
+edge warning): the data may want a finer hidden axis than nine points
+give.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is

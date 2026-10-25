@@ -9,6 +9,10 @@ quadrature, the Krylov solve and inverse root) and `preconditioners`
 (pivoted Cholesky, `P = shift I + F Fᵀ`). Every function takes float32 or
 float64. No model yet; nothing is exported at the root. Tested against the
 research prototype's own outputs (`geoml/test/fixtures/gridded_kgp.npz`).
+* **TensorFlow 2.20's float32 batched matmul is wrong on the CPU** past a
+contraction of about 16 400 (oneDNN; order-one errors or NaN, no
+warning). The gridded code contracts long axes with 2-D matmuls or
+products and sums only.
 * **Stage 2: `gridded.GriddedVGP`**, a model of its own, for one variable
 with a Gaussian likelihood on a `gridded.GP` node (a regular inducing grid
 in a frame turned by fixed angles). Trained without gradients: Bayesian
@@ -22,6 +26,25 @@ Lake's 470 samples it matches the research prototype and the exact GP
 0.001 nat where the log-determinant is exact, and within the estimator's
 own error where it is estimated (`docs/gridded-gp.md`). TF32 matmuls are
 switched off when the model is built.
+* **The gridded GP's iterative loops are compiled**: conjugate gradients,
+Lanczos and a blocked pivoted Cholesky (`preconditioners.
+block_pivoted_cholesky`, 16 pivots a block) as graph functions of tensors,
+and the random features in float32. On the CPU a prediction at 5e4 sites
+takes 15 s, from 79, and the objective at 2e4 sites 7.6 s, from 25.7; the
+blocked preconditioner raises the log-determinant's standard error by about
+half. The GPU is slower than the CPU on these loops.
+* **Stage 3: `GriddedVGP` under non-Gaussian likelihoods** -- Laplace,
+Student's t, Huber, epsilon-insensitive and the probit `Bernoulli`. One site
+per measurement, saved with the model; a CVI E-step (step 0.5 after five
+warm-up sweeps) that damps to 0.1 and then hands over to a Gauss-Newton
+update when a quarter of the sites clip or the posterior keeps moving
+more; the hyperparameters searched on the site-form evidence lower bound at
+fixed sites, `train(epochs=)` alternating the two. The residual is collapsed
+into the likelihood (`gridded.expectations`), Laplace's in closed form and
+the rest on meshes graded around the noise's kink or peak where plain
+Gauss-Hermite was measured 0.2-0.5 nat off. On Walker Lake the E-step
+agrees with exact dense CVI to 0.4-0.6% in the posterior means, the
+research's figures or better.
 * **Stage 4: several outputs, joint sites** -- `gridded.Linear` mixes the
 gridded nodes `gridded.Concatenate` sets side by side into a leaf's
 outputs (the linear model of coregionalization), its weights starting as
@@ -40,29 +63,22 @@ likelihood too** (three by default, where it was one), each search's box
 centred where the last ended, and only the last search's edges warn: one
 search from the identity stopped 31 nats short on Jura, its box's edge in
 the way.
-* **Stage 3: `GriddedVGP` under non-Gaussian likelihoods** -- Laplace,
-Student's t, Huber, epsilon-insensitive and the probit `Bernoulli`. One site
-per measurement, saved with the model; a CVI E-step (step 0.5 after five
-warm-up sweeps) that damps to 0.1 and then hands over to a Gauss-Newton
-update when a quarter of the sites clip or the posterior keeps moving
-more; the hyperparameters searched on the site-form evidence lower bound at
-fixed sites, `train(epochs=)` alternating the two. The residual is collapsed
-into the likelihood (`gridded.expectations`), Laplace's in closed form and
-the rest on meshes graded around the noise's kink or peak where plain
-Gauss-Hermite was measured 0.2-0.5 nat off. On Walker Lake the E-step
-agrees with exact dense CVI to 0.4-0.6% in the posterior means, the
-research's figures or better.
-* **The gridded GP's iterative loops are compiled**: conjugate gradients,
-Lanczos and a blocked pivoted Cholesky (`preconditioners.
-block_pivoted_cholesky`, 16 pivots a block) as graph functions of tensors,
-and the random features in float32. On the CPU a prediction at 5e4 sites
-takes 15 s, from 79, and the objective at 2e4 sites 7.6 s, from 25.7; the
-blocked preconditioner raises the log-determinant's standard error by about
-half. The GPU is slower than the CPU on these loops.
-* **TensorFlow 2.20's float32 batched matmul is wrong on the CPU** past a
-contraction of about 16 400 (oneDNN; order-one errors or NaN, no
-warning). The gridded code contracts long axes with 2-D matmuls or
-products and sums only.
+* **Stage 5: deep gridded networks.** `gridded.Coordinates` holds the
+coordinate grid (frame, spacing, box) and `gridded.GP(parent, kernel,
+hidden_points)` reads it -- alone, or set beside other nodes' outputs by
+`gridded.Concatenate`, each such column a hidden axis of the node's grid,
+read by kernel interpolation; `gridded.Scale`, `gridded.Bias` and a
+`gridded.Linear` away from the leaf act point by point. `GP(spacing=...)`
+is now `GP(Coordinates(spacing))`. A hidden node is propagated with four
+realizations, read at the coordinate grid's points, and carried by one
+grid site per point, updated from the leaf's data derivatives by the
+diagonal of the Gauss-Newton matrix; its axes' extents and sites are saved
+with the model. A prediction mixes the realizations.
+`train(cooperative=True)` searches one node's parameters at a time
+(`gridded.bo.maximize_cooperative`). On the research's folded band (E11)
+the deep model beats the shallow one and the exact GP (RMSE 0.110 and
+0.117 against 0.136 and 0.135), and cooperative BO beats the research's
+cooperative PSO at equal budget, so PSO is not ported.
 
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape

@@ -43,7 +43,7 @@ def _data(n=150, seed=0, kind="student", outliers=0.0):
 
 def _model(data, likelihood, spacing=0.4):
     geoml.set_seed(5)
-    node = gridded.GP(spacing=[spacing, spacing],
+    node = gridded.GP(gridded.Coordinates([spacing, spacing]),
                       kernel=geoml.kernels.Matern32())
     model = gridded.GriddedVGP(data, {"V": likelihood}, node,
                                options=geoml.models._ModelOptions(
@@ -171,13 +171,8 @@ def test_a_reopened_model_keeps_its_sites(tmp_path):
 def test_the_large_n_marginals_agree_with_the_dense_ones(monkeypatch):
     model = _model(_data(), _student())
     model.e_step(sweeps=3)
-    link = model._link()
-    residual, _ = link.residual()
-    beta, ytilde = model._sites(link, residual)
-    dense = model._data_marginals(gp.SitePosterior(link, beta), ytilde,
-                                  residual)
+    dense = model._marginals(model._leaf_unit({}))
     monkeypatch.setattr(gp, "DENSE_MAX", 50)
-    iterative = model._data_marginals(gp.SitePosterior(link, beta), ytilde,
-                                      residual)
+    iterative = model._marginals(model._leaf_unit({}))
     np.testing.assert_allclose(iterative[0], dense[0], atol=1e-3)
     assert np.all(np.abs(iterative[1] - dense[1]) <= 0.02 + 0.3 * dense[1])

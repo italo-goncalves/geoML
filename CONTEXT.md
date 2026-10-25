@@ -255,9 +255,11 @@ _Avoid_: bounds, limits (a transform's range bounds)
 An axis of an inducing grid that comes from the spatial coordinates,
 against one that comes from a parent node's output.
 
-**Coordinate grid**:
+**Coordinate grid** (`gridded.Coordinates`):
 The one inducing grid, over the spatial coordinates, at which every node of
-a gridded network is read. Data meet a gridded network only there.
+a gridded network is read. Data meet a gridded network only there: a
+location between its points reads a hidden node's values at the points
+around it.
 _Avoid_: base grid, reading grid
 
 **Site**:

@@ -101,6 +101,8 @@ class Interpolation:
         Share of the locations clamped to the readable range on some axis.
     clamped_per_axis : ndarray
         The same share, axis by axis.
+    points : ndarray
+        ``[N, n_dim]``, float64: the locations from the grid's first point.
     """
 
     def __init__(self, grid, x, dtype=_tf.float32):
@@ -115,6 +117,9 @@ class Interpolation:
         self.clamped_fraction = float(clamped.any(axis=1).mean()) \
             if len(x) else 0.0
 
+        # where the locations are, from the grid's first point: what a prior
+        # draw is evaluated at
+        self.points = x - grid.origin
         position = (x - grid.origin) / grid.spacing
         self.index_by_axis, self.weight_by_axis = [], []
         for d, g in enumerate(grid.shape):
@@ -179,6 +184,208 @@ class Interpolation:
     def to_dense(self):
         """``W`` as a dense ``[N, U]`` matrix, for small problems."""
         return _tf.sparse.to_dense(self._matrix)
+
+
+class GridPoints:
+    """A grid read at its own points: ``W`` the identity, in the form of an
+    `Interpolation` (one weight per axis, equal to one).
+
+    Parameters
+    ----------
+    grid : InducingGrid
+    dtype : tf.DType
+    """
+
+    def __init__(self, grid, dtype=_tf.float32):
+        self.grid = grid
+        self.dtype = dtype
+        n = grid.size
+        flat = _np.arange(n)
+        multi = _np.stack(_np.unravel_index(flat, grid.shape), axis=1)
+        self.index_by_axis = [_tf.constant(multi[:, d:d + 1], _tf.int64)
+                              for d in range(grid.n_dim)]
+        self.weight_by_axis = [_tf.ones([n, 1], dtype)
+                               for _ in range(grid.n_dim)]
+        self.index = _tf.constant(flat[:, None], _tf.int64)
+        self.weight = _tf.ones([n, 1], dtype)
+        self.points = grid.points() - grid.origin
+        self.clamped_fraction = 0.0
+        self.clamped_per_axis = _np.zeros(grid.n_dim)
+        entries = _tf.stack([self.index[:, 0], self.index[:, 0]], axis=1)
+        self._matrix = _tf.sparse.SparseTensor(entries, self.weight[:, 0],
+                                               [n, n])
+        self._squared = self._matrix
+
+    matrix = Interpolation.matrix
+    n_rows = Interpolation.n_rows
+    apply = Interpolation.apply
+    apply_transpose = Interpolation.apply_transpose
+    apply_transpose_squared = Interpolation.apply_transpose_squared
+    to_dense = Interpolation.to_dense
+
+
+# the kernel interpolation of a hidden axis (the research prototype's): a
+# Gaussian factor at this rate in the distance in ranges, and the jitter
+# of its system
+KERNEL_RATE = 3.0
+KERNEL_JITTER = 1e-8
+
+
+def kernel_weights(z, nodes, length):
+    """Kernel interpolation along a hidden axis, ``w(z) = (K + εI)⁻¹ k(z)``,
+    ``K`` and ``k`` a Gaussian factor in ``(z - z') / length`` at
+    `KERNEL_RATE`: every grid point read, which a hidden axis -- a few
+    points, a range of three or four spacings -- needs where Keys weights
+    would err by percents.
+
+    Parameters
+    ----------
+    z : Tensor
+        ``[N]`` hidden values, float64; those outside the axis are clamped
+        to its ends.
+    nodes : array_like
+        ``[g]`` the axis's grid points.
+    length : float or Tensor
+        The axis's range.
+
+    Returns
+    -------
+    weight, derivative : Tensor
+        ``[N, g]``: the weights and their derivative in ``z``, zero where
+        ``z`` was clamped.
+    clamped : Tensor
+        ``[N]``, boolean.
+    """
+    nodes = _tf.constant(_np.asarray(nodes, dtype=_np.float64))
+    z = _tf.cast(z, _tf.float64)
+    length = _tf.cast(length, _tf.float64)
+    clamped = (z < nodes[0]) | (z > nodes[-1])
+    z = _tf.clip_by_value(z, nodes[0], nodes[-1])
+    lag = (nodes[:, None] - nodes[None, :]) / length
+    system = _tf.exp(-KERNEL_RATE * lag ** 2) \
+        + KERNEL_JITTER * _tf.eye(int(nodes.shape[0]), dtype=_tf.float64)
+    chol = _tf.linalg.cholesky(system)
+    offset = (z[:, None] - nodes[None, :]) / length
+    k = _tf.exp(-KERNEL_RATE * offset ** 2)
+    dk = -2.0 * KERNEL_RATE * offset / length * k
+    solved = _tf.linalg.cholesky_solve(chol, _tf.transpose(
+        _tf.concat([k, dk], axis=0)))
+    n = _tf.shape(z)[0]
+    weight = _tf.transpose(solved[:, :n])
+    derivative = _tf.transpose(solved[:, n:]) \
+        * _tf.cast(~clamped, _tf.float64)[:, None]
+    return weight, derivative, clamped
+
+
+class HiddenReading:
+    """Rows reading a gridded node's own grid -- the coordinate grid times
+    its hidden axes -- through a reading of the coordinate grid, one set of
+    rows per realization of the node's hidden inputs.
+
+    A row is ``Σ_c α_c e_{j_c} ⊗ v(h_{s, j_c})``: ``α_c`` the coordinate
+    reading's weight on its neighbour ``j_c``, and ``v`` the hidden axes'
+    kernel weights at the hidden values realization ``s`` holds at that
+    neighbour -- the hidden inputs are known at the coordinate grid's points
+    only, so a location between them reads them there (the research's
+    ADR-0002). Rows are realization-major, row ``s n + i``.
+
+    Parameters
+    ----------
+    coordinate : Interpolation or GridPoints
+        ``n`` rows reading the coordinate grid.
+    hidden : array_like
+        ``[S, U_c, n_hidden]``: the hidden inputs at the coordinate grid's
+        points, realization by realization.
+    axes : list of array_like
+        Each hidden axis's grid points.
+    ranges : array_like
+        Each hidden axis's range.
+    dtype : tf.DType
+
+    Attributes
+    ----------
+    index, weight : Tensor
+        ``[S n, K]``, ``K = C G``: the rows over the node's grid, ``C`` the
+        coordinate neighbours and ``G`` the hidden grid's size.
+    index_by_axis, weight_by_axis : list of Tensor
+        The coordinate reading's, repeated for each realization.
+    hidden_weight, hidden_derivative : list of Tensor
+        ``[S n, C, g_k]`` per hidden axis, at each neighbour.
+    points : ndarray
+        ``[S n, n_dim + n_hidden]``: each row's location and its hidden
+        values interpolated there, from the grid's first point -- what a
+        prior draw is evaluated at.
+    clamped_fraction : float
+        Share of the hidden values read outside their axes.
+    """
+
+    def __init__(self, coordinate, hidden, axes, ranges, dtype=_tf.float32):
+        hidden = _tf.cast(hidden, _tf.float64)
+        n_sim = int(hidden.shape[0])
+        n = coordinate.n_rows
+        neighbours = coordinate.index
+        alpha = _tf.cast(coordinate.weight, _tf.float64)
+        c = int(neighbours.shape[1])
+        sizes = [len(a) for a in axes]
+        size = int(_np.prod(sizes))
+        self.dtype = dtype
+        self.n_sim = n_sim
+        self.n_coordinate_rows = n
+        self.hidden_weight, self.hidden_derivative = [], []
+        # the hidden values at every row's neighbours, [S, n, C, n_hidden]
+        at = _tf.gather(hidden, neighbours, axis=1)
+        clamped = _tf.zeros([n_sim, n, c], _tf.bool)
+        combined = _tf.ones([n_sim, n, c, 1], _tf.float64)
+        ranges = _np.ravel(_np.asarray(ranges, dtype=_np.float64))
+        for k, nodes in enumerate(axes):
+            w, dw, out = kernel_weights(_tf.reshape(at[..., k], [-1]), nodes,
+                                        ranges[k])
+            g = sizes[k]
+            self.hidden_weight.append(_tf.cast(
+                _tf.reshape(w, [n_sim * n, c, g]), dtype))
+            self.hidden_derivative.append(_tf.cast(
+                _tf.reshape(dw, [n_sim * n, c, g]), dtype))
+            clamped = clamped | _tf.reshape(out, [n_sim, n, c])
+            combined = _tf.reshape(combined[..., :, None]
+                                   * _tf.reshape(w, [n_sim, n, c, 1, g]),
+                                   [n_sim, n, c, -1])
+        weight = alpha[None, :, :, None] * combined
+        index = neighbours[None, :, :, None] * size \
+            + _tf.range(size, dtype=_tf.int64)[None, None, None, :]
+        index = _tf.broadcast_to(index, [n_sim, n, c, size])
+        self.index = _tf.reshape(index, [n_sim * n, c * size])
+        self.weight = _tf.cast(_tf.reshape(weight, [n_sim * n, c * size]),
+                               dtype)
+        self.index_by_axis = [_tf.tile(i, [n_sim, 1])
+                              for i in coordinate.index_by_axis]
+        self.weight_by_axis = [_tf.tile(x, [n_sim, 1])
+                               for x in coordinate.weight_by_axis]
+        self.neighbour_weight = _tf.cast(_tf.tile(alpha, [n_sim, 1]), dtype)
+        reading = alpha[None, :, :, None] * at
+        mean = _tf.reduce_sum(reading, axis=2).numpy()
+        lower = _np.array([a[0] for a in axes])
+        self.points = _np.concatenate(
+            [_np.tile(coordinate.points, [n_sim, 1]),
+             mean.reshape(n_sim * n, -1) - lower[None, :]], axis=1)
+        live = (alpha > 0)[None, :, :] & _tf.ones([n_sim, 1, 1], _tf.bool)
+        self.clamped_fraction = float(_tf.reduce_mean(_tf.cast(
+            _tf.reduce_any(clamped & live, axis=2), _tf.float64)))
+        self.clamped_per_axis = None
+        entries = _tf.stack([
+            _tf.repeat(_tf.range(n_sim * n, dtype=_tf.int64), c * size),
+            _tf.reshape(self.index, [-1])], axis=1)
+        total = int(coordinate.grid.size) * size
+        self._matrix = _tf.sparse.reorder(_tf.sparse.SparseTensor(
+            entries, _tf.reshape(self.weight, [-1]),
+            [n_sim * n, total]))
+        self._squared = _tf.sparse.map_values(_tf.square, self._matrix)
+
+    matrix = Interpolation.matrix
+    n_rows = Interpolation.n_rows
+    apply = Interpolation.apply
+    apply_transpose = Interpolation.apply_transpose
+    apply_transpose_squared = Interpolation.apply_transpose_squared
+    to_dense = Interpolation.to_dense
 
 
 def _sparse_product(matrix, v, transpose):

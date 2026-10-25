@@ -23,13 +23,17 @@ outputs,
 
     φ_{n,o} = Σ_l M_lo w_{n,l}ᵀ u_l,
 
-``w_{n,l}`` the interpolation row of location ``n`` on block ``l``'s grid
-and ``M`` the ``[L, O]`` mixing weights -- the linear model of
-coregionalization, with one *joint* site per measured pair ``(n, o)``. A
-single gridded node is the case ``L = O = 1``, ``M = 1``. Every operation is
-a sum over the blocks of what one block does, the prior being block
-diagonal: ``W Σ Wᵀ`` between two sites is
-``Σ_l M_lo M_lo' w_{n,l}ᵀ Σ_l w_{n',l}``.
+``w_{n,l}`` the reading row of location ``n`` on block ``l``'s grid and ``M``
+the ``[L, O]`` mixing weights -- the linear model of coregionalization,
+with one *joint* site per measured pair ``(n, o)``. A single gridded node is
+the case ``L = O = 1``, ``M = 1``. Every operation is a sum over the blocks
+of what one block does, the prior being block diagonal: ``W Σ Wᵀ`` between
+two sites is ``Σ_l M_lo M_lo' w_{n,l}ᵀ Σ_l w_{n',l}``.
+
+A block read through hidden axes (`interpolation.HiddenReading`) has rows
+that are no Kronecker product of per-axis weights; its ``W Σ Wᵀ`` is taken
+through the sparse rows and the prior's products instead (`_sparse_cross`),
+and its rows' quadratic forms by `prior.KroneckerPrior.row_quadratic_form`.
 """
 
 from typing import NamedTuple
@@ -38,13 +42,22 @@ import numpy as _np
 import tensorflow as _tf
 
 from geoml.gridded import prior as _prior
+from geoml.math.linalg import kronecker as _kron
+
+# rows of a dense cross-covariance assembled at once
+_CROSS_CHUNK = 256
+
+# the numbers a sparse block's prior is applied to at once
+_SPARSE_BUDGET = 2 ** 24
 
 
 class Rows(NamedTuple):
-    """Interpolation rows, ``[n, 4]`` per axis: what a prior's
-    `row_quadratic_form`, `residual` and `cross_covariance` read."""
+    """Reading rows gathered for the sites: ``[n, taps]`` per coordinate
+    axis, and ``[n, C, g]`` per hidden axis where the block has any -- what
+    a prior's `row_quadratic_form` and `residual` read."""
     index_by_axis: list
     weight_by_axis: list
+    hidden_weight: list
 
 
 class Link:
@@ -54,49 +67,60 @@ class Link:
     ----------
     priors : list of KroneckerPrior
         One per block.
-    interpolations : list of Interpolation
-        One per block, each reading that block's grid at the same
-        locations.
+    readings : list
+        One per block: an `interpolation.Interpolation`, `GridPoints` or
+        `HiddenReading`, each reading that block's grid.
     mixing : array_like
         ``[L, O]``.
     location, output : array_like, optional
-        ``[n]``: each site's location and output. By default every location
-        and every output, location-major (site ``n O + o``).
+        ``[n]``: each site's row of the readings and its output. By default
+        every row and every output, row-major (site ``r O + o``).
+    block_location : list of array_like, optional
+        Each block's own row for each site, where the readings differ in
+        their rows (a block read through hidden axes, one set of rows per
+        realization, beside one that is not); `location` otherwise.
 
     Attributes
     ----------
     rows : list of Rows
-        Each block's interpolation row at each site.
+        Each block's reading row at each site.
     coefficients : list of Tensor
         ``[n]`` per block, ``M_lo`` at each site's output.
     matrices : list of tf.sparse.SparseTensor
         ``[n, U_l]`` per block, the rows times the coefficients.
     """
 
-    def __init__(self, priors, interpolations, mixing, location=None,
-                 output=None):
+    def __init__(self, priors, readings, mixing, location=None, output=None,
+                 block_location=None):
         self.priors = list(priors)
-        self.interpolations = list(interpolations)
+        self.readings = list(readings)
         self.mixing = _np.asarray(mixing, dtype=_np.float64).reshape(
             len(self.priors), -1)
-        if len(self.interpolations) != len(self.priors):
-            raise ValueError("one interpolation per block")
-        n_locations = self.interpolations[0].n_rows
+        if len(self.readings) != len(self.priors):
+            raise ValueError("one reading per block")
+        n_rows = self.readings[0].n_rows
         n_outputs = self.mixing.shape[1]
         if location is None:
-            location = _np.repeat(_np.arange(n_locations), n_outputs)
-            output = _np.tile(_np.arange(n_outputs), n_locations)
+            location = _np.repeat(_np.arange(n_rows), n_outputs)
+            output = _np.tile(_np.arange(n_outputs), n_rows)
         self.location = _np.asarray(location, dtype=_np.int64)
         self.output = _np.asarray(output, dtype=_np.int64)
-        self.n_locations = n_locations
+        self.block_location = [self.location] * len(self.priors) \
+            if block_location is None \
+            else [_np.asarray(b, dtype=_np.int64) for b in block_location]
+        self.n_locations = n_rows
         self.n_outputs = n_outputs
         self.dtype = self.priors[0].dtype
-        sites = _tf.constant(self.location)
         self.rows, self.coefficients, self.matrices = [], [], []
-        for l, (prior, w) in enumerate(zip(self.priors, self.interpolations)):
+        self.hidden = []
+        for l, (prior, w) in enumerate(zip(self.priors, self.readings)):
+            sites = _tf.constant(self.block_location[l])
+            hidden = getattr(w, "hidden_weight", None) or []
+            self.hidden.append(bool(hidden))
             self.rows.append(Rows(
                 [_tf.gather(i, sites) for i in w.index_by_axis],
-                [_tf.gather(x, sites) for x in w.weight_by_axis]))
+                [_tf.gather(x, sites) for x in w.weight_by_axis],
+                [_tf.gather(v, sites) for v in hidden]))
             coefficient = _tf.constant(self.mixing[l, self.output],
                                        self.dtype)
             self.coefficients.append(coefficient)
@@ -105,18 +129,30 @@ class Link:
             n, c = int(index.shape[0]), int(index.shape[1])
             entries = _tf.stack([_tf.repeat(_tf.range(n, dtype=_tf.int64), c),
                                  _tf.reshape(index, [-1])], axis=1)
-            self.matrices.append(_tf.sparse.SparseTensor(
-                entries, _tf.reshape(weight, [-1]), [n, prior.size]))
+            self.matrices.append(_tf.sparse.reorder(_tf.sparse.SparseTensor(
+                entries, _tf.reshape(weight, [-1]), [n, prior.size])))
+        self._index = [_tf.gather(w.index, _tf.constant(b))
+                       for w, b in zip(self.readings, self.block_location)]
 
     @classmethod
-    def single(cls, prior, interpolation):
-        """One block read as it stands: a site per location."""
-        return cls([prior], [interpolation], [[1.0]])
+    def single(cls, prior, reading):
+        """One block read as it stands: a site per row."""
+        return cls([prior], [reading], [[1.0]])
 
-    def at(self, interpolations):
-        """The same blocks and mixing read at other locations, every output
-        at each, location-major."""
-        return Link(self.priors, interpolations, self.mixing)
+    def at(self, readings, n_sim=1):
+        """The same blocks and mixing read by other readings, every output
+        at each of ``n`` locations: sites realization-major, then location,
+        then output. A block whose reading has ``n_sim n`` rows is read at
+        each realization's, any other at its ``n`` rows."""
+        n = min(getattr(r, "n_coordinate_rows", r.n_rows) for r in readings)
+        n_outputs = self.n_outputs
+        s, i, o = _np.meshgrid(_np.arange(n_sim), _np.arange(n),
+                               _np.arange(n_outputs), indexing="ij")
+        s, i, o = s.ravel(), i.ravel(), o.ravel()
+        blocks = [s * n + i if r.n_rows == n_sim * n and n_sim > 1 else i
+                  for r in readings]
+        return Link(self.priors, readings, self.mixing, location=i,
+                    output=o, block_location=blocks)
 
     @property
     def n_rows(self):
@@ -136,7 +172,7 @@ class Link:
     @property
     def clamped_fraction(self):
         """The largest share of locations clamped on any block's grid."""
-        return max(w.clamped_fraction for w in self.interpolations)
+        return max(w.clamped_fraction for w in self.readings)
 
     def _split(self, u):
         return _tf.split(u, self.sizes, axis=0)
@@ -172,9 +208,9 @@ class Link:
                    zip(self.priors, self.rows, self.coefficients))
 
     def residual(self):
-        """The variance the interpolation cannot represent, per site:
-        ``Σ_l M_lo² σ_l² (1 - w_{n,l}ᵀ K_l w_{n,l})``, each block's clipped
-        at zero.
+        """The variance the reading cannot represent, per site:
+        ``Σ_l M_lo² (σ_l² - w_{n,l}ᵀ Σ_l w_{n,l})``, each block's clipped at
+        zero.
 
         Returns
         -------
@@ -200,13 +236,26 @@ class Link:
                    for p, c in zip(self.priors, self.coefficients))
 
     def blocks(self):
-        """Each block's tensors for the compiled loops: the prior's factors,
-        mixture weights and amplitude, the rows and the coefficients."""
-        return tuple((tuple(p.factors), p.weights,
-                      _tf.constant(p.amplitude, p.dtype),
-                      tuple(r.index_by_axis), tuple(r.weight_by_axis), c)
-                     for p, r, c in zip(self.priors, self.rows,
-                                        self.coefficients))
+        """Each block's tensors for the compiled loops, led by its kind: a
+        ``"separable"`` block's prior factors, mixture weights, amplitude,
+        rows and coefficients; a ``"sparse"`` block's factors, weights,
+        amplitude, sparse rows (the coefficients in their weights) and grid
+        size."""
+        out = []
+        for l, (p, r, c) in enumerate(zip(self.priors, self.rows,
+                                          self.coefficients)):
+            amplitude = _tf.constant(p.amplitude, p.dtype)
+            if self.hidden[l]:
+                weight = _tf.gather(self.readings[l].weight,
+                                    _tf.constant(self.block_location[l])) \
+                    * c[:, None]
+                out.append(("sparse", tuple(p.factors), p.weights, amplitude,
+                            self._index[l], weight, int(p.size)))
+            else:
+                out.append(("separable", tuple(p.factors), p.weights,
+                            amplitude, tuple(r.index_by_axis),
+                            tuple(r.weight_by_axis), c))
+        return tuple(out)
 
     def cross_covariance(self, rows=None, other=None, other_rows=None):
         """``W Σ Wᵀ`` between the sites ``rows`` of this link and the sites
@@ -219,18 +268,39 @@ class Link:
             ``[len(rows), len(other_rows)]``.
         """
         other = self if other is None else other
-        return cross_covariance(_gathered(self.blocks(), rows),
-                                _gathered(other.blocks(), other_rows))
+        a = _gathered(self.blocks(), rows)
+        b = _gathered(other.blocks(), other_rows)
+        n_a = int(_block_rows(a[0]).shape[0])
+        if all(kind == "sparse" for kind, *_ in a):
+            return cross_covariance(a, b)
+        return _tf.concat(
+            [cross_covariance(_gathered(a, _tf.range(lo, min(
+                lo + _CROSS_CHUNK, n_a))), b)
+             for lo in range(0, n_a, _CROSS_CHUNK)], axis=0)
+
+
+def _block_rows(block):
+    # a block's first per-row tensor, which says how many rows it has
+    return block[4][0] if block[0] == "separable" else block[4]
 
 
 def _gathered(blocks, rows):
     if rows is None:
         return blocks
-    return tuple((factors, weights, amplitude,
-                  tuple(_tf.gather(i, rows) for i in index),
-                  tuple(_tf.gather(x, rows) for x in weight),
-                  _tf.gather(c, rows))
-                 for factors, weights, amplitude, index, weight, c in blocks)
+    out = []
+    for block in blocks:
+        if block[0] == "separable":
+            kind, factors, weights, amplitude, index, weight, c = block
+            out.append((kind, factors, weights, amplitude,
+                        tuple(_tf.gather(i, rows) for i in index),
+                        tuple(_tf.gather(x, rows) for x in weight),
+                        _tf.gather(c, rows)))
+        else:
+            kind, factors, weights, amplitude, index, weight, size = block
+            out.append((kind, factors, weights, amplitude,
+                        _tf.gather(index, rows), _tf.gather(weight, rows),
+                        size))
+    return tuple(out)
 
 
 def cross_covariance(blocks_a, blocks_b):
@@ -238,9 +308,64 @@ def cross_covariance(blocks_a, blocks_b):
     compiled loops: ``blocks_a`` and ``blocks_b`` as `Link.blocks` gives
     them, block by block the same prior."""
     out = 0.0
-    for (factors, weights, amplitude, index_a, weight_a, c_a), \
-            (_, _, _, index_b, weight_b, c_b) in zip(blocks_a, blocks_b):
-        out = out + c_a[:, None] * c_b[None, :] * _prior.cross_covariance(
-            factors, weights, amplitude, index_a, weight_a, index_b,
-            weight_b)
+    for a, b in zip(blocks_a, blocks_b):
+        if a[0] == "separable":
+            _, factors, weights, amplitude, index_a, weight_a, c_a = a
+            _, _, _, _, index_b, weight_b, c_b = b
+            out = out + c_a[:, None] * c_b[None, :] * _prior.cross_covariance(
+                factors, weights, amplitude, index_a, weight_a, index_b,
+                weight_b)
+        else:
+            _, factors, weights, amplitude, index_a, weight_a, size = a
+            _, _, _, _, index_b, weight_b, _ = b
+            out = out + _sparse_cross(factors, weights, amplitude, size,
+                                      index_a, weight_a, index_b, weight_b)
     return out
+
+
+def cross_rows(blocks, chosen):
+    """The rows ``chosen`` of ``W Σ Wᵀ``, ``[m, n]``, from `Link.blocks`: a
+    separable block's read off its factors in the same order its diagonal
+    is (a preconditioner's pivots compare the two, and float32 sums in
+    another order differ by enough to break it), a sparse block's as the
+    transpose of its columns, so that the prior is applied to ``m`` columns
+    rather than ``n``."""
+    out = 0.0
+    for block in blocks:
+        part = _gathered((block,), chosen)
+        if block[0] == "separable":
+            out = out + cross_covariance(part, (block,))
+        else:
+            out = out + _tf.transpose(cross_covariance((block,), part))
+    return out
+
+
+def _sparse_matrix(index, weight, size):
+    n = _tf.shape(index, out_type=_tf.int64)[0]
+    k = _tf.shape(index, out_type=_tf.int64)[1]
+    entries = _tf.stack([_tf.repeat(_tf.range(n), k),
+                         _tf.reshape(index, [-1])], axis=1)
+    return _tf.sparse.reorder(_tf.sparse.SparseTensor(
+        entries, _tf.reshape(weight, [-1]), _tf.stack([n, size])))
+
+
+def _sparse_cross(factors, weights, amplitude, size, index_a, weight_a,
+                  index_b, weight_b):
+    # W_a Σ W_bᵀ: Σ applied to a dense W_bᵀ, as many of its columns at a
+    # time as `_SPARSE_BUDGET` numbers hold, and the result read by W_a
+    rows_a = _sparse_matrix(index_a, weight_a, size)
+    rows_b = _sparse_matrix(index_b, weight_b, size)
+    n_b = int(index_b.shape[0])
+    step = max(1, _SPARSE_BUDGET // int(size))
+    parts = []
+    for lo in range(0, n_b, step):
+        hi = min(lo + step, n_b)
+        dense = _tf.transpose(_tf.sparse.to_dense(_tf.sparse.slice(
+            rows_b, [lo, 0], [hi - lo, size])))
+        k = 0.0
+        for q in range(int(weights.shape[0])):
+            k = k + weights[q] * _kron.kron_matvec([f[q] for f in factors],
+                                                   dense)
+        parts.append(_tf.sparse.sparse_dense_matmul(rows_a,
+                                                    amplitude ** 2 * k))
+    return _tf.concat(parts, axis=1)

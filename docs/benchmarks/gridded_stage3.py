@@ -120,7 +120,7 @@ def gridded_model(x, y, likelihood, hyper, binary=False):
         data.add_continuous_variable("Z", y)
     geoml.set_seed(20261011)
     spacing = min(hyper["ranges"]) / 16.0
-    node = gridded.GP(spacing=[spacing, spacing],
+    node = gridded.GP(gridded.Coordinates([spacing, spacing]),
                       kernel=geoml.kernels.Matern32())
     model = gridded.GriddedVGP(data, {"Z": likelihood}, node,
                                options=geoml.models._ModelOptions(
@@ -133,11 +133,7 @@ def gridded_model(x, y, likelihood, hyper, binary=False):
 
 
 def readouts(model):
-    link = model._link()
-    residual, _ = link.residual()
-    beta, ytilde = model._sites(link, residual)
-    posterior = gridded.posterior.SitePosterior(link, beta)
-    return model._data_marginals(posterior, ytilde, residual)
+    return model._marginals(model._leaf_unit({}))
 
 
 def compare(name, model, reference, update, xt=None, zt=None):

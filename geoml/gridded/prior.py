@@ -221,15 +221,23 @@ class KroneckerPrior:
         ``wᵀ K w = sum_q w_q prod_d w_dᵀ K_qd w_d``, which reads a 4 x 4
         block of each factor per row.
 
+        A row through hidden axes (an `interpolation.HiddenReading`'s) is no
+        such product, the hidden weights differing from one coordinate
+        neighbour to the next; its form is summed over the pairs of
+        neighbours instead (`_hidden_quadratic_form`).
+
         Parameters
         ----------
-        interpolation : Interpolation
+        interpolation : Interpolation or HiddenReading
+            Or rows gathered from one (`link.Rows`).
 
         Returns
         -------
         Tensor
             ``[N]``.
         """
+        if getattr(interpolation, "hidden_weight", None):
+            return self._hidden_quadratic_form(interpolation)
         form = 1.0
         for d, g in enumerate(self.grid.shape):
             index = interpolation.index_by_axis[d]
@@ -240,6 +248,37 @@ class KroneckerPrior:
             form = form * _tf.einsum("na,qnab,nb->qn", weight, block, weight)
         return self.amplitude ** 2 * _tf.einsum("q,qn->n", self.weights,
                                                 form)
+
+    def _hidden_quadratic_form(self, rows, chunk=512):
+        # Σ_{c,c'} α_c α_c' K_coord(j_c, j_c') Π_k v_kcᵀ K_k v_kc' per row
+        # and component: the coordinate part from the per-axis blocks, the
+        # hidden part from each neighbour's hidden weights
+        n_coord = len(rows.index_by_axis)
+        out = []
+        n = int(rows.index_by_axis[0].shape[0])
+        for lo in range(0, n, chunk):
+            part = slice(lo, min(lo + chunk, n))
+            pair = None
+            for d in range(n_coord):
+                g = self.grid.shape[d]
+                index = rows.index_by_axis[d][part]
+                weight = rows.weight_by_axis[d][part]
+                flat = _tf.reshape(self.factors[d], [self.n_components, g * g])
+                block = _tf.gather(flat, index[:, :, None] * g
+                                   + index[:, None, :], axis=1)
+                block = block * weight[None, :, :, None] \
+                    * weight[None, :, None, :]
+                pair = block if pair is None else _tf.reshape(
+                    _tf.einsum("qnab,qncd->qnacbd", pair, block),
+                    [self.n_components, -1, pair.shape[2] * block.shape[2],
+                     pair.shape[3] * block.shape[3]])
+            for k, v in enumerate(rows.hidden_weight):
+                v = v[part]
+                factor = self.factors[n_coord + k]
+                mapped = _tf.einsum("ncg,qgh->qnch", v, factor)
+                pair = pair * _tf.einsum("qnch,ndh->qncd", mapped, v)
+            out.append(_tf.einsum("q,qncd->n", self.weights, pair))
+        return self.amplitude ** 2 * _tf.concat(out, axis=0)
 
     def cross_covariance(self, index_a, weight_a, index_b, weight_b):
         """``σ² w_aᵀ K w_b`` for every pair of rows of two interpolations.

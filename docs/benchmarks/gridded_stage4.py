@@ -141,8 +141,8 @@ X_VAL = val[["Xloc", "Yloc"]].values
 
 
 def node():
-    return gridded.GP(spacing=[SPACING, SPACING],
-                      kernel=geoml.kernels.Matern32(), extent=EXTENT)
+    return gridded.GP(gridded.Coordinates([SPACING, SPACING], extent=EXTENT),
+                      kernel=geoml.kernels.Matern32())
 
 
 def options():
@@ -238,8 +238,9 @@ def research_row(name):
 def warped_predictive(model, n_sim=0):
     """The predictive in the warped units at the validation points: the
     latent moments and the noise, and the realizations."""
-    state = model._prediction_state(n_sim)
-    mean, variance, realizations, _ = model._predict_rows(state, X_VAL)
+    state, inputs = model._prediction(n_sim)
+    mean, variance, realizations, _ = model._predict_rows(state, X_VAL,
+                                                          inputs)
     noise = np.concatenate([np.ravel(lik.parameters["noise"].get_value())
                             for lik in model.likelihoods])
     return np.asarray(mean, float), np.asarray(variance, float) + noise, \

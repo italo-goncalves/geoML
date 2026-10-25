@@ -17,20 +17,24 @@
 Gridded GPs: nodes whose inducing values sit on a regular grid, so that
 their number can match or exceed the data's, in a model of their own,
 `GriddedVGP`, fitted without gradients. Work in progress: the scalar
-likelihoods, and a leaf that is a `GP` node or a `Linear` mixing several
-into the outputs, so far. The modules: `grid` (the inducing grid),
-`interpolation` (reading it off the grid), `prior` (the
+likelihoods; a leaf that is a `GP` node or a `Linear` mixing several into
+the outputs; hidden nodes the leaf reads beside the `Coordinates`, through
+`Scale`, `Bias` and `Linear` if need be; the walk to come. The modules:
+`grid` (the inducing grid), `interpolation` (reading it off the grid,
+hidden axes included), `prior` (the
 Kronecker-structured prior over it), `link` (what the sites read: one grid,
 or several mixed), `posterior` (the site posterior), `expectations` (what a
 site update reads off a likelihood), `bo` (the Bayesian optimization),
 `network` (the nodes) and `model`.
 Design record: `docs/gridded-gp.md`.
 
-Saves record ``geoml.gridded.network.GP``, ``.Concatenate`` and
-``.Linear``, and ``geoml.gridded.model.GriddedVGP``: those paths stay
-importable once released.
+Saves record the nodes as ``geoml.gridded.network.Coordinates``, ``.GP``,
+``.Concatenate``, ``.Scale``, ``.Bias`` and ``.Linear``, and the model as
+``geoml.gridded.model.GriddedVGP``: those paths stay importable once
+released.
 """
 from geoml.gridded import (bo, expectations, grid, interpolation, link,
                            posterior, prior)
 from geoml.gridded.model import GriddedVGP
-from geoml.gridded.network import GP, Concatenate, Linear
+from geoml.gridded.network import (GP, Bias, Concatenate, Coordinates,
+                                   Linear, Scale)

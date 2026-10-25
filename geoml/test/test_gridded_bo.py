@@ -130,3 +130,19 @@ def test_the_guard_reports_and_ranks_by_the_second_values():
     assert 0.0 in calls and len(calls) <= 6
     assert np.isclose(choice.value, -(choice.x[0] - 0.4) ** 2)
     assert choice.value == max(-(x - 0.4) ** 2 for x in calls)
+
+
+def test_the_cooperative_search_climbs_block_by_block():
+    centre = np.array([0.3, -0.2, 0.5, 0.8, -0.6, 0.1])
+    seen = []
+
+    def function(x, independent):
+        return -float(np.sum((x - centre) ** 2)), 0.0
+
+    choice = bo.maximize_cooperative(
+        function, np.zeros(6), np.tile([[-1.0, 1.0]], (6, 1)),
+        [[0, 1, 2], [3, 4, 5]], 80, np.random.default_rng(SEED), guard=0,
+        callback=lambda n, v: seen.append(n))
+    assert np.max(np.abs(choice.x - centre)) < 0.1
+    # counted across the blocks and rounds, the budget shared out
+    assert seen == list(range(1, 81))
