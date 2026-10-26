@@ -53,11 +53,16 @@ _SPARSE_BUDGET = 2 ** 24
 
 class Rows(NamedTuple):
     """Reading rows gathered for the sites: ``[n, taps]`` per coordinate
-    axis, and ``[n, C, g]`` per hidden axis where the block has any -- what
-    a prior's `row_quadratic_form` and `residual` read."""
+    axis, ``[n, C, g]`` per hidden axis where the block has any, and a
+    walk's reading's neighbours (``[n, C, 4]`` per axis and their weights,
+    ``[n, C]``) -- what a prior's `row_quadratic_form` and `residual`
+    read."""
     index_by_axis: list
     weight_by_axis: list
     hidden_weight: list
+    neighbour_index: list = []
+    neighbour_weight: list = []
+    alpha: object = None
 
 
 class Link:
@@ -116,11 +121,16 @@ class Link:
         for l, (prior, w) in enumerate(zip(self.priors, self.readings)):
             sites = _tf.constant(self.block_location[l])
             hidden = getattr(w, "hidden_weight", None) or []
-            self.hidden.append(bool(hidden))
+            walked = getattr(w, "neighbour_index", None) or []
+            self.hidden.append(bool(hidden) or bool(walked))
             self.rows.append(Rows(
                 [_tf.gather(i, sites) for i in w.index_by_axis],
                 [_tf.gather(x, sites) for x in w.weight_by_axis],
-                [_tf.gather(v, sites) for v in hidden]))
+                [_tf.gather(v, sites) for v in hidden],
+                [_tf.gather(i, sites) for i in walked],
+                [_tf.gather(x, sites) for x in
+                 (w.neighbour_weight if walked else [])],
+                _tf.gather(w.alpha, sites) if walked else None))
             coefficient = _tf.constant(self.mixing[l, self.output],
                                        self.dtype)
             self.coefficients.append(coefficient)
@@ -353,15 +363,20 @@ def _sparse_cross(factors, weights, amplitude, size, index_a, weight_a,
                   index_b, weight_b):
     # W_a Σ W_bᵀ: Σ applied to a dense W_bᵀ, as many of its columns at a
     # time as `_SPARSE_BUDGET` numbers hold, and the result read by W_a
+    # a row may repeat an index (a walk's neighbours meeting on one grid
+    # point): the products sum the repeats, and so does the scatter
     rows_a = _sparse_matrix(index_a, weight_a, size)
-    rows_b = _sparse_matrix(index_b, weight_b, size)
     n_b = int(index_b.shape[0])
+    taps = int(index_b.shape[1])
     step = max(1, _SPARSE_BUDGET // int(size))
     parts = []
     for lo in range(0, n_b, step):
         hi = min(lo + step, n_b)
-        dense = _tf.transpose(_tf.sparse.to_dense(_tf.sparse.slice(
-            rows_b, [lo, 0], [hi - lo, size])))
+        columns = _tf.repeat(_tf.range(hi - lo, dtype=_tf.int64), taps)
+        dense = _tf.scatter_nd(
+            _tf.stack([_tf.reshape(index_b[lo:hi], [-1]), columns], axis=1),
+            _tf.reshape(weight_b[lo:hi], [-1]),
+            _tf.constant([size, hi - lo], _tf.int64))
         k = 0.0
         for q in range(int(weights.shape[0])):
             k = k + weights[q] * _kron.kron_matvec([f[q] for f in factors],

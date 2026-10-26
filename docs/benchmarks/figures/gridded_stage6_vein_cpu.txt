@@ -1,0 +1,11 @@
+## The folded vein drilled: the walk (cpu)
+
+497 samples, 131 ore; spacing 0.40 m
+
+| arm | accuracy | IoU | Brier | log score | bodies | bound | s |
+|---|---|---|---|---|---|---|---|
+| geoML: stationary | 0.940 | 0.790 | 0.046 | 0.172 | 1 | | |
+| geoML: deep | 0.962 | 0.859 | 0.029 | 0.100 | 1 | | |
+| shallow | 0.939 | 0.788 | 0.082 | 0.273 | 1 | -78.8 | 122 |
+| walk | 0.942 | 0.796 | 0.078 | 0.262 | 1 | -78.4 | 960 |
+  walk: amp 0.00398 (reach 0.00797), field ranges [35.503, 3.226]

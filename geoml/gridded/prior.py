@@ -236,6 +236,8 @@ class KroneckerPrior:
         Tensor
             ``[N]``.
         """
+        if getattr(interpolation, "neighbour_index", None):
+            return self._composed_quadratic_form(interpolation)
         if getattr(interpolation, "hidden_weight", None):
             return self._hidden_quadratic_form(interpolation)
         form = 1.0
@@ -278,6 +280,28 @@ class KroneckerPrior:
                 mapped = _tf.einsum("ncg,qgh->qnch", v, factor)
                 pair = pair * _tf.einsum("qnch,ndh->qncd", mapped, v)
             out.append(_tf.einsum("q,qncd->n", self.weights, pair))
+        return self.amplitude ** 2 * _tf.concat(out, axis=0)
+
+    def _composed_quadratic_form(self, rows, chunk=128):
+        # Σ_{c,c'} α_c α_c' Π_d w_cdᵀ K_qd w_c'd per row and component, a
+        # row being a weighted sum of separable rows (a walk's reading)
+        n = int(rows.alpha.shape[0])
+        out = []
+        for lo in range(0, n, chunk):
+            part = slice(lo, min(lo + chunk, n))
+            pair = 1.0
+            for d, g in enumerate(self.grid.shape):
+                index = rows.neighbour_index[d][part]
+                weight = rows.neighbour_weight[d][part]
+                flat = _tf.reshape(self.factors[d], [self.n_components, g * g])
+                block = _tf.gather(
+                    flat, index[:, :, :, None, None] * g
+                    + index[:, None, None, :, :], axis=1)
+                pair = pair * _tf.einsum("nca,qncadb,ndb->qncd", weight,
+                                         block, weight)
+            alpha = rows.alpha[part]
+            out.append(_tf.einsum("q,nc,qncd,nd->n", self.weights, alpha,
+                                  pair, alpha))
         return self.amplitude ** 2 * _tf.concat(out, axis=0)
 
     def cross_covariance(self, index_a, weight_a, index_b, weight_b):

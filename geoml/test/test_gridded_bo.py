@@ -5,6 +5,7 @@ differences, the warp, BO beating random search on noisy functions in two
 and five dimensions, and the guard choosing the better re-evaluated point.
 """
 import numpy as np
+import pytest
 from scipy.optimize import minimize
 
 import geoml.gridded.bo as bo
@@ -71,6 +72,12 @@ def test_the_warp_keeps_the_order_and_shrinks_far_noise():
     _, noise, w = bo.warp(f, np.full(5, 1.0))
     assert np.all(np.diff(w[np.argsort(f)]) > 0)
     assert 0 < noise[0] < noise[3]
+
+
+def test_a_search_whose_every_evaluation_fails_says_so():
+    with pytest.raises(RuntimeError, match="every one of the 6"):
+        bo.maximize(lambda x, independent: (-np.inf, 0.0), np.array([0.5]),
+                    np.array([[0.0, 1.0]]), 6, np.random.default_rng(0))
 
 
 def _noisy2(x, rng, sd=0.05):

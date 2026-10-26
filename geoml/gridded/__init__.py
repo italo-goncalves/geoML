@@ -19,22 +19,21 @@ their number can match or exceed the data's, in a model of their own,
 `GriddedVGP`, fitted without gradients. Work in progress: the scalar
 likelihoods; a leaf that is a `GP` node or a `Linear` mixing several into
 the outputs; hidden nodes the leaf reads beside the `Coordinates`, through
-`Scale`, `Bias` and `Linear` if need be; the walk to come. The modules:
-`grid` (the inducing grid), `interpolation` (reading it off the grid,
-hidden axes included), `prior` (the
+`Scale`, `Bias` and `Linear` if need be; a `Walk` of the coordinates read
+by the leaf. The modules: `grid` (the inducing grid), `interpolation`
+(reading it off the grid, through hidden axes or a walk too), `prior` (the
 Kronecker-structured prior over it), `link` (what the sites read: one grid,
 or several mixed), `posterior` (the site posterior), `expectations` (what a
 site update reads off a likelihood), `bo` (the Bayesian optimization),
-`network` (the nodes) and `model`.
-Design record: `docs/gridded-gp.md`.
+`network` (the nodes) and `model`. Design record: `docs/gridded-gp.md`.
 
 Saves record the nodes as ``geoml.gridded.network.Coordinates``, ``.GP``,
-``.Concatenate``, ``.Scale``, ``.Bias`` and ``.Linear``, and the model as
-``geoml.gridded.model.GriddedVGP``: those paths stay importable once
-released.
+``.Concatenate``, ``.Scale``, ``.Bias``, ``.Linear`` and ``.Walk``, and the
+model as ``geoml.gridded.model.GriddedVGP``: those paths stay importable
+once released.
 """
 from geoml.gridded import (bo, expectations, grid, interpolation, link,
                            posterior, prior)
 from geoml.gridded.model import GriddedVGP
 from geoml.gridded.network import (GP, Bias, Concatenate, Coordinates,
-                                   Linear, Scale)
+                                   Linear, Scale, Walk)

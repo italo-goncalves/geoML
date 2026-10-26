@@ -22,8 +22,9 @@ each such column a hidden axis of the GP's own grid -- and every node of a
 network is read at the coordinate grid's points, which is where the data
 meet the network (`docs/gridded-gp.md`). `Scale`, `Bias` and `Linear` act
 point by point on what they read; a `Linear` at the leaf mixes gridded
-nodes into the outputs instead. The walk comes with the stage that builds
-it.
+nodes into the outputs instead. `Walk` moves the coordinate grid's points
+along a gridded vector field, and a `GP` reading it reads the moved
+points.
 """
 
 import numpy as _np
@@ -117,49 +118,65 @@ class GP(_gpr.Parametric):
 
     Its grid is the coordinate grid of the `Coordinates` it reads, times
     one *hidden axis* per column it reads from another node, each of
-    ``hidden_points`` points. The ranges are trained along every axis: a
-    coordinate range cannot be shorter than the grid can represent,
-    `RANGE_IN_SPACINGS` spacings by kernel, and a hidden range lies within
-    `HIDDEN_RANGE_IN_SPACINGS` of its axis's spacing. Only a node a
-    likelihood reads directly keeps its amplitude; any other has unit
-    variance in the prior, the scale being for `Scale` or a `Linear` leaf
-    to set.
+    ``hidden_points`` points. Reading a `Walk`, its grid is one of the
+    coordinates' spacing over the box the walk's end points occupy. The
+    ranges are trained along every axis: a coordinate range cannot be
+    shorter than the grid can represent, `RANGE_IN_SPACINGS` spacings by
+    kernel, and a hidden range lies within `HIDDEN_RANGE_IN_SPACINGS` of
+    its axis's spacing. Only a node a likelihood reads directly keeps its
+    amplitude; any other has unit variance in the prior, the scale being
+    for `Scale`, a `Linear` leaf or a walk's amplitude to set.
 
     Parameters
     ----------
-    parent : Coordinates or Concatenate
-        The coordinates alone, or set beside other nodes' outputs.
+    parent : Coordinates, Concatenate or Walk
+        The coordinates alone, set beside other nodes' outputs, or walked.
     kernel : geoml.kernels._Kernel, optional
         `Gaussian` (the default), `Exponential`, `Matern32` or `Matern52`.
     hidden_points : int
         Grid points along each hidden axis.
+    size : int
+        Independent outputs sharing the hyperparameters: a walk's field has
+        one per dimension.
+    isotropic : bool
+        One range for every axis, which the GP reading a walk should have:
+        the walk already bends the space, and a range per axis would say
+        the same thing a second way (see `geoml.latent.GPWalk`). Not with
+        hidden axes.
 
     See Also
     --------
     geoml.gridded.GriddedVGP : The model built on it.
     """
 
-    def __init__(self, parent, kernel=None, hidden_points=13):
+    def __init__(self, parent, kernel=None, hidden_points=13, size=1,
+                 isotropic=False):
         super().__init__()
         self.parent = parent
         self._register(parent)
+        self.walk = parent if isinstance(parent, Walk) else None
         self.coordinates, self.hidden_sources = _sources(parent)
         if hidden_points < 2 * _grid.KEYS_SUPPORT:
             raise ValueError("a hidden axis needs at least %d points"
                              % (2 * _grid.KEYS_SUPPORT))
+        if isotropic and self.hidden_sources:
+            raise ValueError("an isotropic gridded GP reads no hidden axis")
         self.hidden_points = int(hidden_points)
+        self._size = int(size)
+        self.isotropic = bool(isotropic)
         self.kernel = _kr.Gaussian() if kernel is None else kernel
         _prior.kernel_mixture(self.kernel)
-        n_axes = self.n_dim + self.n_hidden
+        n_axes = 1 if self.isotropic else self.n_dim + self.n_hidden
         self._add_parameter("ranges", _gpr.PositiveParameter(
             _np.ones(n_axes), _np.full(n_axes, 1e-9), _np.full(n_axes, 1e9)))
         self._add_parameter("amplitude", _gpr.PositiveParameter(
             1.0, 0.05, 5.0))
+        self.walk_extent = None
 
     @property
     def size(self):
-        """One output."""
-        return 1
+        """The number of outputs."""
+        return self._size
 
     @property
     def n_dim(self):
@@ -204,6 +221,14 @@ class GP(_gpr.Parametric):
         shortest = RANGE_IN_SPACINGS[type(self.kernel)] * self.spacing
         width = (_np.array(grid.shape) - 1.0) * self.spacing
         longest = _np.maximum(3.0 * width, 2.0 * shortest)
+        if self.isotropic:
+            shortest = shortest.max(keepdims=True)
+            longest = longest.max(keepdims=True)
+        if self.walk is not None and self.walk_extent is None:
+            # where an identity walk leaves the points: the coordinate grid
+            points = grid.points()
+            self.walk_extent = _np.stack([points.min(axis=0),
+                                          points.max(axis=0)])
         self.set_hidden_extent(_np.tile(_np.array(UNIT_EXTENT)[:, None],
                                         [1, self.n_hidden]),
                                coordinates=(shortest, longest))
@@ -225,9 +250,10 @@ class GP(_gpr.Parametric):
                       ranges.min_transformed).numpy(), dtype=float).reshape(-1),
                   _np.array(ranges._back_transform(
                       ranges.max_transformed).numpy(), dtype=float).reshape(-1))
+        n_coordinate = 1 if self.isotropic else self.n_dim
         if coordinates is not None:
-            bounds[0][:self.n_dim], bounds[1][:self.n_dim] = coordinates
-        bounds[0][self.n_dim:], bounds[1][self.n_dim:] = lower, upper
+            bounds[0][:n_coordinate], bounds[1][:n_coordinate] = coordinates
+        bounds[0][n_coordinate:], bounds[1][n_coordinate:] = lower, upper
         fresh = _np.all(start == 1.0)
         outside = (start < bounds[0]) | (start > bounds[1])
         ranges.set_limits(bounds[0], bounds[1])
@@ -236,8 +262,13 @@ class GP(_gpr.Parametric):
             ranges.set_value(_np.where(fresh | outside, middle, start))
 
     def own_grid(self):
-        """The node's grid: the coordinate grid times the hidden axes."""
+        """The node's grid: the coordinate grid times the hidden axes, or,
+        reading a walk, a grid of the coordinates' spacing over the end
+        points' box."""
         grid = self.coordinates.grid
+        if self.walk is not None:
+            return _grid.InducingGrid.from_extent(
+                self.walk_extent[0], self.walk_extent[1], self.spacing)
         if self.n_hidden == 0:
             return grid
         lower, upper = self.hidden_extent
@@ -399,7 +430,75 @@ class Linear(_gpr.Parametric):
                            dtype=_np.float64)
 
 
-_NODES = (Coordinates, GP, Concatenate, Scale, Bias, Linear)
+class Walk(_gpr.Parametric):
+    """A walk along a gridded vector field: the coordinate grid's points
+    moved ``n_steps`` Euler steps of ``step`` times the field, times a
+    trained amplitude, the field read afresh where each step lands,
+
+        x_{k+1} = x_k + step · amp · v(x_k),
+
+    one path per realization of the field. A `GP` reading the walk reads the
+    end points, on a grid of its own over the box they occupy. The gridded
+    counterpart of `geoml.latent.GPWalk`; ``step * n_steps * amp`` is the
+    walk's reach.
+
+    A step is invertible while ``step · amp`` times the field's slope stays
+    below one, and the model refuses, during a search, any candidate whose
+    step passes that bound on the field's shortest range
+    (`model.LIPSCHITZ`): the walk bends the space without folding it, a
+    fold being allowed only as the composite of many small steps.
+
+    Parameters
+    ----------
+    field : GP
+        The vector field: a gridded node reading the coordinates alone, with
+        one output per dimension.
+    step : float
+        The step, in the coordinates' units.
+    n_steps : int
+        The steps.
+    reach : float, optional
+        How far the walk can carry a point, ``step * n_steps * amp``: given,
+        the amplitude is set to ``reach / (step * n_steps)`` and held there;
+        left out, it is searched from one.
+
+    See Also
+    --------
+    geoml.latent.GPWalk : The scattered model's counterpart.
+    """
+
+    def __init__(self, field, step=0.01, n_steps=5, reach=None):
+        super().__init__()
+        if not isinstance(field, GP) or field.hidden_sources \
+                or field.walk is not None:
+            raise TypeError("a gridded walk's field is a gridded GP reading "
+                            "the coordinates alone")
+        if field.size != field.n_dim:
+            raise ValueError("the field needs one output per dimension (%d), "
+                             "not %d" % (field.n_dim, field.size))
+        self.field = field
+        self._register(field)
+        self.step = float(step)
+        self.n_steps = int(n_steps)
+        self._add_parameter("amp", _gpr.PositiveParameter(1.0, 1e-4, 1e4))
+        if reach is not None:
+            self.parameters["amp"].set_value(reach / (step * n_steps))
+            self.parameters["amp"].fix()
+
+    @property
+    def size(self):
+        return self.field.n_dim
+
+    @property
+    def coordinates(self):
+        return self.field.coordinates
+
+    @property
+    def amplitude(self):
+        return float(self.parameters["amp"].get_value())
+
+
+_NODES = (Coordinates, GP, Concatenate, Scale, Bias, Linear, Walk)
 
 
 def _sources(parent):
@@ -407,6 +506,8 @@ def _sources(parent):
     hidden columns, in order."""
     if isinstance(parent, Coordinates):
         return parent, []
+    if isinstance(parent, Walk):
+        return parent.coordinates, []
     if not isinstance(parent, Concatenate):
         raise TypeError("a gridded GP reads a Coordinates, alone or set "
                         "beside other nodes by Concatenate")

@@ -224,7 +224,8 @@ def warp(f, standard_error):
     """
     f = _np.asarray(f, float)
     ok = _np.isfinite(f)
-    gap = _np.where(ok, f[ok].max() - _np.where(ok, f, 0.0), _np.nan)
+    top = f[ok].max() if _np.any(ok) else 0.0
+    gap = _np.where(ok, top - _np.where(ok, f, 0.0), _np.nan)
     gap = _np.where(ok, gap, 2.0 * _np.nanmax(gap) if _np.any(ok) else 0.0)
     w = -_np.log1p(gap / WARP_SCALE)
     se = _np.nan_to_num(_np.asarray(standard_error, float), nan=0.0)

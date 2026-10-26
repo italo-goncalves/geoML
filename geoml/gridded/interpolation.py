@@ -74,6 +74,87 @@ def keys_weights(position, n_points):
     return index, weight
 
 
+def _keys_numpy(t):
+    a = KEYS_A
+    u = _np.abs(t)
+    return _np.where(u <= 1.0, (a + 2.0) * u ** 3 - (a + 3.0) * u ** 2 + 1.0,
+                     _np.where(u < 2.0, a * u ** 3 - 5.0 * a * u ** 2
+                               + 8.0 * a * u - 4.0 * a, 0.0))
+
+
+def _keys_slope_numpy(t):
+    a = KEYS_A
+    u = _np.abs(t)
+    return _np.sign(t) * _np.where(
+        u <= 1.0, 3.0 * (a + 2.0) * u ** 2 - 2.0 * (a + 3.0) * u,
+        _np.where(u < 2.0, 3.0 * a * u ** 2 - 10.0 * a * u + 8.0 * a, 0.0))
+
+
+def keys_rows(grid, x, slope_axis=None):
+    """Keys rows in NumPy, float64, for the walk's many small readings:
+    ``(index, weight)``, ``[N, 4^n_dim]`` each, with the weights'
+    derivative along ``slope_axis`` in their place if it is given (zero
+    where that coordinate is clamped)."""
+    x = _np.asarray(x, dtype=_np.float64)
+    n = x.shape[0]
+    position = (x - grid.origin) / grid.spacing
+    index = _np.zeros([n] + [1] * grid.n_dim, dtype=_np.int64)
+    weight = _np.ones([n] + [1] * grid.n_dim)
+    for d, g in enumerate(grid.shape):
+        p = _np.clip(position[:, d], 1.0, g - 2.0)
+        first = _np.clip(_np.floor(p).astype(_np.int64) - 1, 0, g - 4)
+        taps = first[:, None] + _np.arange(4)[None, :]
+        offset = p[:, None] - taps
+        if d == slope_axis:
+            inside = (position[:, d] >= 1.0) & (position[:, d] <= g - 2.0)
+            w = _keys_slope_numpy(offset) * inside[:, None] / grid.spacing[d]
+        else:
+            w = _keys_numpy(offset)
+        view = [n] + [4 if e == d else 1 for e in range(grid.n_dim)]
+        index = index + taps.reshape(view) * grid.strides[d]
+        weight = weight * w.reshape(view)
+    return index.reshape(n, -1), weight.reshape(n, -1)
+
+
+def keys_read(grid, x, values):
+    """The Keys reading of grid values at locations, in NumPy:
+    ``values`` ``[U]`` or ``[U, B]``, the result ``[N]`` or ``[N, B]``."""
+    index, weight = keys_rows(grid, x)
+    values = _np.asarray(values, dtype=_np.float64)
+    if values.ndim == 1:
+        return _np.einsum("nc,nc->n", weight, values[index])
+    return _np.einsum("nc,ncb->nb", weight, values[index])
+
+
+def keys_gradient(grid, x, values):
+    """The gradient of the Keys reading of grid values at locations,
+    float64.
+
+    Parameters
+    ----------
+    grid : InducingGrid
+    x : array_like
+        ``[N, n_dim]`` locations; a coordinate clamped to the readable
+        range has no slope along its axis.
+    values : array_like
+        ``[U]`` or ``[U, B]``.
+
+    Returns
+    -------
+    ndarray
+        ``[N, n_dim]`` or ``[N, B, n_dim]``.
+    """
+    values = _np.asarray(values, dtype=_np.float64)
+    vector = values.ndim == 1
+    values = values[:, None] if vector else values
+    n = _np.asarray(x).shape[0]
+    out = _np.zeros((n, values.shape[1], grid.n_dim))
+    for d in range(grid.n_dim):
+        index, weight = keys_rows(grid, x, slope_axis=d)
+        out[:, :, d] = _np.einsum("nc,ncb->nb", weight, values[index])
+    return out[:, 0, :] if vector else out
+
+
 class Interpolation:
     """The interpolation matrix ``W`` reading an inducing grid at a set of
     locations.
@@ -385,6 +466,105 @@ class HiddenReading:
     apply = Interpolation.apply
     apply_transpose = Interpolation.apply_transpose
     apply_transpose_squared = Interpolation.apply_transpose_squared
+    to_dense = Interpolation.to_dense
+
+
+class WalkReading:
+    """Rows reading a gridded node's own grid at the end points of a walk,
+    through a reading of the coordinate grid, one set of rows per
+    realization of the walk.
+
+    A row is ``Σ_c α_c w(x_s(t_{j_c}))``: ``α_c`` the coordinate reading's
+    weight on its neighbour ``j_c`` and ``w`` the node grid's Keys row at
+    the point the walk carried that neighbour to -- the walk is known at
+    the coordinate grid's points only, so a location between them reads
+    it there, as a hidden node is read. Rows are realization-major, row
+    ``s n + i``.
+
+    Parameters
+    ----------
+    coordinate : Interpolation or GridPoints
+        ``n`` rows reading the coordinate grid.
+    end : array_like
+        ``[S, U_c, n_dim]``: where the walk carries each coordinate grid
+        point, realization by realization, in the coordinates' frame.
+    grid : InducingGrid
+        The node's own grid.
+    dtype : tf.DType
+
+    Attributes
+    ----------
+    index, weight : Tensor
+        ``[S n, C 4^n_dim]``: the rows over the node's grid, ``C`` the
+        coordinate neighbours (an index may repeat across them).
+    neighbour_index, neighbour_weight : list of Tensor
+        ``[S n, C, 4]`` per axis: each neighbour's Keys row, axis by axis.
+    alpha : Tensor
+        ``[S n, C]``, the neighbours' weights.
+    points : ndarray
+        ``[S n, n_dim]``: each row's end point interpolated over its
+        neighbours, from the grid's first point -- what a prior draw is
+        evaluated at.
+    clamped_fraction : float
+        Share of the rows reading an end point outside the grid.
+    """
+
+    def __init__(self, coordinate, end, grid, dtype=_tf.float32):
+        end = _np.asarray(end, dtype=_np.float64)
+        n_sim, n_points, n_dim = end.shape
+        n = coordinate.n_rows
+        neighbours = _np.asarray(coordinate.index)
+        alpha = _np.asarray(coordinate.weight, dtype=_np.float64)
+        c = neighbours.shape[1]
+        self.grid = grid
+        self.dtype = dtype
+        self.n_sim = n_sim
+        self.n_coordinate_rows = n
+        flat = end.reshape(-1, n_dim)
+        reading = Interpolation(grid, flat, _tf.float64)
+        out = grid.clamped(flat).any(axis=1).reshape(n_sim, n_points)
+        taps = 4 ** n_dim
+        # each realization's Keys rows at the neighbours' end points
+        rows = (_np.arange(n_sim)[:, None, None] * n_points
+                + neighbours[None, :, :]).reshape(-1)
+        index = _np.asarray(reading.index)[rows].reshape(n_sim * n, c * taps)
+        weight = (_np.asarray(reading.weight, dtype=_np.float64)[rows]
+                  .reshape(n_sim * n, c, taps)
+                  * _np.tile(alpha, [n_sim, 1])[:, :, None]) \
+            .reshape(n_sim * n, c * taps)
+        self.index = _tf.constant(index, _tf.int64)
+        self.weight = _tf.constant(weight, dtype)
+        self.neighbour_index = [
+            _tf.constant(_np.asarray(i)[rows].reshape(n_sim * n, c, 4),
+                         _tf.int64) for i in reading.index_by_axis]
+        self.neighbour_weight = [
+            _tf.constant(_np.asarray(w, dtype=_np.float64)[rows]
+                         .reshape(n_sim * n, c, 4), dtype)
+            for w in reading.weight_by_axis]
+        self.alpha = _tf.constant(_np.tile(alpha, [n_sim, 1]), dtype)
+        at = flat[rows].reshape(n_sim * n, c, n_dim)
+        self.points = _np.einsum("nc,ncd->nd", _np.tile(alpha, [n_sim, 1]),
+                                 at) - grid.origin
+        live = _np.tile(alpha > 0, [n_sim, 1])
+        clamped = out.reshape(-1)[rows].reshape(n_sim * n, c)
+        self.clamped_fraction = float(_np.mean(_np.any(clamped & live,
+                                                       axis=1)))
+        self.clamped_per_axis = None
+        # the readings other code takes per-axis rows from: none here
+        self.index_by_axis, self.weight_by_axis = [], []
+        # the matrix with each row's repeated indices summed
+        flat_index = _np.repeat(_np.arange(n_sim * n, dtype=_np.int64),
+                                c * taps) * grid.size + index.reshape(-1)
+        unique, inverse = _np.unique(flat_index, return_inverse=True)
+        summed = _np.bincount(inverse, weights=weight.reshape(-1))
+        entries = _np.stack([unique // grid.size, unique % grid.size], axis=1)
+        self._matrix = _tf.sparse.SparseTensor(
+            entries, _tf.constant(summed, dtype), [n_sim * n, grid.size])
+
+    matrix = Interpolation.matrix
+    n_rows = Interpolation.n_rows
+    apply = Interpolation.apply
+    apply_transpose = Interpolation.apply_transpose
     to_dense = Interpolation.to_dense
 
 

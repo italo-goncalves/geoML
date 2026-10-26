@@ -200,7 +200,7 @@ are.
 | 3 | CVI for geoML's non-Gaussian likelihoods, with the damped and Gauss-Newton fallbacks | E6, against the dense reference; closed-form or meshed expectations added inside a likelihood wherever its 8-point Gauss-Hermite falls short |
 | 4 | Joint sites for a `gridded.Linear` leaf | E10 on Jura, joint against independent sites |
 | 5 | Hidden axes, grid sites with the diagonal Gauss-Newton curvature, realization-wise propagation; cooperative BO | E11's folded synthetic, against the shallow model and the dense reference; cooperative BO against cooperative PSO |
-| 6 | `gridded.Walk` | never prototyped: first the adjoint gradient and the diagonal Gauss-Newton against finite differences, a constant field as a translation, no fold under the step bound (spec §8.1); then E11's fold and the quartz vein of chapter 17 |
+| 6 | `gridded.Walk` | never prototyped: first the adjoint gradient and the diagonal Gauss-Newton against finite differences, a constant field as a translation, no fold under the step bound (spec §8.1); then E11's fold and geoML's folded vein drilled (the small cases; chapter 17's 3-D vein left out, the user's call) |
 | 7 | `cross_validate` and the catalogue; the comparison with geoML's experts | on one device, 2-D and 3-D, held-out rmse, CRPS and coverage at equal wall time, the experiment the research's report could not run |
 
 ### Stage 1, 2026-10-23
@@ -655,6 +655,199 @@ its draws, which this does not measure. **The default is eight** since
 2026-10-25 (the user's call on these numbers): the bound a search climbs
 is then the same within a tenth of a nat whatever the seed, at 2.8 times
 four's cost on E11; the deep tests take six minutes instead of one.
+
+### Stage 6, 2026-10-25
+
+Decided with the user on 2026-10-25:
+
+- *The walk mirrors `GPWalk` with Euler steps*: `gridded.Walk(field,
+  step=0.01, n_steps=5, reach=None)`, ``x_{k+1} = x_k + step · amp ·
+  v(x_k)``, the amplitude searched unless `reach` holds it, and the
+  fold-free bound kept inside the search -- a candidate whose ``step · amp
+  · LIPSCHITZ`` reaches the field's shortest range is refused as a failed
+  evaluation.
+- *The field's grid sites take the Gauss-Newton step only*, gradient-free
+  as the rest; were it too crude, the stage would stop and come back
+  rather than add Adam. It was not (gate 1).
+- *`gridded.GP` gained `size` and `isotropic`*: the field is
+  `GP(coordinates, size=D)`, the reader `GP(walk, isotropic=True)` -- one
+  range, the walk carrying the anisotropy, as chapters 16-17 recommend for
+  `GPWalk` -- on a grid of its own over the walk's end points.
+- *The gates are small*: E11's fold and geoML's folded vein drilled
+  (`fold_regression/fold_drillholes.py`), not chapter 17's 3-D case.
+- *A walk's field starts pinned at zero* (grid sites at zero,
+  precision `WALK_START_PRECISION` = 1e4), an identity walk the E-step
+  releases; every other hidden node keeps its prior start. Chosen after
+  the first E11 run below.
+
+Built:
+
+- *The walk* (`GriddedVGP._walk`): each realization of the field read at
+  its own points by Keys from its grid values (the spec's walk, §8.1; the
+  random features' sub-grid residual is left out), a point beyond the
+  grid's readable box held at the box's edge value, from the coordinate
+  grid's points through `n_steps` Euler steps.
+- *The reading* (`interpolation.WalkReading`): a data row is
+  ``Σ_c α_c w_leaf(x_K(t_{j_c}))``, the coordinate reading's weights times
+  the reader's Keys weights at the end point of each coordinate
+  neighbour's walk -- known at the coordinate grid's points only, as hidden
+  values are. Its rows repeat grid points, which the sparse route sums
+  (`scatter_nd`).
+- *The field's grid sites* by the adjoint through the steps, ``p_k = (I +
+  Δa J_k)ᵀ p_{k+1}``, and the exact diagonal of the Gauss-Newton matrix,
+  ``(WT ∘ WT)ᵀ κ`` with ``T = Σ_k diag(Δa p_{k+1}) R_k`` (`R_k` the Keys
+  rows of step `k`), as sparse products (`_walk_gauss_newton`). The spec's
+  approximation, cross terms between steps dropped, measured 0.3 to 1.1 of
+  the exact diagonal, so it was not kept.
+- *The reader's box* (`walk_extent`) is set from the end points at each
+  epoch's first sweep, as a hidden axis's extent is, and saved.
+
+**Gate 1** (`geoml/test/test_gridded_walk.py`): the hand-built reading; the
+Keys gradient against finite differences; a constant field walks every
+point by ``step · amp · n_steps`` times it; Euler's error halves with the
+step; the adjoint gradient against finite differences of the data term
+after an E-step; the Gauss-Newton diagonal within 5% of the curvature
+measured by finite differences; no fold under the bound, and `_folds`
+refusing past it; an E-step, a prediction and a save; the refusals.
+
+The bound's constant (`docs/benchmarks/gridded_walk_bound.py`,
+`figures/gridded_walk_bound_cpu.txt`; prior fields of range 0.3 on the
+unit square, eight realizations, five steps): the slope matrix's largest
+2-norm times the range reaches 10.0 for the Gaussian, 10.7 for the Matérn
+5/2 and 10.8 for the Matérn 3/2, so **`LIPSCHITZ` = 18** keeps a step's
+slope at 0.6 at most. No cell folded at a quarter, half or three quarters
+of that bound, 0.02% at 95% for the Matérn 3/2; the bound three standard
+deviations of the slope would give (7.4 for the Gaussian) folded 4 to 8%
+of the cells at 95%.
+
+Found on the way: a sweep on the vein went from 67 s to 10 s by reading the
+field from its grid values (cached per pass) rather than its random
+features at every step, and building the Keys rows in NumPy.
+
+**Gate 2** (`docs/benchmarks/gridded_stage6.py`,
+`figures/gridded_stage6_{e11,vein}_cpu.txt`; three epochs of an E-step and
+100 evaluations each; E11's numbers as stage 5's, the vein scored on the
+truth's 161 x 201 grid as geoML's script scores its own, the probit for
+geoML's hierarchical indicator, the Gaussian kernel throughout, the walk at
+four realizations on the vein; both vein arms on 0.4 m grids, since at the
+drilling's 0.2 m the field's 8181 sites an output went past the dense
+limit and float32 conjugate gradients converged at no grid precision from
+10 to 1e4):
+
+| E11 arm | RMSE | NLPD | CRPS | cov 90 | bound | s |
+|---|---|---|---|---|---|---|
+| shallow | 0.1360 | -0.595 | 0.0754 | 0.91 | 81.6 | 28 |
+| hidden axis (stage 5) | 0.1169 | -0.735 | 0.0652 | 0.93 | 103.6 | 590 |
+| walk, field from its prior | 0.1371 | -0.574 | | | 77.9 | 559 |
+| walk, field from zero | 0.1368 | -0.582 | 0.0758 | 0.93 | 77.4 | 582 |
+| walk, reach held at 0.1 | 0.1347 | -0.561 | | | 52.0 | 563 |
+
+| vein arm | accuracy | IoU | Brier | log score | bodies | bound | s |
+|---|---|---|---|---|---|---|---|
+| geoML, stationary | 0.940 | 0.790 | 0.046 | 0.172 | 1 | | |
+| geoML, deep (`GPWalk`) | 0.962 | 0.859 | 0.029 | 0.100 | 1 | | |
+| shallow | 0.939 | 0.788 | 0.082 | 0.273 | 1 | -78.8 | 122 |
+| walk, field from zero | 0.942 | 0.796 | 0.078 | 0.262 | 1 | -78.4 | 960 |
+| walk, reach held at 2 m | 0.928 | 0.745 | 0.087 | | 1 | -103.3 | 719 |
+
+**As first built, the walk does not pass.** Searched, its amplitude
+collapses -- E11's to
+0.00075 from the field's prior, 0.016 from zero, the vein's to 0.004 -- and
+the model is the shallow one at many times its cost. From the prior, each
+realization of the field deforms the space at random, which the bound
+penalizes, so the search shrinks the amplitude, and the field's
+Gauss-Newton statistics, scaled by it, vanish. From zero, the bound is
+flat in the amplitude until the field is released, and the field released
+is no better. The reach held settles which part fails: the E-step moves the
+points, and the moves *lower* the bound, 30 nats under the shallow model on
+E11 and 25 on the vein, where the lower body comes off the vein. The maps
+(`docs/benchmarks/gridded_stage6_maps.py`, `figures/gridded_stage6_{e11,
+vein}_{maps,walk}.png`, `figures/gridded_stage6_bounds.png`) show what it
+moves them to: a field of ranges past the box (1.9 to 3.5 on E11's unit
+square, 43 to 65 m on the vein's 16 x 20 m, read in the diagnostic run),
+so the walk is nearly affine -- a turn and a stretch about one point, 0.18
+at most on E11 and 1.6 m on the vein -- and the truth in the walked
+coordinates is as folded as before. The walk does the work of the
+anisotropy the isotropic reader gave up, and does it worse; no fold is
+unfolded. This was read at first as the diagonal Gauss-Newton step being
+no ascent direction for a field read through ten nonlinear steps -- the
+case the decision "stop if crude" was made for -- and the user was asked
+for a remedy; the remedies below show it was the draws and the ranges,
+not the step. (A first diagnostic run, three single-epoch searches in
+place of one of three epochs, read 48.5 and -113.7.)
+
+**The remedies, 2026-10-26** (the user's call: try four, mark the walk
+failed if none works; `gridded.model.WALK_OPTIONS`, `docs/benchmarks/
+gridded_stage6_maps.py remedy`, `figures/gridded_stage6_remedies.png` and
+`gridded_stage6_remedies_cpu.txt`; the searched walk under the gate's
+search, one seed): (1) *walk the field's posterior mean*, every
+realization alike; (2) *cap the field's ranges* at half the grid's width;
+(3) *keep a field update only where the bound rises*, the step halved up
+to four times; (4) *the full Gauss-Newton step*, ``(Σ⁻¹ + H)Δ = g - Σ⁻¹m``
+with ``H = Jᵀ K J`` over every realization's sparse Jacobian, solved by
+Woodbury in the data's space (about 2000 rows here, dense), the sites set
+so that their posterior mean is ``m + tΔ`` with the diagonal of ``H`` as
+their precision (`_walk_newton`; tested to solve its system and hold its
+target).
+
+| remedies | E11 RMSE | NLPD | bound | amp | s | vein accuracy | IoU | Brier | log score | bound | amp | s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| none (the gate) | 0.1368 | -0.582 | 77.4 | 0.016 | 551 | 0.942 | 0.796 | 0.078 | 0.262 | -78.4 | 0.004 | 960 |
+| 4 | 0.1371 | -0.577 | 77.4 | 0.005 | 525 | 0.944 | 0.803 | 0.074 | 0.252 | -77.9 | 0.0002 | 817 |
+| 1 | 0.1188 | -0.719 | 96.7 | 3.18 | 515 | 0.942 | 0.794 | 0.079 | 0.263 | -92.6 | 1.17 | 720 |
+| **1 + 2** | 0.1221 | -0.697 | 114.6 | 0.73 | 522 | **0.980** | **0.924** | **0.025** | **0.099** | -106.7 | 2.05 | 713 |
+| 1 + 3 | 0.1203 | -0.702 | 112.9 | 3.29 | 640 | 0.941 | 0.795 | 0.077 | 0.258 | -80.8 | 0.061 | 1700 |
+| 1 + 2 + 3 | 0.1216 | -0.703 | 137.4 | 0.73 | 634 | 0.964 | 0.869 | 0.036 | 0.132 | -90.3 | 1.53 | 1654 |
+| 1 + 2 + 3 + 4 | 0.1196 | -0.711 | 151.5 | 0.85 | 456 | 0.922 | 0.745 | 0.064 | 0.300 | -73.9 | 0.98 | 1993 |
+
+Beside them: the shallow model 0.1360 / -0.595 on E11, 0.939 / 0.788 /
+0.082 / 0.273 on the vein; the hidden-axis network 0.1169 / -0.735 on
+E11; geoML's `GPWalk` 0.962 / 0.859 / 0.029 / 0.100 on the vein.
+
+- **Walking the mean is what stops the collapse**: every arm with it keeps
+  an amplitude of order one, every arm without it collapses, the full
+  Newton step included. On E11 it alone brings the walk to 0.1188, within
+  0.002 of the hidden-axis network.
+- **Capping the ranges is what unfolds the vein**: with both, the walk
+  bends the section around the fold's limbs (the displacement map's dark
+  seams follow the vein) and scores 0.980 / 0.924 / 0.025 / 0.099 -- past
+  the shallow model on every score and past geoML's `GPWalk` on all four,
+  at three quarters of the first walk's time. On E11 the cap costs a
+  little (0.1221 against 0.1188).
+- **The bound check buys nothing and doubles the vein's cost**: at fixed
+  hyperparameters on E11 it never rejected a diagonal step; added to
+  (1 + 2) it scores the same on E11 (0.1216 against 0.1221) and worse on
+  the vein (0.964 / 0.869 against 0.980 / 0.924).
+- **The full Newton step overfits**: it raises the bound most (151.5 on
+  E11, -73.9 on the vein) and on the vein draws a confident limb where
+  none is (log score 0.300). At fixed hyperparameters it was what moved
+  the field at once (E11's bound from -793 to -16 in five sweeps, where
+  the diagonal step left the points within a thousandth in twenty), but
+  the search does without it.
+- **The bound is no guide across these arms**: the vein's best map has
+  the lowest bound but one. With the mean walked, the data term reads
+  the field's mean while its sites still pay their full KL, so the bound
+  no longer compares a walk with another kind of model; held-out scores
+  decide.
+
+**Three seeds** (`docs/benchmarks/gridded_stage6_seeds.py`,
+`figures/gridded_stage6_seeds_cpu.txt`; ``gridded_stage6_maps.py seed``,
+the model's seed moved and the data not; mean over seeds, range in
+brackets):
+
+| case | arm | scores |
+|---|---|---|
+| E11 | shallow | RMSE 0.1360, NLPD -0.595, CRPS 0.0754, cov 90 0.91 |
+| E11 | walk, 1 + 2 | RMSE 0.1201 (0.1187-0.1221), NLPD -0.705 (-0.713 to -0.697), CRPS 0.0673, cov 90 0.87 (0.86-0.88) |
+| vein | shallow | accuracy 0.944 (0.939-0.949), IoU 0.804, Brier 0.069, log score 0.236 |
+| vein | walk, 1 + 2 | accuracy 0.966 (0.948-0.980), IoU 0.877 (0.820-0.924), Brier 0.033 (0.025-0.041), log score 0.124 (0.099-0.145) |
+
+The walk beats the shallow model on every score at every seed but E11's
+coverage, which falls short of 90% -- the field's uncertainty no longer
+reaches the prediction once its mean is walked. Against geoML's `GPWalk`
+on the vein it is ahead on accuracy and IoU on average and behind on Brier
+and log score (0.029, 0.100); its best seed is ahead on all four. **So the
+walk passes with (1 + 2).**
 
 ## What changes in geoML's rules
 
