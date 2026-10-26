@@ -292,6 +292,43 @@ def test_prediction_in_slots_is_prediction_by_set():
     assert np.max(diff) < 0.05
 
 
+def test_a_prediction_by_expert_sizes_its_batches_to_the_device(
+        monkeypatch):
+    """GeoScape's item 44: every GP node holds `[width, rows, m, d + size]`
+    arrays for the experts it computes at once -- the slots by expert,
+    every expert otherwise -- which nothing counted, so a batch took
+    `prediction_batch_size` rows and ran out of a GPU. A small device makes
+    small batches, and the answer is the same."""
+    from geoml.latent import network as _net
+    m = _model()
+    m.train_full(5)
+    leaf = m.leaves[0]
+    n_ip = [int(n) for n in leaf.root.n_ip]
+    with m._propagation():
+        assert leaf._expert_row_bytes() == 32 * sum(n_ip) * (2 + 1)
+        assert leaf._expert_row_bytes(one_expert=True) == \
+            32 * max(n_ip) * (2 + 1)
+    whole = geoml.data.PointData.from_array(_targets(), ["X", "Y"])
+    m.predict_by_expert(whole, n_sim=5)
+
+    monkeypatch.setattr(_net, "_device_bytes", lambda: 1e7)
+    rows = []
+    sized = m._prediction_rows
+    monkeypatch.setattr(m, "_prediction_rows", lambda one_expert=False: (
+        rows.append(sized(one_expert)) or rows[-1]))
+    small = geoml.data.PointData.from_array(_targets(), ["X", "Y"])
+    info = m.predict_by_expert(small, n_sim=5)
+    # under the slots the call entered, padded to the largest set
+    assert int(0.4 * 1e7 // (32 * info["slots"] * max(n_ip) * 3)) in rows
+    assert max(rows) < len(_targets())
+    np.testing.assert_allclose(small.values("v/prediction"),
+                               whole.values("v/prediction"),
+                               rtol=1e-12, atol=1e-14)
+    np.testing.assert_allclose(small.variables["v"].get_simulations(),
+                               whole.variables["v"].get_simulations(),
+                               rtol=1e-12, atol=1e-14)
+
+
 def test_prediction_by_expert_takes_where_and_resumes():
     m = _model()
     m.train_full(10)
@@ -317,11 +354,17 @@ def test_training_by_expert_reports_and_can_be_cancelled(sampling):
         m.train_by_expert(2, batch_size=50, visits=2, sampling=sampling)
     batches = [e for e in seen if e.task == "train"]
     assert [e.done for e in batches] == list(range(1, len(batches) + 1))
-    # an assignment's epochs hold as many batches as the experts' rows
-    # make, so it reports no total
-    total = 16 if sampling == "replacement" else None
-    assert total is None or len(batches) == total
-    assert all(e.total == total and e.unit == "batch" for e in batches)
+    assert all(e.unit == "batch" for e in batches)
+    if sampling == "replacement":
+        assert len(batches) == 16
+        assert all(e.total == 16 for e in batches)
+    else:
+        # an assignment's epochs hold as many batches as the experts' rows
+        # make, drawn each epoch: the total is an estimate revised every
+        # epoch, and the last report says it all (GeoScape's item 42)
+        assert all(e.total is not None and e.total >= e.done
+                   for e in batches)
+        assert batches[-1].total == batches[-1].done
     assert all(np.isfinite(e.bound) for e in batches)
 
     class Stop(Exception):
@@ -746,3 +789,58 @@ def test_a_partition_trains_in_slots_as_by_set(sampling, stepping):
                            sampling=sampling, stepping=stepping)
     np.testing.assert_allclose(ra["bound"], rb["bound"], rtol=1e-8)
     assert rb["partition"][0]["cover_mean"] > 0.95
+
+
+def _eager_weights(m):
+    """The weight table as `expert_weights` computed it before 0.9.8: an
+    expert at a time under `expert_subset`, every op run eagerly."""
+    _, gp = m._expert_structure()
+    n_rows = m.data.n_data
+    bands = m.options.batch_index(n_rows, batch_size=m._prediction_rows(
+        one_expert=True))
+    blocks = []
+    for root, _, count in m._expert_blocks():
+        nodes = gp[id(root)]
+        raw = np.zeros([n_rows, count, sum(n.size for n in nodes)])
+        for j in range(count):
+            with latent.expert_subset({root: (j,)}):
+                for node in nodes:
+                    node.refresh(m.options.jitter)
+                for band in bands:
+                    rows = np.arange(n_rows)[band]
+                    x = tf.constant(m.data.get_batched_coordinates(rows)[0],
+                                    tf.float64)
+                    x_var = tf.constant(m.data.get_batched_variance(rows)[0],
+                                        tf.float64)
+                    column = 0
+                    for node in nodes:
+                        _, var = node.interpolate(
+                            *node.parent.propagate(x, x_var))
+                        var = np.asarray(var).T
+                        raw[band, j, column:column + node.size] = \
+                            (1 - var) / (var + 1e-6) + 1e-6
+                        column += node.size
+        weights = raw / raw.sum(axis=1, keepdims=True)
+        blocks.append(weights.mean(axis=2))
+    return np.concatenate(blocks, axis=1)
+
+
+@pytest.mark.parametrize("name", ["walk", "add", "multi_structure",
+                                  "gaussian_input", "two_inputs", "deep"])
+def test_the_traced_weight_sweep_is_the_eager_one(name):
+    # one trace serves every expert, the expert in a single slot, and
+    # gives the weights the eager sweep gave, under the model's own rule
+    m = _model(deep=True) if name == "deep" else _node_model(name)
+    m.options.prediction_batch_size = 70
+    with m._propagation():
+        expected = _eager_weights(m)
+        table = m.expert_weights()
+        traces = sum(s.experimental_get_tracing_count()
+                     for s in m._weight_sweeps.values())
+        again = m.expert_weights()
+    np.testing.assert_allclose(table, expected, rtol=1e-9, atol=1e-12)
+    np.testing.assert_array_equal(again, table)
+    # a trace per band shape, the last band shorter, whatever the experts
+    assert traces <= 2 * len(m._expert_blocks())
+    assert sum(s.experimental_get_tracing_count()
+               for s in m._weight_sweeps.values()) == traces

@@ -339,6 +339,30 @@ rather than squeeze it:
   from it halves the 0.6 GB for one more step's work in the backward
   pass; worth it only if the walk grows longer.
 
+**S — A CPU prediction of the GeoScape walk network runs out of memory**
+(found 2026-10-24, not investigated). The model of the coverage experiments
+(three GP nodes reading a `GPWalk`, 32 experts, trained by expert),
+predicted at its own 4429 data locations with 10 realizations and the GPU
+hidden, was killed by a 28 GB cap three times out of three -- float64
+included, so not the quadrature's precision -- while the same call on the
+GPU finishes in 1238 s. All 52 prediction batches (86 rows each) complete;
+the kill comes in the pass after them, batch 4-5 of 10: `predict`'s
+`_check_measurements`, which writes the `pit_*` and `warped_*` columns over
+the measured rows through `measurement_batches`, at the same batch size.
+- **First hypothesis**: retracing under XLA. In that pass the realizations'
+  `draw` chunk retraced on every batch (TensorFlow's "5 out of the last 5
+  calls ... triggered tf.function retracing"), and on the CPU every
+  quadrature and pathwise chunk is compiled with XLA (`_quadrature_xla`),
+  so each retrace is a compilation kept alive; the GPU, without XLA, does
+  not grow. Test: the same call with `network._QUADRATURE_XLA = False`,
+  and with the memory logged per batch.
+- **Then**: why the measurement pass retraces where the prediction does
+  not -- a shape that changes per batch (the last batch's rows, the
+  measured rows' count) or a function rebuilt per call.
+- Harness: `C:\Users\Public\segv\predict_variants.py` (variant `f64`,
+  `cpu-` prefix in `predict_run.sh`), the model in
+  `/home/italo/coverage_runs/A_model`.
+
 **M — The second moment of a GP at an uncertain input** (Girard's term,
 measured 2026-10-08 on Walker Lake, `GaussianInput` root; **built
 2026-10-09** as steps 2-4 of the item above, `UncertainInputGP`
@@ -1028,7 +1052,81 @@ a sum of Gaussian outputs is Gaussian, a product is not, so the weighted
 form trains on realizations like any `Multiply` leaf). Either way the
 catalogue must offer it, since GeoScape builds networks from it. Gate: the
 preset gives the hand-wired network's bound and prediction to the bit,
-and trains under `train_svi` and `train_by_expert`.
+and trains under `train_svi` and `train_by_expert`. The weighted form
+may be better served by the Gaussian node of the next item, which would
+make that half of this preset unnecessary.
+
+**M–L — Spatially varying weights as a Gaussian node (the offset taper)**
+(requested 2026-10-26, from the research project `OneDrive\Claude\Research\
+Deep taper\`, report `report/main.pdf`, run against 0.9.8 at `f83603e`).
+Today a combination whose weights vary in space is a `Multiply` of a
+weights node and the values -- a product, not Gaussian, so a leaf like it
+trains on `training_samples` realizations, passes no inducing points on,
+and nothing can sit on it.
+- **The model**: for output m, `z_m = sum_j a_mj g_mj f_j`, with shared
+  basis GPs `f_j` (covariance `k_j`), an LMC matrix `a`, and an
+  *offset-normalized* weight `g_mj = (sqrt(kappa_j) xi_j + w_mj) / d_mj`
+  -- a random global intercept `xi_j` shared by the outputs of basis j, the
+  weight GP `w_mj` (mean `mu`, covariance `C`), `d_mj` making the weight's
+  second moment one everywhere. Its covariance is closed:
+  `sum_j a_mj a_m'j k_j T_j`, `T_j = (kappa_j + mu_mj mu_m'j + [m = m']
+  C_mj) / (d_mj d_m'j)` (the report's Proposition 7, checked against 1e6
+  Monte Carlo draws, PSD in 100 random configurations), and with `w = 0`
+  or `kappa -> infinity` it is exactly the LMC. Proposition 8 builds a
+  Gaussian process with that covariance from ordinary GPs, so the node is
+  a GP node: inducing points pass through, nodes stack on it, and no
+  Monte Carlo is needed. It matches the product model's first two moments
+  jointly, so its mean is the product model's best linear predictor; it
+  drops the product's heavy tails where the weights are uncertain
+  (excess kurtosis up to 6). Uncertain weights shrink the outputs'
+  cross-correlation toward `kappa / (kappa + 1)` instead of inventing it.
+- **Measured in the report**, on Jura's seven metals (one split, three
+  seeds; the research's own exact models, so not yet under geoML's
+  likelihoods and warpings):
+  - **RMSE/sd** at J = 3, 5 and 7 bases: the offset taper 0.975, 0.966
+    and 0.960; the exact LMC 0.991, 0.992 and 0.989; geoML's
+    `Multiply` network 0.969 at J = 3 and 1.037 at J = 7 (56 GP nodes,
+    worse than kriging).
+  - **CRPS/sd** for the offset taper: 0.471, 0.462 and 0.460. At J = 7 it
+    is the best exact model on all three scores.
+  - **Against the LMC with the same bases**, both tapers win on squared
+    error and CRPS, the bootstrap intervals excluding zero.
+  - **Against seven independent GPs**, nothing wins decisively.
+  - **The unnormalized (linear) weight** has the highest objective and the
+    worst NLPD: it overfits the variance, which the normalization stops.
+  - **On the folded-vein benchmark**, a bank of four fixed orientations
+    selected by such weights, its range cap at 30 m, beat the stationary
+    model with 5 holes (IoU 0.842 against 0.816). The offset taper scored
+    0.849 and `GPWalk` 0.859. With 3 near-vertical holes only `GPWalk`
+    beat the stationary model, narrowly.
+- **What to settle in geoML**:
+  - **Where the inducing points go.** The report's option A puts them on
+    the outputs, evaluating the covariance with the weights' moments at
+    the inducing points and the data, which needs the weights node's
+    inducing points propagated to it. Option B puts them on the shared
+    bases, which is cheaper when there are many outputs, the weights'
+    uncertainty carried by residuals with a non-stationary covariance.
+  - **The predictive variance's second moment**: by Isserlis for these
+    forms.
+  - **The parents taken as independent**, as `Multiply` takes them,
+    stated as the approximation it is.
+  - **The weights enter through the moments of `q(w)`**, as every
+    expected-kernel node's input does, so the bound is not comparable with
+    a `Multiply` network's. The report's tapered models reached much
+    higher objectives without better maps: choose on held-out data.
+  - **The catalogue's declaration**: `_GAUSSIAN` true, its
+    `propagates_inducing`, and a stand-in in `test_catalogue.py`.
+- **Steps and gates**:
+  1. The report's Propositions 7 and 8 as unit tests: the covariance
+     against draws of the generative model, positive definiteness, and
+     the LMC limit to 1e-11 (its scripts are
+     `verification/prop7_svc_taper.py` and `prop8_gaussian_construction.py`).
+  2. The node, option A first.
+  3. Jura at J = 3, 5 and 7 under geoML's own likelihood and warping,
+     against the `Multiply` network and the LMC, scored on the validation
+     set: the report's ordering holds, or the item stops there.
+  4. The folded-vein benchmark, and a training time against `Multiply`'s.
+  5. The catalogue and the skill.
 
 **What the gridded-GP research gives geoML as it stands** (assessed
 2026-10-14 from the research project `OneDrive\Claude\Research\Kronecker
@@ -2051,6 +2149,54 @@ children: **fixed 2026-10-15, 0.9.3**, `test_small_fixes.py`. The
 catalogue still marks `ProjectionTo1D` and `RandomProjections`
 `experimental`; nothing in either has been trained in earnest.)
 
+**M — Mixed precision for the conditioned quadrature** (agreed 2026-10-24,
+the user's go-ahead for every step). On a GeoScape network of three GP
+nodes reading a `GPWalk` the conditioned quadrature is 83% of a training
+step's op time, and a consumer GPU (the RTX 4060 Ti) runs float32 64 times
+faster than float64 and moves half the bytes. Treating the inducing points
+as certain to avoid that work was measured and rejected (Settled by
+measurement); this keeps the work and makes it cheaper.
+- **float32**: the `[..., n, nodes, m, d]` arrays of the readers'
+  quadrature (`_conditioned_sums`'s `kernel_at`), of the realizations'
+  conditioned kernel (`_conditioned_kernel`) and the mixture's component
+  terms (`_mixture_sum`): the offsets' squares, the inflated variances,
+  `log1p`, `exp`.
+- **float64**: the offsets `mean - points`, the gains and conditional
+  variances (`points_var - gain cov`), `[n, m, d]` or smaller, computed
+  and then cast, so that coordinates far from the origin and small
+  differences keep their digits; `k` cast back before the products with
+  `(K + D)^-1` and `alpha`, `1 - k (K + D)^-1 kᵀ` cancelling near the data;
+  parameters, refreshes, KL, likelihoods, warpings, every reduction.
+- **The option**: `GPOptions(quadrature_precision="float64" | "float32")`,
+  float64 by default and for a saved model (the class attribute), read at
+  trace time through `quadrature_rule` and keyed in the traces; a node of
+  the quadrature costs half the bytes under float32 (`_NODE_BYTES`), so
+  chunks double.
+- **Steps and gates**: (1) float64 baselines -- the network's step on GPU
+  and CPU, the folded section's new holes (three seeds, walk and GP on a
+  GP); (2) the quadrature's outputs and gradients against float64,
+  relative error about 1e-5 and 1e-4, no NaN, mine-grid coordinates
+  included; (3) the bound after 200 steps within about 1e-4 and the
+  parameters close; (4) held-out: score a new hole within about 0.05,
+  calibration and the realizations' variance ratio unchanged, every seed;
+  (5) speed on GPU and CPU, chapter 17 under the option; (6) the default
+  decided from the numbers -- perhaps float32 where a GPU is visible, as
+  XLA is ruled -- and the reproducibility contract updated if it moves.
+- **Expected** (not measured): 2-4x on the quadrature's elementwise work on
+  that GPU, 1.5-2.5x a step; 1.5-2x on the CPU.
+- **Built 2026-10-24 for 0.9.8, every gate passed** (changelog): moments
+  within 2e-7 and gradients within 2e-8 at fixed parameters, the folded
+  section's bound within 7e-7 and its new holes' score within 0.001 on
+  all six pairs, a GeoScape step 1.44x faster on the GPU and 1.06x on the
+  CPU, chapter 17 1.11x on the GPU with the same numbers -- the low end
+  of the guess, because the readers' inputs are two-dimensional and the
+  `[n, nodes, m]` kernel values and their products with `(K + D)^-1`,
+  kept in double, are most of what is left. The default is `None`:
+  float32 where a GPU is visible, float64 elsewhere. The two further
+  levers planned after it -- the realizations' feature products and
+  `k (K + D)^-1 kᵀ` in float32 -- were measured and rejected (Settled by
+  measurement).
+
 ---
 
 ## 2. Fitting and initialization
@@ -2096,6 +2242,74 @@ Gaussian-likelihood only, which most of geoML's models are not.
 in 2026-09-03 (see below) and kept here only for the part that survived: the
 memory saving is real and available today, since taking the ranges off the
 tape cuts peak GPU memory 3–4× and the step 1.5×.
+
+**L — A conjugate trainer for shallow single-expert networks** (requested
+2026-10-26). One expert, and the variational parameters leave training:
+what made the natural-gradient step fail for the experts (Settled by
+measurement, 2026-10-09) was the blend, which is not conjugate, and a
+single expert has none. The user's proposal: site updates, conjugate
+gradients and gradient-free training together; the parts, as assessed:
+- **q eliminated.** Under a Gaussian likelihood (its warping fixed for the
+  solve) the optimal q(u) is closed form -- Titsias's collapsed bound --
+  and nothing is trained but the hyperparameters. Under any other
+  likelihood with a per-datum expected log-likelihood (the indicators,
+  Laplace, Huber, the mixtures), CVI site updates, conjugate-shaped once
+  there is no blend: tens of iterations at steps near 1 where the
+  likelihood is log-concave, damped where it is not (`LikelihoodMixture`).
+  Their per-datum derivatives in the marginal mean and variance come from
+  autodiff of `log_lik`, with no tape through a Cholesky.
+- **Operation nodes stay conjugate.** `Add`, `Linear` and
+  `LinearCombination` over GP nodes keep the model jointly Gaussian, so q
+  is joint over every node's inducing values -- a block system, still
+  closed -- which covers LMC-style models.
+- **Out of reach.** Deep networks: a GP reading another's uncertain output
+  (`GPWalk`, concatenation) has no conjugate update for the hidden layer,
+  the expected kernel coupling it nonlinearly; `Multiply` and
+  `GaussianMixture` leaves are not Gaussian. They keep the current
+  machinery, so this is a second trainer, not a replacement.
+- **Size.** Dense Cholesky takes one expert to about 1-2e4 inducing
+  points: GeoScape's 6605 points in seconds, 2e4 in tens of seconds and
+  3.2 GB; the data side, `sum K_uf D^-1 K_fu`, accumulates over row
+  batches, so N is not the limit. Conjugate gradients only help past that,
+  and only matrix-free (the kernel recomputed per product, memory O(m)),
+  since an unstructured K has no fast product the way a grid has; its
+  conditioning (up to 1e9 recorded) calls for a preconditioner (pivoted
+  Cholesky), and the bound's log-determinant then comes from stochastic
+  Lanczos, a noisy objective that also weakens the reproducibility
+  contract. Cholesky first.
+- **The hyperparameters.** Once q is eliminated the bound is a
+  deterministic, smooth function of them, whose gradient through a
+  Cholesky is cheap and holds no variational parameters on the tape:
+  L-BFGS first, as SGPR does. Bayesian optimization earns its place where
+  gradients are gone (with CG) or the objective is multimodal, and scales
+  poorly past about 20 dimensions -- a shallow Jura LMC already has 30+
+  (ranges per node and dimension, warping links, noise, `Linear`
+  weights). It will not find better optima: the bound was measured
+  unimodal along the range on Jura and flat on Walker (Settled by
+  measurement, 2026-09-03), so its value is speed and robustness. The MAP
+  priors join either objective as they are.
+- **What it ends, if it holds:** the experts' slots, weight sweeps and
+  late rise, and the optimizer's decaying clock (the next item), for every
+  model it covers. It agrees with the measurement that fewer, larger
+  experts scored better than many small ones at a fixed total of inducing
+  points.
+- **Steps and gates**:
+  1. A prototype `train_conjugate` for shallow single-expert networks:
+     the collapsed q under Gaussian likelihoods, CVI otherwise, L-BFGS on
+     the hyperparameters; BO as a second arm on the same objective.
+  2. Against `train_full` and `train_by_expert` on Walker, Jura, Tom East
+     and GeoScape's shallow Macpass network (the 2026-10-25 Run's, one
+     expert of its 6605 points): wall time to equal held-out scores
+     (rmse, CRPS, goodness), peak memory, the spread over seeds. It goes
+     on only if it wins time or memory at equal scores.
+  3. Only if the single expert holds at Macpass's size: matrix-free CG for
+     larger m, with BO there, since CG takes the gradients away.
+  4. A deep node met by the trainer refuses with a message, or falls back
+     to the gradient path for the non-conjugate part -- decided at step 1.
+  5. The catalogue (`fit.train` lists the trainers GeoScape offers),
+     persistence (nothing new in a save if q is recomputed from the data
+     and the hyperparameters on load -- decide), progress (an evaluation
+     or an iteration as the unit) and the reproducibility page.
 
 **M — The optimizer's defaults, measured** (requested 2026-10-15). Every
 trainer builds the same optimizer -- Adam with AMSGrad at 1e-2, decaying
@@ -2904,6 +3118,35 @@ the same time -- so the docstring now says an operation over GP nodes is
 still one layer. The done-notes below hold what each cost and what it taught; GeoScape's
 requirements document is marked item by item since 0.8.0.
 
+(Items 41-44, asked 2026-10-10 to 2026-10-25: **done 2026-10-26, for
+0.9.9.** 41: `train_by_expert`, `predict_by_expert` and
+`predict_measurements` in the catalogue's workflow. 42: `Progress.detail`,
+a refinement pass's cut by reason and its block count, and
+`train_by_expert`'s total under an assignment revised each epoch, since an
+epoch's batches are drawn. 43: a given `GPWalk` reach held as it is, its
+amplitude's training bounds widening to take it -- a held amplitude is
+never trained. 44, the one GeoScape's M4 needed: the batch sized by what
+every GP node holds for the experts it computes at once, `[width, rows, m,
+d + size]`, which nothing counted -- reproduced on a stand-in at the failed
+Run's sizes (four GP nodes, 32 experts of 209-257 points in 3-D): out of a
+16 GB GPU at 10000 rows by expert and 5000 with every expert, 23-26 bytes
+an element over about 1 GB held throughout; sized to 0.4 of the device,
+both finish at about 6.7 GB. The changelog has the rest.)
+
+(Item 45, asked 2026-10-26: **done the same day, for 0.9.10.** Item 44's
+estimate counted only the GP nodes' covariances; reproduced with the Run's
+own fitted model, a row held 15.5 MB against 4.6 estimated, almost all of
+it the realizations drawn at certain inputs (`_shared_prior_simulate`,
+32 experts' draws as branches of one graph). Rather than a cost for every
+node, a prediction on a GPU now measures its second batch and sizes the
+rest to 0.7 of the device's limit, never above the estimate: the Run
+finishes in 132 s at a 9.5 GB peak. The "hang" was TensorFlow retrying
+each failed allocation, minutes across the branches, the GPU idle; a batch
+that still runs out raises a `MemoryError` naming its size. Not done: the
+CPU keeps the estimate -- the resident high-water mark counts the first
+batch's tracing -- which leaves the CPU item filed 2026-10-24 under
+section 1 open.)
+
 (Items 16-33: **done 2026-09-25, 0.8.0.** The catalogue is format 2: a
 `description` on every entry, read off the docstring between its summary
 and its first section, and forty docstrings written to have one; every
@@ -3108,6 +3351,85 @@ order of difficulty:
 ## Settled by measurement
 
 These were tried. The numbers are why they are, or are not, in the package.
+
+**The second moment over certain inducing points (the "middle ground") --
+rejected** (2026-10-24). On a GeoScape network of three GP nodes reading a
+`GPWalk` (4429 rows, 32 experts, a likelihood mixture) the profile put 83%
+of a training step's op time in the conditioned quadrature
+(`_conditioned_sums`): the inducing inputs conditioned on each quadrature
+node of the input, `[n, nodes, m, d]` arrays a reader. The middle ground
+kept the joint first moment and took the second moment, and the pathwise
+realizations, with the inducing points at their means -- the certain-points
+route, a plain kernel at the realizations (a switch, since removed). It is
+fast and looks harmless in-sample:
+- a training step 6.09 s against 2.60 (mean 7.72 against 2.98), the bound
+  over the same eleven batches within 0.01-0.18%, the middle ground's
+  always higher;
+- at fixed parameters, predictions at 500 data locations moved a median
+  0.0003 sd, 0.015-0.022 sd at the 99th percentile, 0.4-0.9 sd at worst on
+  a few grades; probabilities 0.9 points at most.
+Scored on the folded section's 200 new holes (`expected_kernel.py`, seeds
+2026, 1 and 2, 2000 iterations, the walk network and the GP on a GP) it is
+worse on five cases of six, a log score of -3.4 a hole on average, and its
+intervals too narrow:
+
+| seed | network | score a hole | calibration (1 right) | realizations/variance | bound |
+|---|---|---|---|---|---|
+| 2026 | walk | -9.16 / -10.17 | 1.43 / 1.50 | 1.00 / 1.00 | -102.0 / -119.1 |
+| 1 | walk | -11.74 / -11.25 | 2.23 / 2.12 | 0.99 / 1.00 | -68.2 / -73.4 |
+| 2 | walk | -2.46 / -8.47 | 0.69 / 1.79 | 1.00 / 1.40 | -63.2 / -82.5 |
+| 2026 | GP on a GP | -7.03 / -12.56 | 0.76 / 1.96 | 0.98 / 384 | -150.5 / -138.3 |
+| 1 | GP on a GP | -11.99 / -13.14 | 1.62 / 2.26 | 0.97 / 72 | -168.0 / -121.4 |
+| 2 | GP on a GP | -9.55 / -15.88 | 1.35 / 3.24 | 1.01 / 18 | -143.7 / -63.5 |
+
+(conditioned / middle ground). On the GP on a GP the bound rises by up to
+80 while the held-out score falls: the inducing points' spread dropped from
+the second moment makes the model tighter than its data allow, and the
+bound rewards it -- a check on the training data alone would have taken
+it. Its realizations lose the moments (18-384 times the variance), the
+refresh still sizing `alpha` and the solves for uncertain inducing inputs;
+consistent, the refresh would treat them as certain too, which is the
+marginal rule's position the joint rule was built to leave. The step's cost
+is the conditioned quadrature's work, and it is worth what it costs.
+
+**Single precision past the quadrature -- rejected** (2026-10-24, planned
+and run the same day). After the conditioned quadrature's arrays went to
+float32 (0.9.8), two more places looked large enough to follow, under the
+same option:
+- **The realizations' feature products** (`_pathwise_simulate`'s `draw`:
+  `k · root_prior`, the residual, the closing sum over the ~1025
+  features). In float32 the residual `phi_h - projection`, a difference of
+  two terms of the features' own size, moved a realization by 5e-5-9e-5 of
+  the spread between realizations, against a gate of 1e-5 (the quadrature
+  alone: 3.7e-7); kept in float64, the rest passed at 1.4e-6 -- and bought
+  nothing. A prediction of the GeoScape walk network at its 4429
+  locations, 10 realizations, on the RTX 4060 Ti: 1238 s in float64, 972 s
+  with the quadrature in float32, 975 s with the features too.
+- **`ksk = k (K + D)^-1 kᵀ`**, the `O(n · nodes · m² · size)` einsum the
+  conditional variance `1 - ksk` comes from, behind a per-expert guard
+  (`eps · ‖(K + D)^-1‖₂ · |k|²` under 1e-4 of each row's conditional
+  variance). Measured at eight draws of the input on 400 of each model's
+  own locations, TF32 off:
+
+  | model | m | `‖(K + D)^-1‖₂` | guard clears | worst change where cond > 1e-3 |
+  |---|---|---|---|---|
+  | GeoScape walk network, 128 expert calls | 185-227 | 0.47-2.5 | 100% | 8e-6 |
+  | folded section, GP on a GP | 30 | 6.3 | 21% | 6.7e-4 |
+  | folded section, walk | 30 | 14 | 6% | 1.4e-3 |
+  | chapter 17's walked model | 617 | 61 | 0.7% | 1.8e-2 |
+
+  The gate was 1e-4: wherever data sit near a reader's inducing points the
+  inverse grows and float32 loses the conditional variance, and that is the
+  case a model is built for.
+
+**Two traps on the way, both measured**: on the GPU
+TensorFlow runs float32 matmuls in TF32 by default -- `k · root_prior` 2.9e-4
+from float64 with it, 7.5e-7 without; the switch is read when a kernel runs,
+so turning it off for the length of a call works on traced functions. On the
+CPU oneDNN's batched float32 matmul is wrong past a contraction of about
+20 000 (tensorflow/tensorflow#129498). The shipped float32 quadrature is
+elementwise with reductions and meets neither; anything that adds a float32
+matmul must handle both.
 
 **A confident variational start (`delta` 0.01) as the default -- rejected**
 (2026-10-21; the folded-ore ablation's finding carried to the manual). On

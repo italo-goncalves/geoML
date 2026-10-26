@@ -116,6 +116,148 @@ axes keeps `REALIZATIONS`. A first measurement had the vein 28% worse at
 one: the benchmark built its options before `set_seed`, so the searches
 were unseeded (`docs/benchmarks/gridded_walk_copies.py` isolated it).
 
+## version 0.9.10
+* **A prediction on a GPU measures its batches** (GeoScape's item 45).
+0.9.9 sized a batch from an estimate of what the GP nodes hold for their
+experts, and nothing else a batch holds is counted: the realizations drawn
+at certain inputs (`_shared_prior_simulate`, a `[rows, size * (J + 1)]`
+array per expert and per draw, every expert's a branch of one graph), the
+operation nodes, a likelihood mixture's populations. On a GeoScape network
+-- four GP nodes, `Linear`, two `Multiply`, a `LikelihoodMixture` over a
+composition beside a rock type, 32 experts -- a row held 15.5 MB where the
+estimate said 4.6, and a plain `predict` onto its 4585 data took batches of
+1477 rows, about 23 GB on a 16 GB GPU. Now, where a prediction needs more
+than one batch and a GPU is visible, its first two batches take a quarter
+of the estimate, the second is measured (`get_memory_info`'s peak), and
+the rest take the rows that fit 0.7 of the device's limit beside what it
+holds, never more than the estimate. That Run now predicts in 9 batches,
+two of 369 locations and seven of about 550, at a 9.5 GB peak, in 132 s
+against 141 s at a hand-picked 300 rows; the batching never changes the
+answer. On the CPU the estimate stands. And the failure that looked like a
+hang, 37 minutes on "batch 1 of 4": TensorFlow retries every allocation
+for a while before failing it, and on a graph of 32 experts' branches the
+failures took minutes each to come back, the GPU idle meanwhile. A batch
+that does run out now raises a `MemoryError` naming its size, once
+TensorFlow gives up.
+
+## version 0.9.9
+* **A prediction batch is sized by what every GP node holds for its
+experts** (GeoScape's item 44). Since 0.9.4 a batch has been sized by the
+quadrature's memory -- what a GP node reading an uncertain input holds --
+and nothing counted the `[width, rows, m, d + size]` arrays every GP node
+builds for the experts it computes at once: the slots of
+`predict_by_expert`, every active expert of a plain `predict`. A network of
+GP nodes reading the input took `prediction_batch_size` (20000) rows a
+batch whatever its experts, and a GeoScape Run -- four GP nodes over 32
+experts in 3-D, predicted by expert into a refined block set -- ran out of
+a 16 GB GPU on the first batch. Each GP node now says what a row costs it
+(`BasicGP._expert_row_bytes`, 32 bytes an element, measured 23-26), and
+`_prediction_rows` takes as many rows as fit 0.4 of the device's memory,
+every node together. On a stand-in at that Run's sizes, out of memory at
+10000 rows by expert and 5000 with every expert before, both now finish
+(6.7 GB peak by expert in 163 s; 6.6 GB with every expert). It reaches
+`refine(by_expert=True)` and `cross_validate(method="by_expert")`, which
+predict through it; the batching never changes the answer.
+* **`GPWalk(reach=)` is held as given** (GeoScape's item 43). The amplitude
+a reach sets, `reach / (step * n_steps)`, was clipped to the bounds a
+trained amplitude keeps to, 0.01 to 100, with a warning in the
+amplitude's terms. A held amplitude is never trained, so its bounds now
+widen to take the value, and the catalogue's `exclusive_min: 0` is the
+whole truth.
+* **Progress events carry counts** (GeoScape's item 42). `Progress` has a
+`detail` mapping: each `refine` pass reports what it cut -- `cut`, split
+into `undecided`, `crossed` and `levelled`, which add up to it -- and the
+`blocks` there are after it, the numbers its `verbose` line prints, now
+counted only among the blocks it may cut. `train_by_expert` under
+`sampling="assignment"`, whose batches each epoch are drawn, reports a
+`total` from the first epoch on: the batches done plus this epoch's count
+over the epochs left, revised every epoch.
+* **Training and predicting by expert, and measurement draws, in the
+catalogue's workflow** (GeoScape's item 41): `train_by_expert` in
+`fit.train`, `predict_by_expert` as `predict.by_expert` and
+`predict_measurements` as `predict.measurements`, with their parameters
+and defaults.
+
+## version 0.9.8
+* **The quadrature over uncertain inputs runs in single precision on a
+GPU.** `GPOptions(quadrature_precision=)`: under `"float32"` the
+`[..., n, nodes, m, d]` arrays of the conditioned quadrature a GP node
+takes over an uncertain input, and of its realizations' conditioned
+kernel, are computed in single precision -- the offsets' squares, the
+inflated variances, `log1p` and `exp` of every mixture component -- from
+offsets, gains and conditional variances taken in double and scaled by the
+ranges first, so mine-grid coordinates keep their digits; the kernel
+returns in double, and every product and sum after it is double too. The
+rational quadratic, whose components are a grid placed about its trained
+scale, stays in double. `None`, the default for a new model, is float32
+where TensorFlow sees a GPU (whose float64 runs at a sixty-fourth of its
+float32 on a consumer card) and float64 elsewhere, decided where the model
+runs, as the quadrature's XLA is; a saved model keeps float64. A node of
+the quadrature costs half the bytes, so chunks double. Measured:
+  - at fixed parameters, on a walk and a GP on a GP with four reader
+  kernels, at the origin and at 1e6: the leaf's variance within 2e-7
+  relative, the gradient within 2e-8 of its largest entry;
+  - on the folded section (three seeds, walk and GP on a GP, 2000
+  iterations): the bound after 200 iterations within 3e-8 relative and
+  after 2000 within 7e-7, the new holes' score within 0.001, calibration
+  and the realizations' variance ratio unchanged to the third decimal;
+  - a training step of the GeoScape walk network (three GP nodes reading a
+  `GPWalk`): 6.07 s to 4.21 s on an RTX 4060 Ti (1.44x), 10.91 s to
+  10.27 s on the CPU (1.06x), its bounds within 1e-9 relative. The readers'
+  inputs are two-dimensional, so the single-precision arrays are only twice
+  the size of the kernel values they make, and the products of those with
+  `(K + D)^-1`, kept in double, are most of what remains;
+  - chapter 17 on the GPU: every printed number the same but the deep
+  vein's area (122 887 m2 against 122 888), 2337 s against 2602 (1.11x).
+* `_rq_components` built `maximum(4.0, width)` with the Python number
+first, which a traced function reads as float32 and refused against the
+float64 width: a GP node with the rational quadratic kernel reading an
+uncertain input failed to train. The arguments are swapped.
+* **The expert weight sweep is traced.** `expert_weights`, which
+`train_by_expert` runs every `weights_every` epochs and `predict_by_expert`
+reads, computed each expert's weights eagerly: on a GeoScape network of
+three GP nodes reading a `GPWalk` it issued 6.2 million small ops one at a
+time, 405-448 s a sweep, a third of every epoch. It now runs one traced
+function per input, the expert held in the input's single slot
+(`_slot_variables(root, 1)`), so one trace serves every expert. Its bands
+are sized for one expert's memory: they were sized for every expert at
+once, 32 times too small on that network, and each band refreshed the
+expert's nodes again. The sweep takes 28.7 s (42.3 s with its trace),
+the table the same to 2.5e-15. Over 120 epochs, about an hour of sweeps
+instead of 13-15.
+* **A `LikelihoodMixture` on a deep network predicts again.** Under the
+full variance a GP node reading an uncertain input draws its realizations
+a chunk at a time where the memory budget is short (`_chunked_map`), and
+the chunks, gathered in a `TensorArray` inside a `while_loop`,
+concatenated to an unknown leading size. A `LikelihoodMixture` places each
+realization among its shares by their count, read off that shape, and
+failed with `TypeError: 'NoneType' object cannot be interpreted as an
+integer` -- on the GeoScape walk network after ten epochs of training.
+`_chunked_map` now computes its first chunk before the loop, as
+`_chunked_sums` does, and gives the result its static shape; the chunks
+and their numbers are the same.
+
+## version 0.9.7
+* **The quadrature's memory budget follows the device.**
+`GPOptions(quadrature_memory=None)`, the default for a new model, takes a
+fifth of the device's memory, divided among the GP nodes that take the
+quadrature, and never more than the fixed 2e9 of 0.9.4-0.9.6. The device
+is the GPU where TensorFlow sees one, else the host, read as a power of
+two. A number in the options still wins, and a saved model keeps 2e9. A
+GeoScape network with three GP nodes reading a `GPWalk`, on a 16 GB GPU,
+ran out of memory on an ordinary batch after hours of training:
+  - each step peaked at 4.5-7.6 GB, following its rows to within 0.2 GB
+  over 465 batches;
+  - then one step, of 177 rows, peaked at 14.3 GB;
+  - nothing leaked, nothing retraced and the slots never widened, and two
+  runs with identical bounds failed at different batches (467 and 728).
+The step runs the three nodes' chunked loops as independent branches,
+which TensorFlow may run together, and the budget was per node. That
+network now gets 1.15e9 per node (2^34 bytes / 5 / 3). The capacity is
+read rather than what is free at the time, so a model chunks, and so
+rounds, the same way in every process on one machine. On a 64 GiB host
+the cap keeps 2e9 for up to six such nodes.
+
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape
 network (three GP readers on a `GPWalk`, a likelihood mixture,

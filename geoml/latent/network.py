@@ -820,7 +820,7 @@ def _rq_components(alpha):
     width = 8.0 / _tf.sqrt(alpha)
     lo = _tf.maximum(_tf.math.log(1e-7 * alpha / 3.0), centre - width)
     hi = _tf.minimum(_tf.math.log(1e9 * alpha / 3.0),
-                     centre + _tf.maximum(4.0, width))
+                     centre + _tf.maximum(width, 4.0))
     step = (hi - lo) / (q - 1)
     y = lo + step * _tf.range(q, dtype=_tf.float64)
     ends = _tf.constant([0.5] + [1.0] * (q - 2) + [0.5], _tf.float64)
@@ -942,11 +942,19 @@ def _chunked_map(fn, inputs, n_chunks):
         def forward(c, out):
             return c + 1, out.write(c, fn(c, *xs))
 
+        # the first chunk outside the loop, for its static shape: a
+        # TensorArray filled in a while_loop concatenates to an unknown
+        # leading size, and a LikelihoodMixture places each realization by
+        # their count, which it reads off the shape
+        first = fn(_tf.constant(0), *xs)
         _, out = _tf.while_loop(
             lambda c, _: c < n_chunks, forward,
-            (_tf.constant(0), _tf.TensorArray(_tf.float64, n_chunks)),
+            (_tf.constant(1),
+             _tf.TensorArray(_tf.float64, n_chunks).write(0, first)),
             parallel_iterations=1)
         result = out.concat()
+        if first.shape.rank is not None and first.shape[0] is not None:
+            result.set_shape([n_chunks * first.shape[0]] + first.shape[1:])
 
         def backward(upstream):
             chunk = _tf.shape(upstream)[0] // n_chunks
@@ -981,10 +989,25 @@ def _conditioned_kernel(h, mean, var, cov, points, points_var, r2, omega,
     that a chunked map can differentiate them."""
     gain = _tf.math.divide_no_nan(cov, var[..., :, None, :])
     dev = h - mean[..., :, None, :]
-    dif = h[..., :, :, None, :] - points[..., None, None, :, :] \
-        - gain[..., :, None, :, :] * dev[..., :, :, None, :]
     left = _tf.maximum(points_var[..., None, :, :] - gain * cov,
                        0.0)[..., :, None, :, :]
+    if _QUADRATURE_DTYPE != _tf.float64 and not rational:
+        # as in `_conditioned_sums`: `h - points - gain dev` written as the
+        # offset of the means plus the deviation's share, each part in
+        # double and scaled by the ranges before the `[.., n, S, m, d]`
+        # arrays are made in single precision
+        ranges = _tf.sqrt(r2)
+        offset_s, dev_s, gain_s, v, omega_s, weights_s = _lowered(
+            ((mean[..., :, None, :] - points[..., None, :, :]) / ranges)[
+                ..., :, None, :, :],
+            (dev / ranges)[..., :, :, None, :], gain[..., :, None, :, :],
+            left / r2, omega, weights)
+        dif = offset_s + dev_s * (1.0 - gain_s)
+        return _tf.cast(_mixture_sum(omega_s, weights_s,
+                                     _tf.cast(constant, _QUADRATURE_DTYPE),
+                                     dif ** 2, v), _tf.float64)
+    dif = h[..., :, :, None, :] - points[..., None, None, :, :] \
+        - gain[..., :, None, :, :] * dev[..., :, :, None, :]
     dif2 = dif ** 2 / r2
     v = left / r2
     if rational:
@@ -1028,7 +1051,7 @@ def _mixture_sum(omega, weights, constant, dif2, v):
         _, total = _tf.while_loop(
             lambda q, _: q < n_q, forward,
             (_tf.constant(0), constant + _tf.zeros(_tf.broadcast_dynamic_shape(
-                _tf.shape(a2), _tf.shape(b))[:-1], _tf.float64)),
+                _tf.shape(a2), _tf.shape(b))[:-1], a2.dtype)),
             parallel_iterations=1)
 
         def backward(g):
@@ -1043,7 +1066,7 @@ def _mixture_sum(omega, weights, constant, dif2, v):
             # against variances that do not depend on the node -- so the
             # sums run in the shape they make and return to each input's
             zeros = _tf.zeros(_tf.broadcast_dynamic_shape(
-                _tf.shape(a2), _tf.shape(b)), _tf.float64)
+                _tf.shape(a2), _tf.shape(b)), a2.dtype)
             _, ga, gb = _tf.while_loop(
                 lambda q, *_: q < n_q, step, (_tf.constant(0), zeros, zeros),
                 parallel_iterations=1)
@@ -1413,6 +1436,13 @@ _QUADRATURE_ROWS = 20000
 # TensorFlow may run together (taken as the quadrature's: at 16 a chunk of
 # a hundred realizations on GeoScape's 32 experts ran out of the device)
 _NODE_BYTES = 48
+# the precision of the conditioned quadrature's large arrays
+# (`GPOptions.quadrature_precision`): float32 for the `[..., n, nodes, m, d]`
+# arrays and the mixture's components, the offsets, gains and conditional
+# variances computed in float64 first and the kernel returned in float64,
+# every product and reduction after it in float64. Set through
+# `quadrature_rule` by the model, read at trace time
+_QUADRATURE_DTYPE = _tf.float64
 _REALIZATION_BYTES = 48
 # the quadrature's rule: "hermite", a Gauss-Hermite tensor grid of
 # `_HERMITE_POINTS` a dimension up to two dimensions and Sobol beyond (7x7
@@ -1433,6 +1463,104 @@ def _gpu_visible():
     return bool(_tf.config.list_logical_devices("GPU"))
 
 
+# the quadrature's budget where a model sets none (`GPOptions(
+# quadrature_memory=None)`): this share of the device's memory, divided among
+# the GP nodes that take the quadrature, and never more than the fixed 2e9 of
+# 0.9.4-0.9.6. A step runs those nodes' loops as independent branches, which
+# TensorFlow may run together: on a GeoScape network of three such nodes on
+# a 16 GB GPU a step peaked at 4.5-7.6 GB for 465 batches and then, on an
+# ordinary batch, at 14.3 GB, out of memory (2026-10-23)
+_BUDGET_SHARE = 0.2
+_FIXED_BUDGET = 2e9
+
+
+@_functools.lru_cache(maxsize=None)
+def _device_bytes():
+    """The memory TensorFlow can use on the device a model runs on -- the
+    GPU's where one is visible, else the host's -- rounded to the nearest
+    power of two, or None where it cannot be read."""
+    # the capacity, never what is free at the time, and rounded: a few
+    # hundred MB more or less free when the process started must not move
+    # the budget, which sets the chunks and so the rounding
+    size = None
+    if _gpu_visible():
+        from tensorflow.python.client import device_lib
+        limits = [d.memory_limit for d in device_lib.list_local_devices()
+                  if d.device_type == "GPU"]
+        size = limits[0] if limits else None
+    else:
+        try:
+            import os
+            size = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (AttributeError, ValueError, OSError):
+            size = None
+    if not size:
+        return None
+    return float(2 ** round(_np.log2(size)))
+
+
+def _automatic_budget(n_nodes):
+    """The quadrature's memory budget for a model with `n_nodes` GP nodes
+    taking it, from the device's memory."""
+    device = _device_bytes()
+    if device is None:
+        return _FIXED_BUDGET
+    return min(_FIXED_BUDGET, _BUDGET_SHARE * device / max(1, n_nodes))
+
+
+# what a GP node holds for each row of a prediction batch outside the
+# quadrature: `covariance_matrix`'s distance arrays and the products made
+# of them, `[width, rows, m, d]` and `[width, rows, m, size]`, for every
+# expert it computes at once -- the slots of `predict_by_expert`, every
+# active expert otherwise. Nothing counted them, so a network of GP nodes
+# reading the input took `prediction_batch_size` rows a batch whatever its
+# experts. Measured on a stand-in for a GeoScape Run that ran out of a 16 GB
+# GPU by expert (four GP nodes over 32 experts of 209-257 points in 3-D):
+# 23-26 bytes an element by expert in 13 slots and with every expert, over
+# about 1 GB held throughout; out of memory at 10000 rows by expert and
+# 5000 with every expert (GeoScape's item 44, 2026-10-26). The constant
+# keeps a margin, and the share is for every GP node together
+_EXPERT_ELEMENT_BYTES = 32
+_EXPERT_SHARE = 0.4
+
+
+def _expert_budget():
+    """The bytes a prediction batch's expert arrays may take, every GP node
+    together: a share of the device's memory (16 GiB where it cannot be
+    read)."""
+    device = _device_bytes()
+    return _EXPERT_SHARE * (device if device is not None else 2.0 ** 34)
+
+
+# A prediction on a GPU measures what a batch holds rather than trusting
+# the estimate (`_expert_budget`, the quadrature's): the estimate counts
+# the GP nodes' covariances and chunks, and nothing else a batch holds --
+# the realizations drawn at certain inputs (`_shared_prior_simulate`, a
+# `[rows, size * (J + 1)]` array per expert and per draw), the operation
+# nodes, a likelihood mixture's populations. On a GeoScape network (four GP
+# nodes, `Multiply`, a `LikelihoodMixture`, 32 experts) a row held 15.5 MB
+# where the estimate said 4.6, and a batch of 1477 rows ran a 16 GB GPU
+# out of memory (GeoScape's item 45, 2026-10-26). The first batches take
+# `1 / _PROBE_FRACTION` of the estimate -- it was a third of the truth
+# there -- the second of them is measured, the first carrying the call's
+# setup, and the rest take the rows that fit `_MEASURED_SHARE` of the
+# device's limit beside what it holds, never more than the estimate
+_PROBE_FRACTION = 4
+_MEASURED_SHARE = 0.7
+
+
+@_functools.lru_cache(maxsize=None)
+def _device_limit():
+    """The memory TensorFlow can use on the GPU, as it reports it, or None
+    where no GPU is visible."""
+    if not _gpu_visible():
+        return None
+    from tensorflow.python.client import device_lib
+    limits = [d.memory_limit for d in device_lib.list_local_devices()
+              if d.device_type == "GPU"]
+    return float(limits[0]) if limits else None
+
+
 def _quadrature_xla():
     """Whether a quadrature or pathwise chunk is compiled with XLA."""
     # On the CPU only. On the GPU an XLA-compiled chunk read a null pointer
@@ -1446,19 +1574,40 @@ def _quadrature_xla():
 
 
 @_contextlib.contextmanager
-def quadrature_rule(memory=None, rows=None):
-    """The quadrature's memory budget, in bytes, and the most rows a call
-    carries, while active (None keeps what is set)."""
-    global _QUADRATURE_MEMORY, _QUADRATURE_ROWS
-    previous = _QUADRATURE_MEMORY, _QUADRATURE_ROWS
+def quadrature_rule(memory=None, rows=None, precision=None):
+    """The quadrature's memory budget, in bytes, the most rows a call
+    carries, and the precision of its large arrays (`"float64"` or
+    `"float32"`), while active (None keeps what is set)."""
+    global _QUADRATURE_MEMORY, _QUADRATURE_ROWS, _QUADRATURE_DTYPE
+    previous = _QUADRATURE_MEMORY, _QUADRATURE_ROWS, _QUADRATURE_DTYPE
     if memory is not None:
         _QUADRATURE_MEMORY = float(memory)
     if rows is not None:
         _QUADRATURE_ROWS = int(rows)
+    if precision is not None:
+        if precision not in ("float64", "float32"):
+            raise ValueError("the quadrature's precision is 'float64' or "
+                             "'float32', got %r" % (precision,))
+        _QUADRATURE_DTYPE = _tf.float32 if precision == "float32" \
+            else _tf.float64
     try:
         yield
     finally:
-        _QUADRATURE_MEMORY, _QUADRATURE_ROWS = previous
+        _QUADRATURE_MEMORY, _QUADRATURE_ROWS, _QUADRATURE_DTYPE = previous
+
+
+def _node_bytes(kernel):
+    """The bytes an element of a quadrature node's `[..., n, m, d]` arrays
+    holds, both passes: half under float32, which the rational quadratic
+    does not take."""
+    single = _QUADRATURE_DTYPE == _tf.float32 \
+        and type(kernel) is not _kr.RationalQuadratic
+    return _NODE_BYTES * (0.5 if single else 1.0)
+
+
+def _lowered(*tensors):
+    """`tensors` in the quadrature's precision (`_QUADRATURE_DTYPE`)."""
+    return [_tf.cast(t, _QUADRATURE_DTYPE) for t in tensors]
 
 
 def _static(value, fallback):
@@ -3309,6 +3458,12 @@ class BasicGP(_GPNode):
         prediction by expert would draw from another prior."""
         return max(int(n) for n in self.root.n_ip)
 
+    def _takes_quadrature(self):
+        """Whether the node reads an uncertain input through the
+        conditioned quadrature, under the full variance."""
+        return bool(self._READS_CHAIN and self._CONDITIONED_SECOND_MOMENT
+                    and self.parent is not self.root)
+
     def _row_bytes(self):
         """The bytes a row of a prediction batch costs the node at its
         smallest chunk -- `_FEWEST_PER_CHUNK` nodes of the conditioned
@@ -3317,18 +3472,33 @@ class BasicGP(_GPNode):
         where it reads a certain input and takes neither. What sizes a
         model's prediction batches (`VGPNetwork._prediction_rows`): a
         budget the floor overrules no longer bounds anything."""
-        if not (_FULL_VARIANCE and self._READS_CHAIN
-                and self._CONDITIONED_SECOND_MOMENT
-                and self.parent is not self.root):
+        if not (_FULL_VARIANCE and self._takes_quadrature()):
             return 0
         m, d = self._feature_count(), int(self.parent.size)
         experts = len(self.root.n_ip)
-        cost = _NODE_BYTES * m * d
+        cost = _node_bytes(self.kernel) * m * d
         if _pathwise() and self._feature_kernel():
             features = max(self._FEATURES, 2 * m) + 1
             cost = max(cost, _REALIZATION_BYTES * (m * d + self.size
                                                    * features))
         return _FEWEST_PER_CHUNK * experts * cost
+
+    def _expert_row_bytes(self, one_expert=False):
+        """The bytes a row of a prediction batch costs the node outside the
+        quadrature (`_EXPERT_ELEMENT_BYTES`): its inducing points, times
+        the width of its input and its own, for every expert it computes
+        at once -- the slots, padded to the largest set, or every active
+        expert; with `one_expert`, the largest one alone."""
+        slots = _slots_of(self.root)
+        if one_expert:
+            points = max(int(m) for m in self.root.n_ip)
+        elif slots is not None:
+            points = slots.size * max(int(m) for m in self.root.n_ip)
+        else:
+            points = sum(int(self.root.n_ip[e])
+                         for e in _active_experts(self.root))
+        return _EXPERT_ELEMENT_BYTES * points * (int(self.parent.size)
+                                                 + self.size)
 
     def _feature_basis(self, d, seed, count=0):
         """Random Fourier features of the node's kernel, as the expected
@@ -3745,7 +3915,7 @@ class BasicGP(_GPNode):
         lead = 1
         for dim in mean.shape[:-2]:
             lead *= _static(dim, 1)
-        per_node = _NODE_BYTES * lead * _static(
+        per_node = _node_bytes(self.kernel) * lead * _static(
             mean.shape[-2], _QUADRATURE_ROWS) * _static(
             points.shape[-2], 1) * d
         if len(mean.shape) == 2:
@@ -3777,10 +3947,22 @@ class BasicGP(_GPNode):
             gain = _tf.math.divide_no_nan(cov, _tf.expand_dims(var, -2))
             step = _tf.expand_dims(sd, -2) * _tf.gather(nodes, c)  # [.., n, q, d]
             offset = _tf.expand_dims(mean, -2) - _tf.expand_dims(points, -3)
-            dif = _tf.expand_dims(offset, -3) + _tf.expand_dims(step, -2) \
-                * (1.0 - _tf.expand_dims(gain, -3))
             left = _tf.expand_dims(_tf.maximum(
                 _tf.expand_dims(points_var, -3) - gain * cov, 0.0), -3)
+            if _QUADRATURE_DTYPE != _tf.float64 and not rational:
+                # the `[.., n, q, m, d]` arrays in single precision, from
+                # parts taken in double and scaled by the ranges first
+                ranges = _tf.sqrt(r2)
+                offset_s, step_s, gain_s, v, omega_s, weights_s = _lowered(
+                    _tf.expand_dims(offset / ranges, -3),
+                    _tf.expand_dims(step / ranges, -2),
+                    _tf.expand_dims(gain, -3), left / r2, omega, weights)
+                dif = offset_s + step_s * (1.0 - gain_s)
+                return _tf.cast(_mixture_sum(
+                    omega_s, weights_s, _tf.cast(constant, _QUADRATURE_DTYPE),
+                    dif ** 2, v), _tf.float64)
+            dif = _tf.expand_dims(offset, -3) + _tf.expand_dims(step, -2) \
+                * (1.0 - _tf.expand_dims(gain, -3))
             dif2 = dif ** 2 / r2
             v = left / r2
             if rational:
@@ -5576,8 +5758,10 @@ class GPWalk(_FunctionalLatentVariable):
         reach : float, optional
             The field's strength: how far the walk can carry a point, in
             the coordinates it walks, `step * n_steps * amp`. Given, the
-            amplitude is set to `reach / (step * n_steps)` and held there;
-            left out, it trains from 1 and the bound chooses the strength.
+            amplitude is set to `reach / (step * n_steps)` and held there,
+            whatever its size -- the bounds a trained amplitude keeps to,
+            0.01 to 100, do not apply to a held one; left out, it trains
+            from 1 and the bound chooses the strength.
             Under the joint rule the bound settles on a short walk, which
             bends the space rather than folding it; a longer reach held
             fixed lets the walk fold it further, at a lower bound.
@@ -5604,14 +5788,16 @@ class GPWalk(_FunctionalLatentVariable):
         self.step = step
         self.n_steps = n_steps
 
-        # a reach outside what the amplitude's bounds allow is clipped,
-        # with the warning every constructor value outside its bounds gets
+        # the amplitude's bounds keep training sane, and a held one is
+        # never trained: they widen to take a given reach as it is, which
+        # was clipped to them before (GeoScape's item 43)
         self.reach = reach
+        held = None if reach is None else reach / (step * n_steps)
         self._add_parameter(
             "amp",
-            _gpr.PositiveParameter(
-                1 if reach is None else reach / (step * n_steps), 0.01, 100,
-                fixed=reach is not None)
+            _gpr.PositiveParameter(1, 0.01, 100) if held is None else
+            _gpr.PositiveParameter(held, min(0.01, held), max(100, held),
+                                   fixed=True)
         )
         self._add_parameter(
             "precision",

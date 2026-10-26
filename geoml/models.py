@@ -116,6 +116,8 @@ class GPOptions(_ModelOptions):
     quadrature_memory = 2e9
     # a model saved before 0.9.4 keeps the moments and realizations of 0.9.3
     full_variance = False
+    # a model saved before 0.9.8 computes its quadrature in double precision
+    quadrature_precision = "float64"
 
     def __init__(self, verbose: bool = True,
                  prediction_batch_size: int = 20000, jitter: float = 1e-9,
@@ -126,8 +128,10 @@ class GPOptions(_ModelOptions):
                  training_tolerance: float | None = None,
                  propagation: _Literal["joint", "marginal"] = "joint",
                  fresh_training_draws: bool = True,
-                 quadrature_memory: float = 2e9,
-                 full_variance: bool = True):
+                 quadrature_memory: float | None = None,
+                 full_variance: bool = True,
+                 quadrature_precision: _Literal["float64", "float32"]
+                 | None = None):
         """
         Configuration of Gaussian process models.
 
@@ -251,10 +255,14 @@ class GPOptions(_ModelOptions):
             realizations. Within it every node of the quadrature is taken
             at once and differentiated plainly, which is fastest; past it,
             the largest chunk it holds, in a loop recomputed in the
-            backward pass, which keeps one chunk alive at a time. Lower it
-            for a large network on a small device. A fixed number rather
-            than the memory free at the time, so that a model chunks, and
-            so rounds, the same way in every process.
+            backward pass, which keeps one chunk alive at a time. `None`
+            (the default for a new model) takes a fifth of the device's
+            memory -- the GPU's where TensorFlow sees one, else the host's,
+            rounded to a power of two -- divided among the GP nodes that
+            take the quadrature, and never more than 2e9; a model saved
+            before 0.9.7 keeps 2e9. The capacity rather than the memory
+            free at the time, so that a model chunks, and so rounds, the
+            same way in every process on one machine.
         full_variance : bool
             Whether the moments and the realizations carry the full variance
             (the default since 0.9.4; a model saved before it keeps what it
@@ -280,7 +288,23 @@ class GPOptions(_ModelOptions):
             before; on Walker Lake's GP on a GP a held-out RMSE of 160
             against 174-188, at 13-17x the training time with the old
             quadrature.
+        quadrature_precision : {"float64", "float32"} or None
+            The precision of the large arrays in the quadrature a GP node
+            takes over an uncertain input and in its realizations' kernel:
+            `"float32"` computes them in single precision, from offsets,
+            gains and conditional variances taken in double, and returns
+            the kernel in double, every product and sum after it in double
+            too. Faster where single precision is, on a GPU above all, at a
+            relative error of about single precision in the kernel. The
+            rational quadratic kernel's quadrature stays in double. `None`
+            takes `"float32"` where TensorFlow sees a GPU and `"float64"`
+            elsewhere, decided where the model runs.
         """
+        if quadrature_precision not in (None, "float64", "float32"):
+            raise ValueError(
+                "quadrature_precision must be 'float64', 'float32' or None, "
+                "got %r"
+                % (quadrature_precision,))
         if expert_propagation not in ("consensus", "independent"):
             raise ValueError(
                 "expert_propagation must be 'consensus' or 'independent', "
@@ -307,6 +331,7 @@ class GPOptions(_ModelOptions):
         self.fresh_training_draws = fresh_training_draws
         self.quadrature_memory = quadrature_memory
         self.full_variance = full_variance
+        self.quadrature_precision = quadrature_precision
 
 
 class _Convergence:
@@ -1173,13 +1198,23 @@ class VGPNetwork(_GPModel):
             self.options.expert_propagation, joint=joint,
             full=self._full_variance()))
         stack.enter_context(_latent.network.quadrature_rule(
-            self._quadrature_memory(), rows))
+            self._quadrature_memory(), rows, self._quadrature_precision()))
         return stack
 
     def _full_variance(self):
         """Whether the moments and realizations carry the full variance
         (`GPOptions.full_variance`; off for a model saved before 0.9.4)."""
         return bool(getattr(self.options, "full_variance", False))
+
+    def _quadrature_precision(self):
+        """The quadrature's precision (`GPOptions.quadrature_precision`):
+        `None` is float32 where TensorFlow sees a GPU, whose float64 is the
+        slow kind, and float64 elsewhere; a model saved before 0.9.8 takes
+        float64."""
+        precision = getattr(self.options, "quadrature_precision", "float64")
+        if precision is None:
+            precision = "float32" if _latent.network._gpu_visible()                 else "float64"
+        return precision
 
     def _quadrature_memory(self):
         """The quadrature's memory budget, in bytes. With it, each call
@@ -1188,24 +1223,51 @@ class VGPNetwork(_GPModel):
         training data for `train_full`, a batch for `train_svi` and
         `train_by_expert`, a prediction batch for a prediction; a call
         nested in another keeps the outer one's (`rows=None`). The rows
-        steer the chunking only, never the answer."""
-        return float(getattr(self.options, "quadrature_memory", 2e9))
+        steer the chunking only, never the answer. `None` in the options
+        is computed once, from the device's memory and the GP nodes that
+        take the quadrature (`network._automatic_budget`)."""
+        budget = getattr(self.options, "quadrature_memory", 2e9)
+        if budget is None:
+            budget = self.__dict__.get("_automatic_quadrature_memory")
+            if budget is None:
+                nodes = [n for n in self._nodes()
+                         if getattr(n, "_takes_quadrature", None) is not None
+                         and n._takes_quadrature()]
+                budget = _latent.network._automatic_budget(
+                    len(nodes) if self._full_variance() else 0)
+                self._automatic_quadrature_memory = budget
+        return float(budget)
 
-    def _prediction_rows(self):
+    def _prediction_rows(self, one_expert=False):
         """How many rows a prediction batch carries: the options'
         `prediction_batch_size`, or fewer where a GP node reading an
         uncertain input would exceed the quadrature's memory budget at its
-        smallest chunk (`BasicGP._row_bytes`) -- each model its own batch,
-        bounded by the budget whatever its size. Measured on chapter 17's
+        smallest chunk (`BasicGP._row_bytes`), or where the GP nodes'
+        arrays for the experts they compute at once -- the slots under
+        `predict_by_expert` -- would exceed a share of the device's
+        (`BasicGP._expert_row_bytes`, `network._expert_budget`) -- each
+        model its own batch, bounded by the budget whatever its size. Measured on chapter 17's
         walked model: at 20000 rows a batch held 24 GB, four realizations
         of the reader's pathwise draw at 3-4 GB each. The batching never
-        changes the answer."""
+        changes the answer. With `one_expert`, the rows a pass computing a
+        single expert carries, as the weight sweep does."""
         rows = int(self.options.prediction_batch_size)
         with self._propagation():
-            cost = max([node._row_bytes() for node in self._nodes()
+            cost = max([node._row_bytes()
+                        / (len(node.root.n_ip) if one_expert else 1)
+                        for node in self._nodes()
                         if hasattr(node, "_row_bytes")] + [0])
+            # what every GP node holds per row for the experts it computes
+            # at once, read under the slots a call by expert has entered
+            # (GeoScape's item 44)
+            spread = sum(node._expert_row_bytes(one_expert)
+                         for node in self._nodes()
+                         if hasattr(node, "_expert_row_bytes"))
         if cost > 0:
             rows = max(1, min(rows, int(self._quadrature_memory() // cost)))
+        if spread > 0:
+            rows = max(1, min(
+                rows, int(_latent.network._expert_budget() // spread)))
         return rows
 
     def _propagation_key(self):
@@ -1217,7 +1279,8 @@ class VGPNetwork(_GPModel):
                 _latent.network._PATHWISE_REALIZATIONS,
                 self._quadrature_memory(),
                 _latent.network._QUADRATURE_RULE,
-                _latent.network._quadrature_xla())
+                _latent.network._quadrature_xla(),
+                self._quadrature_precision())
 
     def _step_rule(self):
         """What a cached training step's trace depends on beyond its
@@ -2218,34 +2281,72 @@ class VGPNetwork(_GPModel):
         data = _cast("_data.containers._PointBased",
                      self.data if container is None else container)
         n_rows = data.n_data
+        # an expert at a time: its rows cost one expert's memory, where a
+        # prediction's carry every expert's (32 times fewer rows a band on
+        # the GeoScape network, each band a refresh of the expert's nodes)
         bands = self.options.batch_index(
-            n_rows, batch_size=self._prediction_rows())
+            n_rows, batch_size=self._prediction_rows(one_expert=True))
         blocks = []
         for root, _, count in self._expert_blocks():
             nodes = gp[id(root)]
             n_out = sum(n.size for n in nodes)
             raw = _np.zeros([n_rows, count, n_out])
+            # one trace for every expert, the expert in the input's single
+            # slot: run eagerly, the sweep issued millions of small ops one
+            # at a time (6.2 million on a GeoScape network of three GP nodes
+            # reading a GPWalk, 260-415 s an epoch of train_by_expert)
+            sweep = self._weight_sweep(root, nodes)
+            ids, filled = self._slot_variables(root, 1)
+            filled.assign([1.0])
             for j in range(count):
-                with _latent.expert_subset({root: (j,)}):
-                    for node in nodes:
-                        node.refresh(self.options.jitter)
-                    for band in bands:
-                        rows = _np.arange(n_rows)[band]
-                        coords, _ = data.get_batched_coordinates(rows)
-                        variance, _ = data.get_batched_variance(rows)
-                        x = _tf.constant(coords, _tf.float64)
-                        x_var = _tf.constant(variance, _tf.float64)
-                        column = 0
-                        for node in nodes:
-                            _, var = node.interpolate(
-                                *node.parent.propagate(x, x_var))
-                            var = _np.asarray(var).T
-                            raw[band, j, column:column + node.size] = \
-                                (1 - var) / (var + 1e-6) + 1e-6
-                            column += node.size
+                ids.assign([j])
+                for band in bands:
+                    rows = _np.arange(n_rows)[band]
+                    coords, _ = data.get_batched_coordinates(rows)
+                    variance, _ = data.get_batched_variance(rows)
+                    var = _np.asarray(sweep(
+                        _tf.constant(coords, _tf.float64),
+                        _tf.constant(variance, _tf.float64)))
+                    raw[band, j, :] = (1 - var) / (var + 1e-6) + 1e-6
             weights = raw / raw.sum(axis=1, keepdims=True)
             blocks.append(weights.mean(axis=2))
         return _np.concatenate(blocks, axis=1)
+
+    def _weight_sweep(self, root, nodes):
+        """The traced pass of `expert_weights` for one input: its GP
+        `nodes` refreshed and read at a band of rows for the expert in the
+        input's single slot (`_slot_variables(root, 1)`), each node's
+        variance as columns, `(rows, outputs)`. Kept on the model per input
+        and per propagation rule, which is read at trace time."""
+        network = _latent.network
+        key = (id(root), network._EXPERT_PROPAGATION,
+               network._JOINT_PROPAGATION, network._FULL_VARIANCE,
+               network._UNCERTAIN_POINTS_SECOND_MOMENT,
+               network._PATHWISE_REALIZATIONS, network._QUADRATURE_MEMORY,
+               network._QUADRATURE_ROWS, network._QUADRATURE_RULE,
+               network._QUADRATURE_DTYPE,
+               network._quadrature_xla(), self.options.jitter)
+        sweeps = self.__dict__.setdefault("_weight_sweeps", {})
+        if key in sweeps:
+            return sweeps[key]
+        ids, filled = self._slot_variables(root, 1)
+        jitter = self.options.jitter
+
+        @_tf.function
+        def sweep(x, x_var):
+            with network.expert_slots(
+                    {root: network._Slots(1, ids, filled)}):
+                for node in nodes:
+                    node.refresh(jitter)
+                columns = []
+                for node in nodes:
+                    _, var = node.interpolate(
+                        *node.parent.propagate(x, x_var))
+                    columns.append(_tf.transpose(var))
+            return _tf.concat(columns, axis=1)
+
+        sweeps[key] = sweep
+        return sweep
 
     @staticmethod
     def _expert_sets(overlap, coverage, blocks):
@@ -2948,6 +3049,11 @@ class VGPNetwork(_GPModel):
                             plan["blocks"], quotas)
                     n_batches = _tf.constant(float(len(order)),
                                              _tf.float64)
+                    # an assignment draws each epoch's count, so the total
+                    # is this epoch's count over the epochs left, revised
+                    # every epoch (GeoScape's item 42)
+                    counted = {"total": done + len(order) * (epochs - epoch)} \
+                        if assignment else {}
                     if partition:
                         widest = [max(len(b["sets"][r]) for b in batches)
                                   for r in range(n_inputs)]
@@ -3077,7 +3183,7 @@ class VGPNetwork(_GPModel):
                             summed = None
                         done += 1
                         state["batches"] += 1
-                        report(done, bound=float(bound))
+                        report(done, bound=float(bound), **counted)
                     record["bound"].append(total)
                     record["seconds"].append(_time.perf_counter() - start_time)
                     self.training_log.append(total)
@@ -3464,13 +3570,19 @@ class VGPNetwork(_GPModel):
         a caller can write each result back to the location it came from.
         """
         prediction_rows = self._prediction_rows()
-        batch_size = max(1, prediction_rows // newdata.rows_per_location)
+        per_location = newdata.rows_per_location
+        batch_size = max(1, prediction_rows // per_location)
         rows = _np.arange(newdata.n_data)
         if where is not None:
             where = _np.asarray(where)
             rows = _np.flatnonzero(where) if where.dtype == bool else where
-        batch_id = [rows[batch] for batch in
-                    self.options.batch_index(len(rows), batch_size=batch_size)]
+        # on a GPU, where more than one batch is needed, the estimate is
+        # checked against what a batch holds (`network._PROBE_FRACTION`)
+        network = _latent.network
+        measure = network._device_limit() is not None \
+            and len(rows) > batch_size
+        size = max(1, batch_size // network._PROBE_FRACTION) if measure \
+            else batch_size
 
         # Refresh the posterior once (the parameters are fixed during
         # prediction) and snapshot each node's state into Variables, so the
@@ -3485,35 +3597,75 @@ class VGPNetwork(_GPModel):
             else:
                 self._refresh(self.options.jitter)
 
-        for i, batch in enumerate(batch_id):
+        start, i = 0, 0
+        while start < len(rows):
+            batch = rows[start:start + size]
+            # revised once the batches are measured
+            total = i + int(_np.ceil((len(rows) - start) / size))
             if self.options.verbose:
                 print("\rProcessing batch %s of %s       "
-                      % (str(i + 1), str(len(batch_id))), end="")
+                      % (str(i + 1), str(total)), end="")
 
             # `i` batches are done, and what `done` counts is what a cancel
             # here would leave written: the consumer writes each batch back
             # before asking for the next, so the report for batch `i` is made
             # once batch `i - 1` has landed in the container.
-            _progress.emit("predict", i, len(batch_id), "batch")
+            _progress.emit("predict", i, total, "batch")
 
             data_coords, splits = newdata.get_batched_coordinates(batch)
             data_var, _ = newdata.get_batched_variance(batch)
 
             x = _tf.constant(data_coords, _tf.float64)
             x_var = _tf.constant(data_var, _tf.float64)
+            probe = measure and i == 1
+            if probe:
+                _tf.config.experimental.reset_memory_stats("GPU:0")
+                base = _tf.config.experimental.get_memory_info(
+                    "GPU:0")["current"]
             # under the rule the state was refreshed under: a caller that
             # reads the leaves itself (`measurement_batches`,
             # `responsibilities`) would otherwise run them under the module's
             # default against a refresh made under the model's
-            with self._propagation(rows=prediction_rows):
-                out = call(x, x_var, splits, batch) if with_rows \
-                    else call(x, x_var, splits)
+            try:
+                with self._propagation(rows=prediction_rows):
+                    out = call(x, x_var, splits, batch) if with_rows \
+                        else call(x, x_var, splits)
+            except _tf.errors.ResourceExhaustedError as error:
+                # TensorFlow has retried each allocation before failing, which
+                # on a graph of many branches can take minutes; what the
+                # caller needs is the size that failed
+                raise MemoryError(
+                    "a prediction batch of %d locations (%d rows) ran out of "
+                    "the device's memory; set a smaller "
+                    "GPOptions(prediction_batch_size=...), or predict by "
+                    "expert" % (len(batch), len(data_coords))) from error
+            if probe:
+                size = self._measured_batch(base, len(data_coords),
+                                            batch_size, per_location)
+                measure = False
             yield batch, out
+            start += len(batch)
+            i += 1
 
-        _progress.emit("predict", len(batch_id), len(batch_id), "batch")
+        _progress.emit("predict", i, i, "batch")
 
         if self.options.verbose:
             print("\n")
+
+    @staticmethod
+    def _measured_batch(base, n_rows, cap, per_location):
+        """The locations a prediction batch takes once one batch of `n_rows`
+        rows has been measured on the GPU from `base` bytes held: as many as
+        fit `network._MEASURED_SHARE` of the device's limit beside what it
+        holds now, never more than `cap`, the estimate."""
+        info = _tf.config.experimental.get_memory_info("GPU:0")
+        per_row = (info["peak"] - base) / max(1, n_rows)
+        if per_row <= 0:
+            return cap
+        network = _latent.network
+        room = network._MEASURED_SHARE * network._device_limit() \
+            - info["current"]
+        return max(1, min(cap, int(room // per_row) // per_location))
 
     def predict_measurements(self, newdata: "_data._SpatialData",
                              n_sim: int = 20,
@@ -4004,7 +4156,7 @@ def _refine_passes(model, blocks, n_sim, split_on, include_noise,
             return model.predict_by_expert(*args, **kwargs,
                                            **(expert_options or {}))
     predict(blocks, n_sim=n_sim, include_noise=include_noise, where=keep)
-    report(0)
+    report(0, detail={"blocks": blocks.n_data})
 
     step = 0
     while True:
@@ -4022,6 +4174,14 @@ def _refine_passes(model, blocks, n_sim, split_on, include_noise,
             return blocks
 
         step += 1
+        # what the pass cuts, each block under the first reason that holds
+        # (the reasons overlap), so the three add up to the cut
+        detail = {"cut": int(_np.count_nonzero(mask)),
+                  "undecided": int(_np.count_nonzero(mask & undecided)),
+                  "crossed": int(_np.count_nonzero(
+                      mask & crossed & ~undecided)),
+                  "levelled": int(_np.count_nonzero(
+                      mask & uneven & ~undecided & ~crossed))}
         # `split` keeps the unsplit blocks first, then each parent's children
         # in sub-block order, which is how the mask follows them across
         children = blocks.rows_per_location
@@ -4033,15 +4193,14 @@ def _refine_passes(model, blocks, n_sim, split_on, include_noise,
             visit = visit & keep
         predict(blocks, n_sim=n_sim, include_noise=include_noise,
                 where=visit)
-        report(step)
+        detail["blocks"] = blocks.n_data
+        report(step, detail=detail)
         if verbose:
             print("pass %d: cut %d block(s) (%d undecided, %d crossed by a "
                   "mesh, %d to level a jump), %d now"
-                  % (step, int(_np.count_nonzero(mask)),
-                     int(_np.count_nonzero(undecided)),
-                     int(_np.count_nonzero(crossed & ~undecided)),
-                     int(_np.count_nonzero(uneven & ~undecided & ~crossed)),
-                     blocks.n_data))
+                  % (step, detail["cut"], detail["undecided"],
+                     detail["crossed"], detail["levelled"],
+                     detail["blocks"]))
 
 
 # What encodes the data in a trained VGP, and how each piece starts over.
