@@ -847,7 +847,15 @@ coverage, which falls short of 90% -- the field's uncertainty no longer
 reaches the prediction once its mean is walked. Against geoML's `GPWalk`
 on the vein it is ahead on accuracy and IoU on average and behind on Brier
 and log score (0.029, 0.100); its best seed is ahead on all four. **So the
-walk passes with (1 + 2).**
+walk passes with (1 + 2), which became its only behaviour on 2026-10-26**
+(the user's call on these numbers): every realization walks the field's
+posterior mean (`_field_grid`) and the field's ranges are capped at
+`WALK_RANGE_SHARE`, half the grid's width; the bound check and the full
+Newton step were removed, measured, and the remedies' switch with them --
+commit d025265 still has it, for rerunning the table above. The pinned
+start was kept, though with the mean walked a field at its prior sites
+walks the identity too; whether it still earns its cost (the bound starts
+far lower) was not measured.
 
 ## What changes in geoML's rules
 

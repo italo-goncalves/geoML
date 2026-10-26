@@ -437,10 +437,15 @@ class Walk(_gpr.Parametric):
 
         x_{k+1} = x_k + step · amp · v(x_k),
 
-    one path per realization of the field. A `GP` reading the walk reads the
-    end points, on a grid of its own over the box they occupy. The gridded
-    counterpart of `geoml.latent.GPWalk`; ``step * n_steps * amp`` is the
-    walk's reach.
+    along the field's posterior mean: every realization of the network
+    walks the same path. A `GP` reading the walk reads the end points, on a
+    grid of its own over the box they occupy. The gridded counterpart of
+    `geoml.latent.GPWalk`; ``step * n_steps * amp`` is the walk's reach.
+
+    The field's ranges are bounded above by half its grid's width along
+    each axis (`model.WALK_RANGE_SHARE`), so that it bends the space
+    locally rather than turning it whole, and its grid sites start pinned
+    at zero, an identity walk the E-step releases.
 
     A step is invertible while ``step · amp`` times the field's slope stays
     below one, and the model refuses, during a search, any candidate whose

@@ -83,6 +83,27 @@ realizations, not four: on E11 four predict as sixteen on average, but
 their scores spread over seeds 8 to 14 times as much and their bound by
 ten nats, which eight bring to a tenth of one at 2.8 times the cost
 (`docs/benchmarks/gridded_realizations.py`).
+* **Stage 6: `gridded.Walk`**, the gridded counterpart of `GPWalk`:
+`Walk(field, step, n_steps, reach)` moves the coordinate grid's points by
+Euler steps along a gridded vector field, `GP(coordinates, size=2)`, and
+a `GP(walk, isotropic=True)` reads the end points on a grid of its own;
+`gridded.GP` gained `size` and `isotropic`. The field's grid sites take
+the exact diagonal of the Gauss-Newton matrix through the adjoint of the
+steps; a search refuses any candidate whose step could fold the space
+(`LIPSCHITZ` = 18, measured on prior fields of three kernels). Every
+realization walks the field's posterior mean, the field's ranges are
+capped at half its grid's width, and its sites start pinned at zero: as
+first built, with each realization walking its own draw, the searched
+amplitude collapsed and the walk was the shallow model at twenty times
+its cost. With the two remedies the walk beats the shallow model on every
+score at three seeds of the research's folded band (RMSE 0.120 against
+0.136, coverage aside) and of geoML's folded vein drilled (accuracy 0.966
+against 0.944, IoU 0.877 against 0.804), where it is ahead of geoML's own
+`GPWalk` on accuracy and IoU and behind on its Brier and log scores. A
+bound check on each field update and the full
+Gauss-Newton step were measured and not kept (`docs/gridded-gp.md`,
+stage 6). `bo.maximize` now raises its own error when every evaluation
+failed rather than crashing inside the warp.
 
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape

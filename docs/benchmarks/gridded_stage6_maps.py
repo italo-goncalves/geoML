@@ -18,7 +18,11 @@ searched walk's reach was 0.008 m, so nothing of its deformation is lost.
 names, any of ``m`` (walk the field's mean), ``r`` (its ranges capped at
 half the grid), ``a`` (a field update kept only where the bound rises) and
 ``n`` (the full Gauss-Newton step) -- `gridded.model.WALK_OPTIONS` --
-saving `figures/gridded_stage6_remedy_<case>_<variant>.npz`.
+saving `figures/gridded_stage6_remedy_<case>_<variant>.npz`; ``seed``
+does the same with the shallow model beside it at another seed. Both need
+commit d025265: the switch went once (1 + 2) became the walk's only
+behaviour, and since then ``run`` walks the field's mean with its ranges
+capped, so its walk arms no longer reproduce the first gate.
 
 ``draw`` makes `figures/gridded_stage6_{e11,vein}_{maps,walk}.png` and
 `figures/gridded_stage6_bounds.png` from the first files, and
@@ -78,6 +82,10 @@ def run(arms=None, variant=None, seed=0):
     from scipy.special import ndtr
 
     if variant is not None:
+        if not hasattr(gm, "WALK_OPTIONS"):
+            raise SystemExit("the remedies' switch was removed once (1 + 2) "
+                             "became the walk's only behaviour: check out "
+                             "d025265 to rerun them")
         for letter in variant:
             gm.WALK_OPTIONS[REMEDIES[letter]] = \
                 RANGE_SHARE if letter == "r" else True

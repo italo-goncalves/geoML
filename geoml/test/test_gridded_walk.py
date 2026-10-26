@@ -5,10 +5,11 @@ The walk's reading against the same rows built by hand, with its quadratic
 forms and cross-covariances against dense ``W Σ Wᵀ``; the Keys gradient
 against finite differences; a constant field walking as a translation;
 Euler's first order as the step shrinks; the walk starting as the
-identity; the adjoint gradient the field's
-sites read against finite differences, and their diagonal Gauss-Newton
-curvature against the exact diagonal; no fold under the step's bound, and
-the search refusing a step past it; the E-step, training, prediction and a
+identity, every realization walking the field's mean and the field's
+ranges capped; the adjoint gradient the field's sites read against finite
+differences, and their diagonal Gauss-Newton curvature against the exact
+diagonal; no fold under the step's bound on a field at its prior, and the
+search refusing a step past it; the E-step, training, prediction and a
 save.
 """
 import numpy as np
@@ -23,7 +24,6 @@ from geoml.gridded.interpolation import (Interpolation, WalkReading,
                                          keys_gradient)
 from geoml.gridded.link import Link
 from geoml.gridded.prior import KroneckerPrior
-from scipy.sparse import vstack as sp_vstack
 
 SPACING = 1.0 / 12.0
 
@@ -182,8 +182,7 @@ def test_the_adjoint_gradient_is_a_finite_difference():
     rng = np.random.default_rng(3)
     a = rng.standard_normal(unit.link.n_rows)
     b = -np.abs(rng.standard_normal(unit.link.n_rows))
-    statistics, _ = model._walk_gauss_newton(walk, hidden, inputs, unit, a,
-                                             b)
+    statistics = model._walk_gauss_newton(walk, hidden, inputs, unit, a, b)
     grid = model._member_grid_mean(unit, leaf).astype(float)
     at, _ = model._data_statistics(a, b)
     weights = at[..., 0]
@@ -210,8 +209,7 @@ def test_the_gauss_newton_curvature_against_the_exact_diagonal():
     n = unit.link.n_rows
     a = np.zeros(n)
     b = -0.5 * np.ones(n)
-    statistics, _ = model._walk_gauss_newton(walk, hidden, inputs, unit, a,
-                                             b)
+    statistics = model._walk_gauss_newton(walk, hidden, inputs, unit, a, b)
     grid = model._member_grid_mean(unit, leaf).astype(float)
     w = model._interpolations[0].to_dense().numpy().astype(float)
     sites = model._site_location
@@ -254,6 +252,13 @@ def test_no_fold_under_the_bound_and_the_search_refuses_past_it():
     bound = shortest / (walk.step * gm.LIPSCHITZ)
     walk.parameters["amp"].set_value(0.95 * bound)
     assert not model._folds()
+    # a field at its prior: two of its draws pinned as its mean
+    _, hidden, _ = model._forward()
+    unit, state, _ = hidden[id(field)][0]
+    draws = np.asarray(model._prior_draws(
+        field.grid.points() - field.grid.origin, state["features"][0],
+        unit.link.priors[0].amplitude), float)
+    _pin(model, field, draws[:, :2])
     _, hidden, _ = model._forward()
     end = model._walk(walk, hidden)
     assert np.all(_determinants(end, field.grid) > 0)
@@ -299,75 +304,20 @@ def test_a_walks_nodes_are_refused_where_they_cannot_go():
         gridded.GP(gridded.Concatenate(coordinates, hidden), isotropic=True)
 
 
-def _fitted(seed=3, sweeps=4):
-    model, field, walk, leaf = _model()
-    walk.parameters["amp"].set_value(2.0)
-    model.e_step(sweeps=sweeps)
-    _, hidden, inputs = model._forward()
-    unit = model._leaf_unit(inputs)
-    rng = np.random.default_rng(seed)
-    a = rng.standard_normal(unit.link.n_rows)
-    b = -np.abs(rng.standard_normal(unit.link.n_rows))
-    statistics, blocks = model._walk_gauss_newton(walk, hidden, inputs, unit,
-                                                  a, b)
-    return model, field, walk, hidden, statistics, blocks
-
-
-def test_the_full_gauss_newton_sites_hold_their_target_and_solve_its_system():
-    model, field, walk, hidden, statistics, blocks = _fitted()
-    columns = hidden[id(field)]
-    means = [model._grid_mean(u, s) for u, s, _ in columns]
-    sites = model._walk_newton(walk, hidden, statistics, blocks)
-    for c, (location, precision) in enumerate(sites(1.0)):
-        model._set_grid_sites(field, c, location, precision)
-    _, moved, _ = model._forward()
-    delta = np.concatenate([model._grid_mean(u, s) - m for (u, s, _), m
-                            in zip(moved[id(field)], means)])
-    # Σ⁻¹ Δ = z, read off the two steps' locations
-    z = np.concatenate([l1 - l0 - p * d for (l1, p), (l0, _), d in zip(
-        sites(1.0), sites(0.0), np.split(delta, 2))])
-    jacobian = sp_vstack([j for j, _, _ in blocks]).tocsr()
-    kappa = np.concatenate([k for _, _, k in blocks])
-    r = np.concatenate([g - s["site_coefficients"] for (g, _), (_, s, _)
-                        in zip(statistics, columns)])
-    residual = z + jacobian.T @ (kappa * (jacobian @ delta)) - r
-    assert np.max(np.abs(delta)) > 1e-2
-    assert np.max(np.abs(residual)) < 1e-3 * np.max(np.abs(r))
-
-
-def test_walking_the_mean_moves_every_realization_alike():
+def test_every_realization_walks_the_fields_mean():
     model, field, walk, leaf = _model()
     walk.parameters["amp"].set_value(2.0)
     model.e_step(sweeps=3)
     _, hidden, _ = model._forward()
-    apart = model._walk(walk, hidden)
-    model.walk_options["mean"] = True
-    _, hidden, _ = model._forward()
-    alike = model._walk(walk, hidden)
-    assert np.max(np.abs(apart[0] - apart[1])) > 1e-4
-    assert np.max(np.abs(alike - alike[:1])) == 0.0
+    end = model._walk(walk, hidden)
+    assert np.max(np.abs(end - field.grid.points()[None])) > 1e-4
+    assert np.max(np.abs(end - end[:1])) == 0.0
 
 
-def test_capped_ranges_stay_under_their_share_of_the_grid(monkeypatch):
-    monkeypatch.setitem(gm.WALK_OPTIONS, "longest", 0.5)
+def test_the_fields_ranges_stay_under_half_the_grid():
     model, field, walk, leaf = _model()
     ranges = field.parameters["ranges"]
     width = (np.array(field.grid.shape) - 1.0) * field.spacing
     upper = np.asarray(ranges._back_transform(ranges.max_transformed))
-    np.testing.assert_allclose(upper, 0.5 * width, rtol=1e-6)
-    assert np.all(np.asarray(ranges.get_value()) < 0.5 * width)
-
-
-def test_a_field_update_that_lowers_the_bound_is_undone():
-    model, field, walk, leaf = _model()
-    model.e_step(sweeps=2)
-    model.walk_options["accept"] = True
-    before = [model._grid_sites(field, c) for c in range(2)]
-    values = iter(-np.arange(100.0))
-    model._elbo = lambda seed: (next(values), 0.0, True)
-    record = model.e_step(sweeps=1, refresh=False)
-    assert record["walk_steps"] == [0.0]
-    for (l0, p0), c in zip(before, range(2)):
-        l1, p1 = model._grid_sites(field, c)
-        np.testing.assert_array_equal(l0, l1)
-        np.testing.assert_array_equal(p0, p1)
+    np.testing.assert_allclose(upper, gm.WALK_RANGE_SHARE * width, rtol=1e-6)
+    assert np.all(np.asarray(ranges.get_value()) < gm.WALK_RANGE_SHARE * width)
