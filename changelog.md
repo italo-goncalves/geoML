@@ -104,6 +104,17 @@ bound check on each field update and the full
 Gauss-Newton step were measured and not kept (`docs/gridded-gp.md`,
 stage 6). `bo.maximize` now raises its own error when every evaluation
 failed rather than crashing inside the warp.
+* **A walk alone is propagated with one realization.** Every realization
+walks the field's mean, so a network whose only depth is walks (no node
+reading hidden axes) holds copies of one realization, which are one
+model: in float64 the bound and the prediction at one realization and at
+four agree to 1e-12. Its default is now one, a seventh of the time on the
+research's folded band and a third of the time and memory on the folded
+vein, at the same scores over three seeds
+(`docs/benchmarks/gridded_walk_realizations.py`); a network with hidden
+axes keeps `REALIZATIONS`. A first measurement had the vein 28% worse at
+one: the benchmark built its options before `set_seed`, so the searches
+were unseeded (`docs/benchmarks/gridded_walk_copies.py` isolated it).
 
 ## version 0.9.6
 * **XLA compiles the quadrature on the CPU only.** Under 0.9.5 a GeoScape

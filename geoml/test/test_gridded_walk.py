@@ -10,7 +10,8 @@ ranges capped; the adjoint gradient the field's sites read against finite
 differences, and their diagonal Gauss-Newton curvature against the exact
 diagonal; no fold under the step's bound on a field at its prior, and the
 search refusing a step past it; the E-step, training, prediction and a
-save.
+save; a walk alone taking one realization, four copies of it giving its
+bound and prediction.
 """
 import numpy as np
 import pytest
@@ -248,6 +249,7 @@ def _determinants(end, grid):
 
 def test_no_fold_under_the_bound_and_the_search_refuses_past_it():
     model, field, walk, leaf = _model()
+    model.n_realizations = 2
     shortest = float(np.min(field.parameters["ranges"].get_value()))
     bound = shortest / (walk.step * gm.LIPSCHITZ)
     walk.parameters["amp"].set_value(0.95 * bound)
@@ -306,12 +308,33 @@ def test_a_walks_nodes_are_refused_where_they_cannot_go():
 
 def test_every_realization_walks_the_fields_mean():
     model, field, walk, leaf = _model()
+    model.n_realizations = 4
     walk.parameters["amp"].set_value(2.0)
     model.e_step(sweeps=3)
     _, hidden, _ = model._forward()
     end = model._walk(walk, hidden)
     assert np.max(np.abs(end - field.grid.points()[None])) > 1e-4
     assert np.max(np.abs(end - end[:1])) == 0.0
+
+
+def test_a_walk_alone_takes_one_realization_its_copies_being_one_model():
+    model, field, walk, leaf = _model()
+    assert model.deep and model.n_realizations == 1
+    # in float64: float32 rounds the copies' sums apart by 2e-4 here
+    model.dtype = tf.float64
+    walk.parameters["amp"].set_value(2.0)
+    model.e_step(sweeps=3)
+    x = np.random.default_rng(5).uniform(0.1, 0.9, (20, 2))
+    bounds, means = [], []
+    for n_sim in (1, 4):
+        model.n_realizations = n_sim
+        bounds.append(model.log_likelihood()[0])
+        target = geoml.data.PointData.from_array(x)
+        model.predict(target, n_sim=4)
+        means.append(np.asarray(target.variables["V"].latent_mean.values,
+                                float))
+    np.testing.assert_allclose(bounds[1], bounds[0], rtol=1e-10)
+    np.testing.assert_allclose(means[1], means[0], atol=1e-9)
 
 
 def test_the_fields_ranges_stay_under_half_the_grid():

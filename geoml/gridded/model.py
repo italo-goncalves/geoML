@@ -307,7 +307,13 @@ class GriddedVGP(_models._GPModel):
                                  % (member.n_dim, data.n_dim))
         self._n_dim = data.n_dim
         self.dtype = _tf.float32
-        self.n_realizations = REALIZATIONS if self.deep else 1
+        # a walk walks its field's mean, the same path in every
+        # realization, and copies of one realization are one model: a
+        # network whose only depth is walks takes one (the same scores at
+        # a seventh to a third of the time,
+        # `docs/benchmarks/gridded_walk_realizations.py`)
+        self.n_realizations = REALIZATIONS if any(
+            g.n_hidden for g in self._gps) else 1
         self._gaussian = all(_ex.family(lik) is _lk.Gaussian
                              for lik in self.likelihoods)
         # the marginal likelihood is closed only on a shallow network

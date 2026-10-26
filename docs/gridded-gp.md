@@ -857,6 +857,50 @@ start was kept, though with the mean walked a field at its prior sites
 walks the identity too; whether it still earns its cost (the bound starts
 far lower) was not measured.
 
+**One realization for a walk-only network, measured 2026-10-26**
+(`docs/benchmarks/gridded_walk_realizations.py`; the walk above, three
+epochs of 100 evaluations, three seeds, CPU; table in
+`figures/gridded_walk_realizations_cpu.txt`). With every realization
+walking the same path, `S` realizations are `S` copies of one, and
+the leaf's sites are already divided among them (`_sites`: the precision
+tiled `S` times over `S`), so the bound -- log-determinant, fit, sites
+term and the expected term summed over the copies over `S` -- is one
+realization's in exact arithmetic. Mean over seeds:
+
+| case | S | scores | amplitude | train s | sweep s | peak GB |
+|---|---|---|---|---|---|---|
+| E11 | 1 | RMSE 0.1197, NLPD -0.705, CRPS 0.0671, cov 90 0.863 | 0.64-1.00 | 72 | 0.16 | 1.2 |
+| E11 | 8 | RMSE 0.1201, NLPD -0.704, CRPS 0.0673, cov 90 0.870 | 0.73-1.31 | 532 | 1.48 | 1.8 |
+| vein | 1 | accuracy 0.965, IoU 0.874, Brier 0.034, log score 0.124 | 1.08-2.27 | 279 | 0.55 | 2.7 |
+| vein | 4 | accuracy 0.966, IoU 0.877, Brier 0.033, log score 0.124 | 1.38-2.05 | 741 | 1.84 | 7.3 |
+
+One realization is the same model, 7.4 times faster on E11 and 2.7 times
+on the vein, where it also needs a third of the memory; time and memory
+grow about linearly with `S`. Seed for seed the runs differ (the vein's
+worst seed is 0 at one realization and 1 at four, accuracy 0.945 and
+0.949), and the means agree well inside that spread.
+
+A first run of this table said otherwise -- the vein's Brier 28% worse
+at one realization than at four, and a single eight-realization seed
+better still -- because the benchmark built its options before
+`set_seed`, so every model's own seed (the search's Sobol design, the
+features, the log-determinant probes) came from the unseeded package
+generator, and no two runs searched alike. Isolated with
+`docs/benchmarks/gridded_walk_copies.py` on the vein: at parameters and
+sites trained at one realization, the bound at one and four is -93.1395
+and -93.1394 (log-determinant, fit and the hidden units' bounds agreeing
+to 1e-4), the leaf's marginal means to 3e-5 on a scale of 5, the
+variances to 9e-5, and one E-step sweep moves the sites to within 5e-6
+of each other; both on the dense route. Seeded, the two searches propose
+the same 15 points of the initial design, their objectives 1e-5 to 1e-3
+apart; from there each step of the search amplifies that rounding (the
+gap 0.02 at the first step after the design, 19 nats fifteen steps on),
+and the two still end at amplitude 0.933 and 0.932. Which seed lands in
+a worse basin is decided by float32 rounding, at either `S`. In float64
+the copies agree to 1e-12 (bound and prediction, `test_gridded_walk.py`),
+so a network whose only depth is walks now takes one realization by
+default; one with hidden axes keeps `REALIZATIONS`.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is
