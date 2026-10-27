@@ -115,6 +115,37 @@ vein, at the same scores over three seeds
 axes keeps `REALIZATIONS`. A first measurement had the vein 28% worse at
 one: the benchmark built its options before `set_seed`, so the searches
 were unseeded (`docs/benchmarks/gridded_walk_copies.py` isolated it).
+* **Stage 7: `cross_validate` takes a `GriddedVGP`.** A fold keeps the
+fitted hyperparameters and the full data's grids, swaps the fold's rows in
+(`GriddedVGP._set_data`, the data sites resized in their place in the
+parameter list), restarts every site -- the data sites and the hidden
+nodes' grid sites -- and refits them by an E-step, none where the marginal
+likelihood is closed: the counterpart of `refit="variational"`. `refit`,
+`method`, `iterations` and `epochs` are refused for it. Each fold's
+out-of-fold prediction is the one a model built from scratch on the fold's
+rows makes, to float32 rounding, under a Gaussian and a Student's t
+likelihood. `GriddedVGP.measurement_batches` gives the measurement samples
+the folds are scored on, on the noise rotation `VGPNetwork` draws
+(`models._measurement_rotation`, lifted out of it unchanged). The gridded
+nodes are in the catalogue as internal until the branch is released.
+* **Stage 7: the gridded GP against the experts, on the GPU**
+(`docs/benchmarks/gridded_vs_experts.py`; one seed, stopped before the
+largest sizes, `docs/gridded-gp.md`). From 1e4 data the gridded model is
+ahead. On Walker Lake at 1e4 it scores CRPS 53.1 in 966 s, against 57.2 in
+1800 s for 4000 inducing points in 16 experts. On a synthetic 3-D field at
+1e4 it scores 0.196 in 1132 s, against 0.216 in 3279 s. On Walker at 5e4 it
+scores 41.0, where the one experts run reached 64.4. At 1e3 the two tie on
+accuracy and the gridded model is four to eight times faster. On Tom East's
+817 Zn assays, cross-validated by hole, they tie on CRPS (3.17 against
+3.14). The experts cover 0.82–0.85 out of fold and the gridded model 0.95.
+At its coarsest spacing the gridded model's held-out grades blow up through
+the log link (rmse 53.7), for want of a range prior. Open: Walker at a
+spacing of 4 m fails from 1e4 data (CRPS 129, worse than at 1e3) for a
+reason not yet found. The GPU's float64 runs at 1/64 of its float32 rate,
+which favours the float32 gridded model's times. The experts needed an
+`Isotropic(50)` in front of the inducing points, a fixed iteration count
+(`training_tolerance=0.01` stopped them 330 nats short) and 1000 epochs by
+expert (the default 10 left Walker's rmse at 206 against 113).
 
 ## version 0.9.10
 * **A prediction on a GPU measures its batches** (GeoScape's item 45).

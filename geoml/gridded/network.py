@@ -522,3 +522,15 @@ def _sources(parent):
     hidden = [(p, c) for p in parent.parents
               if not isinstance(p, Coordinates) for c in range(p.size)]
     return coordinates[0], hidden
+
+
+# the catalogue lists these as internal while the gridded GP is unreleased:
+# a gridded network trains without gradients, which GeoScape's workflow
+# has no step for yet (`geoml.catalogue`; `docs/gridded-gp.md`, stage 7)
+for _category, _classes in (
+        ("input", (Coordinates,)),
+        ("latent", (GP,)),
+        ("function", (Scale, Bias, Linear, Walk)),
+        ("operation", (Concatenate,))):
+    for _class in _classes:
+        _class._catalogue = {"category": _category, "stability": "internal"}

@@ -325,34 +325,7 @@ class GriddedVGP(_models._GPModel):
             node.parameters["amplitude"].set_value(1.0)
             node.parameters["amplitude"].fix()
 
-        # which locations each likelihood measures, and the sites: one per
-        # measured output at each location, location-major
-        measured = []
-        for name in self.variables:
-            y, has_value = data.variables[name].get_measurements()
-            measured.append((_np.asarray(y, dtype=float),
-                             _np.all(_np.asarray(has_value) == 1.0, axis=1)))
-        rows = _np.any([m for _, m in measured], axis=0)
-        self._rows = _np.flatnonzero(rows)
-        self._measured = [m[rows] for _, m in measured]
-        self.y = [y[rows][m] for (y, _), m in zip(measured, self._measured)]
-        locations, outputs = [], []
-        for k, m in enumerate(self._measured):
-            for c in range(sizes[k]):
-                locations.append(_np.flatnonzero(m))
-                outputs.append(_np.full(m.sum(), self._columns[k] + c))
-        locations = _np.concatenate(locations)
-        outputs = _np.concatenate(outputs)
-        order = _np.lexsort([outputs, locations])
-        self._site_location = locations[order]
-        self._site_output = outputs[order]
-        # each output's sites in location order, the order of its
-        # likelihood's measured rows
-        self._output_sites = [_np.flatnonzero(self._site_output == o)
-                              for o in range(self.n_outputs)]
-        n_sites = len(self._site_location)
-
-        coordinates = _np.asarray(data.coordinates, dtype=float)[self._rows]
+        coordinates = self._contact(data)
         for node in self._gps:
             node.build(coordinates)
         for walk in self._walks:
@@ -379,28 +352,21 @@ class GriddedVGP(_models._GPModel):
             # one site per measurement: its location times its precision,
             # and its precision, updated by the E-step and saved with the
             # model so that a reloaded one predicts at once
-            self._add_parameter("site_location", _gpr.RealParameter(
-                _np.zeros(n_sites), _np.full(n_sites, -1e300),
-                _np.full(n_sites, 1e300), fixed=True))
-            self._add_parameter("site_precision", _gpr.RealParameter(
-                _np.full(n_sites, SITE_START), _np.zeros(n_sites),
-                _np.full(n_sites, 1e300), fixed=True))
+            for name, parameter in self._site_parameters():
+                self._add_parameter(name, parameter)
         # each hidden node's grid sites, at its prior to start with (a column
         # each where it has several outputs) and a walk's field pinned at
         # zero, each hidden axis's extent and each walk reader's box, all
         # saved so that a reloaded model reads its hidden nodes where it
         # left them
-        fields = [id(w.field) for w in self._walks]
         for i, node in enumerate(self._hidden):
             shape = [node.grid.size] if node.size == 1 \
                 else [node.grid.size, node.size]
-            start = WALK_START_PRECISION if id(node) in fields \
-                else SITE_START
             self._add_parameter("grid_location_%d" % i, _gpr.RealParameter(
                 _np.zeros(shape), _np.full(shape, -1e300),
                 _np.full(shape, 1e300), fixed=True))
             self._add_parameter("grid_precision_%d" % i, _gpr.RealParameter(
-                _np.full(shape, start), _np.zeros(shape),
+                _np.full(shape, self._grid_start(node)), _np.zeros(shape),
                 _np.full(shape, 1e300), fixed=True))
         for i, node in enumerate(self._gps):
             if node.n_hidden:
@@ -424,6 +390,58 @@ class GriddedVGP(_models._GPModel):
                         parameter.fix()
         self.e_step_log = []
 
+        self._interpolate(coordinates)
+        self.training_log = []
+        self._train_calls = 0
+
+    def _contact(self, data):
+        """Which locations each likelihood measures, and the sites: one per
+        measured output at each location, location-major. Returns the
+        coordinates of the rows any likelihood measures."""
+        measured = []
+        for name in self.variables:
+            y, has_value = data.variables[name].get_measurements()
+            measured.append((_np.asarray(y, dtype=float),
+                             _np.all(_np.asarray(has_value) == 1.0, axis=1)))
+        rows = _np.any([m for _, m in measured], axis=0)
+        self._rows = _np.flatnonzero(rows)
+        self._measured = [m[rows] for _, m in measured]
+        self.y = [y[rows][m] for (y, _), m in zip(measured, self._measured)]
+        sizes = [lik.size for lik in self.likelihoods]
+        locations, outputs = [], []
+        for k, m in enumerate(self._measured):
+            for c in range(sizes[k]):
+                locations.append(_np.flatnonzero(m))
+                outputs.append(_np.full(m.sum(), self._columns[k] + c))
+        locations = _np.concatenate(locations)
+        outputs = _np.concatenate(outputs)
+        order = _np.lexsort([outputs, locations])
+        self._site_location = locations[order]
+        self._site_output = outputs[order]
+        # each output's sites in location order, the order of its
+        # likelihood's measured rows
+        self._output_sites = [_np.flatnonzero(self._site_output == o)
+                              for o in range(self.n_outputs)]
+        return _np.asarray(data.coordinates, dtype=float)[self._rows]
+
+    def _site_parameters(self):
+        """The data sites at their start, as ``(name, parameter)``."""
+        n_sites = len(self._site_location)
+        return [("site_location", _gpr.RealParameter(
+                    _np.zeros(n_sites), _np.full(n_sites, -1e300),
+                    _np.full(n_sites, 1e300), fixed=True)),
+                ("site_precision", _gpr.RealParameter(
+                    _np.full(n_sites, SITE_START), _np.zeros(n_sites),
+                    _np.full(n_sites, 1e300), fixed=True))]
+
+    def _grid_start(self, node):
+        """A hidden node's starting grid precision: a walk's field pinned
+        at zero, any other node at its prior."""
+        fields = [id(w.field) for w in self._walks]
+        return WALK_START_PRECISION if id(node) in fields else SITE_START
+
+    def _interpolate(self, coordinates):
+        """The members' readings of the training rows."""
         self._interpolations = [_interp.Interpolation(
             m.grid, m.to_frame(coordinates), self.dtype)
             for m in self.members]
@@ -432,8 +450,31 @@ class GriddedVGP(_models._GPModel):
         if clamped > 0:
             _warnings.warn("%.1f%% of the training data lie outside the grid "
                            "and read its edge" % (100 * clamped))
-        self.training_log = []
-        self._train_calls = 0
+
+    def _set_data(self, data):
+        """Swaps ``data``'s rows in on the grids the model has, every site
+        restarted: the data sites, one per measurement of the new rows, and
+        each hidden node's grid sites. The hyperparameters and the hidden
+        axes' extents stay as they are -- a cross-validation fold's refit
+        (`geoml.models.cross_validate`)."""
+        self.data = data
+        coordinates = self._contact(data)
+        if not self._closed:
+            for name, parameter in self._site_parameters():
+                # in the old one's place: a save stores the parameters by
+                # registration order
+                old = self.parameters[name]
+                at = next(i for i, p in enumerate(self._all_parameters)
+                          if p is old)
+                self._all_parameters[at] = self.parameters[name] = parameter
+                self._param_ids.discard(id(old))
+                self._param_ids.add(id(parameter))
+        for i, node in enumerate(self._hidden):
+            location = self.parameters["grid_location_%d" % i]
+            location.set_value(_np.zeros(location.shape))
+            self.parameters["grid_precision_%d" % i].set_value(
+                _np.full(location.shape, self._grid_start(node)))
+        self._interpolate(coordinates)
 
     def __repr__(self):
         variables = "\n".join(" \t%s (%s)" % (v, type(lik).__name__)
@@ -1707,6 +1748,72 @@ class GriddedVGP(_models._GPModel):
         if clamped > 0:
             _warnings.warn("some locations lie outside the grid and read its "
                            "edge (up to %.1f%% of a batch)" % (100 * clamped))
+
+    def _measured_variables(self):
+        """The variables a measurement can be described for, with their
+        likelihoods, as `VGPNetwork`'s."""
+        return [(v, lik) for v, lik in zip(self.variables, self.likelihoods)
+                if lik.warped]
+
+    def measurement_batches(self, newdata, n_sim=20, n_nodes=32, where=None):
+        """The measurement samples, a batch of locations at a time, as
+        `VGPNetwork.measurement_batches`: each realization of the latent
+        field read through its likelihood's noise at ``n_nodes`` equal-share
+        nodes, rotated per location, component and realization from the
+        model's seed, in the variable's own units.
+
+        Parameters
+        ----------
+        newdata : geoml.data._SpatialData
+            Point locations to ask about.
+        n_sim : int
+            Latent realizations per location.
+        n_nodes : int
+            Noise values per realization.
+        where : optional
+            The locations to ask about, as in `predict`; all by default.
+
+        Yields
+        ------
+        rows : ndarray
+            Indices into `newdata` of the batch's locations.
+        samples : dict of str to ndarray
+            One ``(len(rows), size, n_sim * n_nodes)`` array per variable
+            whose likelihood carries a warping.
+        """
+        if newdata.rows_per_location != 1:
+            raise ValueError("a measurement is of a point, and %s fans each "
+                             "location out into %d rows"
+                             % (type(newdata).__name__,
+                                newdata.rows_per_location))
+        if self.data.n_dim != newdata.n_dim:
+            raise ValueError("dimension of newdata is incompatible with model")
+        where = _models._where_mask(newdata, where)
+        state, hidden = self._prediction(n_sim)
+        rows = _np.arange(newdata.n_data) if where is None \
+            else _np.flatnonzero(where)
+        for b in self.options.batch_index(
+                len(rows), batch_size=self.options.prediction_batch_size):
+            batch = rows[b]
+            x, _ = newdata.get_batched_coordinates(batch)
+            _, _, realizations, _ = self._predict_rows(
+                state, _np.asarray(x, dtype=float), hidden)
+            realizations = _tf.cast(realizations, _tf.float64)
+            out, k = {}, 0
+            for name, likelihood, lo, hi in zip(
+                    self.variables, self.likelihoods, self._columns[:-1],
+                    self._columns[1:]):
+                if not likelihood.warped:
+                    continue
+                samples = likelihood.measurement_samples(
+                    realizations[:, lo:hi, :], n_nodes,
+                    shift=_tf.constant(_models._measurement_rotation(
+                        self.options.seed, k, likelihood.size, batch, n_sim),
+                        _tf.float64))
+                out[name] = self.data.variables[name].from_model_units(
+                    _np.asarray(samples))
+                k += 1
+            yield batch, out
 
 
 @_tf.function(reduce_retracing=True)

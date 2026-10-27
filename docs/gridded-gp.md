@@ -901,6 +901,136 @@ the copies agree to 1e-12 (bound and prediction, `test_gridded_walk.py`),
 so a network whose only depth is walks now takes one realization by
 default; one with hidden axes keeps `REALIZATIONS`.
 
+### Stage 7, decided 2026-10-26
+
+The user's answers, in one round:
+
+- **Cross-validation** refits a fold's *sites* and nothing else, the
+  counterpart of `refit="variational"`: the hyperparameters stay at the
+  full-data fit, the held-out rows' sites are dropped, every other site
+  restarts from its start and an E-step runs to convergence. There is
+  no search per fold. The rows are swapped into one model, as
+  `VGPNetwork`'s folds are, and `method=`/`iterations=` are refused for
+  a gridded model rather than read as something else.
+- **The catalogue** declares the gridded classes *internal* while the
+  branch is unreleased, enough for the completeness test. They are
+  offered (experimental, categories of their own, parents only from
+  their own family) when the user decides to merge: GeoScape has no way
+  to train a model without Adam yet.
+- **2-D data**: Walker Lake's exhaustive field, subsampled at 1e3, 1e4
+  and 5e4 points, three draws each, scored on a random 20 000 of the
+  points not drawn.
+- **3-D data**: a synthetic field of known truth, for scale (1e4 to 1e5
+  points), and **Tom East** -- GeoScape's Macpass 03 project, the "Tom
+  East - free" export: 817 Zn assays from 43 holes, 2 m composites, in a
+  217 x 381 x 316 m box -- scored by folds of whole holes through the
+  cross-validation above. At 817 data no time advantage is expected;
+  the case is the anisotropic drillhole geometry.
+- **Equal wall time** is read off curves, not a matched point: a ladder
+  of sizes on each side (grid spacing; inducing points x experts),
+  scores against training plus prediction time, compared as Pareto
+  fronts, with peak memory recorded.
+- **The experts**: `VGPNetwork`, a `BasicGP` on `experts(from_kmeans(data,
+  M), K)` with the expected kernel's defaults, M in {500, 1000, 2000,
+  4000} and K keeping about 250 points an expert, trained full-batch
+  below 1e4 data and by expert above. Both sides Gaussian with `BoxCox
+  -> ZScore` for a grade, Matern 3/2 (the kernel the research gridded;
+  the exponential cannot be gridded).
+- **Shallow models only.** The walk against `GPWalk` is stage 6's
+  measurement, cited rather than rerun; deep gridded models were never
+  gated in 3-D.
+- **On the GPU** (the user's call, the GPU having come free; an RTX 4060
+  Ti, 16 GB). Stage 2 measured the gridded model slower there than on
+  the CPU (73.5 s against 15 s at 5e4), a roadmap note, so this
+  comparison measures it where it was slow. One capped process per
+  configuration, a warm-up call left out of the timing, three seeds a
+  point; the benchmark is `docs/benchmarks/gridded_vs_experts.py`.
+
+### Stage 7, measured 2026-10-27
+
+**One seed, and not the whole ladder.** The matrix ran seed 0 first,
+cheapest first, and the user stopped it 33 hours in, after 29 runs.
+Missing from the plan: the experts at 1000, 2000 and 4000 inducing
+points on Walker at 5e4 (the 1000 run was cut off partway), the synthetic
+field at 3e4 and 1e5, and seeds 1 and 2 everywhere. With one seed the
+spread between draws is not measured, so differences of a few percent
+are not findings. The driver skips a configuration whose result is
+saved, so the rest can be run later without repeating anything.
+Table: `figures/gridded_vs_experts.txt`; CRPS against seconds per case:
+`figures/gridded_vs_experts_<case>.png`.
+
+| Case | N | gridded, best | experts, best | experts at the gridded model's time |
+|---|---|---|---|---|
+| Walker | 1e3 | CRPS 70.8, rmse 138, 18 s (spacing 4) | 71.0, 136, 147 s (1000) | none that fast |
+| Walker | 1e4 | 53.1, 105, 966 s (spacing 1); 53.2 in 828 s (2) | 57.2, 109, 1800 s (4000) | 59.4 at 1034 s (2000) |
+| Walker | 5e4 | 41.0, 85.6, 4924 s (spacing 2) | 64.4, 124, 969 s (500, the only one run) | not run |
+| synthetic | 1e4 | 0.196, 0.347, 1132 s (spacing 1.5) | 0.216, 0.375, 3279 s (4000) | 0.221 at 1350 s (2000) |
+| Tom East | 817 | 3.17, 6.47, 22 s (spacing 3) | 3.14, 6.02, 119 s (500) | 3.38 at 63 s (250) |
+
+- **From 1e4 data on, the gridded model leads on accuracy.** On Walker
+  and the synthetic field at 1e4, every experts run is behind every
+  gridded spacing but Walker's coarsest. The best experts run took
+  almost twice the gridded model's time or more, and still scored about
+  8% (Walker) and 10% (synthetic) worse on CRPS. More inducing points help
+  the experts steadily (CRPS 65.9, 62.2, 59.4, 57.2 on Walker) at a cost
+  that grows faster than the gain. At 5e4 the one experts run is far
+  behind. At 1e3 the two tie on accuracy and the gridded model is four
+  to eight times faster.
+- **Spacing matters little once it is fine enough.** The two finer
+  spacings agree to within 1% on every case at or above 1e4. On Walker
+  at 5e4, spacing 2 matches spacing 1 in 64% of the time (4924 s
+  against 7627 s).
+- **Coverage.** The experts' 90% intervals cover 0.92–0.96: they are a
+  little wide everywhere, the synthetic field most. The gridded model's
+  cover 0.90–0.92 on Walker and 0.88 on the synthetic field: a little
+  narrow there.
+- **Memory.** On Walker and the synthetic field below 5e4, the gridded
+  model held less on the GPU (0.5–1.2 GB against 1.4–3.8 GB for the
+  experts). At 5e4 it held 5.4–6.7 GB, against 2.8 GB for the experts'
+  one run. On Tom East the experts held less (30–140 MB against
+  90–600 MB). Host memory was 1.7–3.1 GB on both sides throughout.
+- **Tom East is a draw on CRPS, with different failures.** The experts
+  are ahead on rmse (6.02 against 6.47) but cover 0.82–0.85 out of fold.
+  The gridded model covers 0.95 at every spacing. The coarsest spacing
+  (8 m) reads rmse 53.7 out of fold: with no range prior, the gridded
+  model fits long ranges and an amplitude of about 2.6 to 817 data, and
+  a held-out hole's latent variance (about 5–6) comes back through the
+  log link as grades of hundreds of percent. A range prior for the
+  gridded model is the obvious next step and is not built.
+- **Walker at spacing 4 failed from 1e4 data, not understood.** At 1e3 it
+  is the best spacing (CRPS 70.8). At 1e4 it scores 129, worse than
+  with a tenth of the data, its intervals very wide (coverage 0.95,
+  goodness 0.98). At 5e4 it scores 50.3, against 41.0 for spacing 2. One
+  candidate is the range floor: 15 spacings is 60 m at spacing 4,
+  possibly above Walker's short-range structure once the data can see
+  it. That candidate is not checked. The bad fit at 1e4 suggests a search
+  that also landed somewhere bad.
+
+**The experts needed settings of their own to be a fair opponent.** Each
+was measured, and the benchmark's comments hold the numbers:
+
+- An `Isotropic(50)` in front of the inducing points, as the manual's
+  Walker models have. `BasicGP`'s range prior has its mode at one in
+  the transform's units, so without a transform it pulls the ranges to
+  a metre (rmse 198 against 138 on Walker at 1e3).
+- A fixed 2000 iterations full-batch, not `training_tolerance`. At 0.01
+  the rule stopped at 123 iterations, 330 nats short of convergence
+  (rmse 179 against 140). At 0.001 it stopped at 513, 60 nats short (rmse
+  147).
+- 1000 epochs of `train_by_expert` from 1e4 data. The default 10 left
+  rmse at 206. Thirty, 100, 300 and 1000 epochs gave 159, 131, 117 and
+  113, against 110 for 2000 full-batch iterations in 1191 s.
+- On Tom East, a `BoxCox` shift of one percent on both sides. With the
+  default shift the exponent trains to zero (a logarithm) and the
+  smallest assays, at 0.005%, put samples at thousands of percent.
+
+**The device favours the gridded model.** The RTX 4060 Ti runs float64
+at about 1/64 of its float32 rate. The experts compute in float64 and
+the gridded model in float32, so on this GPU the time axis is tilted
+toward the gridded model by more than either method's design. Stage 2
+measured the gridded model faster on the CPU than on the GPU, so a CPU
+comparison is the fairer one for the time axis. It is not run.
+
 ## What changes in geoML's rules
 
 `CLAUDE.md` says all computation is float64 and all training is

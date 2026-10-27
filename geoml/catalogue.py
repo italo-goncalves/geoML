@@ -46,7 +46,8 @@ CATALOGUE_FORMAT = 2
 
 # the modules whose every public class is catalogued
 MODULES = ("geoml.latent.network", "geoml.latent.fourier", "geoml.kernels",
-           "geoml.transform", "geoml.warping", "geoml.likelihood")
+           "geoml.transform", "geoml.warping", "geoml.likelihood",
+           "geoml.gridded.network")
 
 # the functions and methods a script calls, by the path they are reached
 # at, and the category each belongs to

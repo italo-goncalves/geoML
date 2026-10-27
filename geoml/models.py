@@ -3821,20 +3821,8 @@ class VGPNetwork(_GPModel):
         # row for row: nothing to a per-row score, and a caller reading
         # samples jointly across calls should know.
         def rotation(k, size, rows, stream=1):
-            """The rows' slice of the k-th variable's `(n_data, size,
-            n_sim)` stream, drawn without generating what comes before it:
-            PCG64 spends exactly one 64-bit output per double, so advancing
-            by the rows' offset lands where a whole draw would. Stream 1
-            rotates the noise, stream 2 the latent jitter."""
-            first, last = int(rows[0]), int(rows[-1])
-            # the generator `default_rng` would build, named so that its
-            # `advance` is on the type
-            bits = _np.random.PCG64(
-                _np.random.SeedSequence([self.options.seed, stream, k]))
-            bits.advance(first * size * n_sim)
-            block = _np.random.Generator(bits).random(
-                (last - first + 1, size, n_sim))
-            return block[_np.asarray(rows) - first]
+            return _measurement_rotation(self.options.seed, k, size, rows,
+                                         n_sim, stream)
 
         def batch_measure(x, x_var, n_splits, rows):
             per_leaf, jitters, like = [], [], []
@@ -3983,6 +3971,21 @@ class VGPNetwork(_GPModel):
                 newdata.variables[v].set_responsibilities(answer)
             out[v] = answer
         return out
+
+
+def _measurement_rotation(seed, k, size, rows, n_sim, stream=1):
+    """The rows' slice of the k-th measured variable's `(n_data, size,
+    n_sim)` stream of uniforms, drawn without generating what comes before
+    it: PCG64 spends exactly one 64-bit output per double, so advancing by
+    the rows' offset lands where a whole draw would. Stream 1 rotates the
+    noise, stream 2 the latent jitter (`VGPNetwork.measurement_batches`)."""
+    first, last = int(rows[0]), int(rows[-1])
+    # the generator `default_rng` would build, named so that its `advance`
+    # is on the type
+    bits = _np.random.PCG64(_np.random.SeedSequence([seed, stream, k]))
+    bits.advance(first * size * n_sim)
+    block = _np.random.Generator(bits).random((last - first + 1, size, n_sim))
+    return block[_np.asarray(rows) - first]
 
 
 def _where_mask(container, where):
@@ -4300,10 +4303,19 @@ def cross_validate(model: VGPNetwork, folds: str = "fold",
     Categorical variables get no rows -- subset the returned container by
     fold and use the variable's own `compute_metrics`.
 
+    A `geoml.gridded.GriddedVGP` is refitted the way `refit="variational"`
+    refits a network: its hyperparameters and grids stay as fitted, every
+    site restarts -- the data sites, now one per measurement of the fold's
+    rows, and the hidden nodes' grid sites -- and an E-step refits them
+    (none where the marginal likelihood is closed, the sites following from
+    the hyperparameters). `refit`, `method`, `iterations` and `epochs` do
+    not apply to it and are refused if set.
+
     Parameters
     ----------
     model
-        A trained model. It is saved and copied; the original is untouched.
+        A trained model, a `VGPNetwork` or a `geoml.gridded.GriddedVGP`. It
+        is saved and copied; the original is untouched.
     folds
         Name of the metadata column holding the fold labels, as
         :meth:`~geoml.data.PointData.spatial_k_fold` writes. Any labelling
@@ -4416,6 +4428,15 @@ def cross_validate(model: VGPNetwork, folds: str = "fold",
         raise ValueError(
             "method must be 'full', 'svi' or 'by_expert', got %r"
             % (method,))
+    # late: the gridded model imports this module
+    import geoml.gridded.model as _gridded
+    gridded = isinstance(model, _gridded.GriddedVGP)
+    if gridded and (refit != "variational" or method != "full"
+                    or iterations != 200 or epochs != 50):
+        raise ValueError(
+            "a gridded model's fold restarts its sites and refits them by an "
+            "E-step at the fitted hyperparameters; refit, method, iterations "
+            "and epochs do not apply to it")
 
     cleanup = path is None
     if cleanup:
@@ -4439,7 +4460,26 @@ def cross_validate(model: VGPNetwork, folds: str = "fold",
             for done, fold in enumerate(fold_names):
                 report(done)
                 held = labels == fold
-                if fold_model is None:
+                if gridded:
+                    if fold_model is None:
+                        # around all the rows, so that the grids are the
+                        # ones the model was fitted on, which cover the
+                        # held-out rows too
+                        fold_model = _cast(
+                            _gridded.GriddedVGP,
+                            _persistence.load_model(saved, data=data))
+                        sites = [fold_model.parameters.get(name) for name
+                                 in ("site_location", "site_precision")]
+                        kept = [(p, _np.array(p.get_value()))
+                                for p in fold_model._all_parameters
+                                if not any(p is s for s in sites)]
+                    for parameter, value in kept:
+                        parameter.set_value(value)
+                    fold_model._set_data(data[~held])
+                    if not fold_model._closed:
+                        fold_model.e_step(refresh=False)
+                    fold_model.predict(oof, n_sim, where=held)
+                elif fold_model is None:
                     # Rebuilt from the file once, around the first fold's rows.
                     # Every later fold swaps its rows in, restores the file's
                     # parameters and zeroes the optimizer's memory, all in
@@ -4458,25 +4498,27 @@ def cross_validate(model: VGPNetwork, folds: str = "fold",
                     fold_model._set_data(data[~held])
                     fold_model.update_parameters(value, shape, position)
                     fold_model._reset_optimizer()
-                if refit == "variational":
-                    _fresh_variational_state(fold_model)
-                elif refit == "leaves":
-                    _fresh_variational_state(
-                        fold_model, nodes=_terminal_gp_nodes(fold_model))
-                # the batch size rides in the model's own options, so the fold
-                # copy already has whatever the original was trained with
-                if method == "svi":
-                    fold_model.train_svi(epochs=epochs)
-                elif method == "by_expert":
-                    fold_model.train_by_expert(epochs=epochs,
-                                               **(expert_options or {}))
-                else:
-                    fold_model.train_full(max_iter=iterations)
-                if method == "by_expert":
-                    fold_model.predict_by_expert(oof, n_sim, where=held)
-                else:
-                    fold_model._predict(oof, n_sim, True, held,
-                                        check_measurements=False)
+                if not gridded:
+                    if refit == "variational":
+                        _fresh_variational_state(fold_model)
+                    elif refit == "leaves":
+                        _fresh_variational_state(
+                            fold_model, nodes=_terminal_gp_nodes(fold_model))
+                    # the batch size rides in the model's own options, so the
+                    # fold copy already has whatever the original was trained
+                    # with
+                    if method == "svi":
+                        fold_model.train_svi(epochs=epochs)
+                    elif method == "by_expert":
+                        fold_model.train_by_expert(epochs=epochs,
+                                                   **(expert_options or {}))
+                    else:
+                        fold_model.train_full(max_iter=iterations)
+                    if method == "by_expert":
+                        fold_model.predict_by_expert(oof, n_sim, where=held)
+                    else:
+                        fold_model._predict(oof, n_sim, True, held,
+                                            check_measurements=False)
 
                 held_points = oof[held]
                 held_rows = _np.flatnonzero(held)
