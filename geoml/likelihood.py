@@ -2954,8 +2954,9 @@ class CensoredSimplex(Gaussian):
     or followed by increasing links that act on each part alone and are
     defined on the whole line: `ZScore`, `Center`, `Scale`, `SinhArcsinh`,
     `YeoJohnson`, `Arcsinh` or `Spline`. With affine links every integral
-    in the shift is exact; any other is integrated about a centre
-    linearized through it. Training takes the expectation over the latent
+    in the shift is exact; any other is integrated about a centre found by
+    scanning the shift and refined through the links, on nodes a row's
+    realizations share. Training takes the expectation over the latent
     realizations (`GPOptions.training_samples`); prediction, the
     measurement samples and cross-validation are `Gaussian`'s, the zeros
     coming back exactly from the warping's way back.
@@ -2968,8 +2969,12 @@ class CensoredSimplex(Gaussian):
         Data augmentation, as in `Gaussian`.
     max_hidden
         The most parts a row may be missing and still be scored. The model
-        leaves out the rows missing more, and says how many. Up to three
-        the integrals are exact to within 3e-4 nats a row; four or more
+        leaves out the rows missing more, and says how many. Up to three,
+        the integrals are exact to within 3e-4 nats a row under affine
+        links. Under other links they are exact to within about 1e-3 for
+        realizations close to the data and lose accuracy as realizations
+        move away from it (up to 8 nats where a realization scores under
+        -100 nats); four or more
         positive parts among the missing ones are integrated by 1024 Sobol
         points, within about 3e-3, at a cost that grows quickly with
         them.

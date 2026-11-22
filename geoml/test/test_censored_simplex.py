@@ -321,6 +321,23 @@ def test_four_hidden_parts_are_the_completions_integrated():
     assert ours == pytest.approx(reference, abs=2e-2)
 
 
+@pytest.mark.parametrize("kind", ["affine", "sinh"])
+@pytest.mark.parametrize("case", range(len(HIDDEN)))
+def test_realizations_sharing_nodes_each_get_their_own_value(case, kind):
+    # a row's realizations share one set of nodes; where they spread less
+    # than the noise, each still reads what it reads alone
+    row, hidden = HIDDEN[case]
+    hidden = np.array(hidden)
+    spread = np.random.default_rng(3).normal(0.0, 0.1, (D, 6)) * SD[:, None]
+    f = (LATENT[:, None] + spread)[None]
+    rows = np.where(hidden, 1.0, row)[None, :]
+    together = _ours(rows, ~hidden[None, :], f, 0.5, kind)[0]
+    for s in range(f.shape[2]):
+        alone = _ours(rows, ~hidden[None, :], f[:, :, s:s + 1], 0.5,
+                      kind)[0, 0]
+        assert together[s] == pytest.approx(alone, abs=1e-3), s
+
+
 def test_a_remainder_of_nothing_makes_the_hidden_parts_zeros():
     rows = np.array([[0.4, 0.6, 1.0], [0.4, 0.6, 0.0]])
     observed = np.array([[True, True, False], [True, True, True]])

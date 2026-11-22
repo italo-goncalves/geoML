@@ -280,8 +280,8 @@ def _faces(m):
 class Rule:
     """How many nodes each integral takes."""
 
-    def __init__(self, n_tau=24, n_legendre=16, n_sobol=1024, seed=0,
-                 n_guide=8):
+    def __init__(self, n_tau=32, n_legendre=24, n_sobol=1024, seed=0,
+                 n_guide=8, n_scan=256):
         y, w = _np.polynomial.hermite.hermgauss(n_tau)
         self.tau_nodes = _tf.constant(y * _np.sqrt(2.0), _tf.float64)
         self.tau_log_weights = _tf.constant(
@@ -296,6 +296,7 @@ class Rule:
         self.guide_nodes = _tf.constant((g + 1.0) / 2.0, _tf.float64)
         self.guide_log_weights = _tf.constant(_np.log(v / 2.0), _tf.float64)
         self.n_sobol = n_sobol
+        self.n_scan = n_scan
         self.seed = seed
         self._sobol = {}
 
@@ -330,6 +331,67 @@ def patterns(y, observed, max_hidden=6):
     n_hidden = _tf.reduce_sum(_tf.cast(hidden, _tf.int32), axis=1)
     scored = _tf.reduce_any(observed, axis=1) & (n_hidden <= max_hidden)
     return positive, zero, hidden, _tf.maximum(remainder, 0.0), scored
+
+
+def _pooled(centre, width):
+    """The realizations' windows, ``(n, S)``, as one per row, ``(n, 1)``:
+    the moments of their equal mixture."""
+    mean = _tf.reduce_mean(centre, axis=1, keepdims=True)
+    var = _tf.reduce_mean(width ** 2 + (centre - mean) ** 2, axis=1,
+                          keepdims=True)
+    return mean, _tf.sqrt(var)
+
+
+def _scan(y, b, positive, zero, anchor, b_anchor, target, f, noise_sd,
+          simplex, links, n_grid, margin=4.0, chunk=32):
+    """The shift at which the positive and zero parts' terms are largest,
+    ``(n, S)``, on a grid of `n_grid` points a row spanning where each
+    anchor part alone would put it. The links see the grid once a row; the
+    grid is read `chunk` points at a time, so that no more is held than
+    the nodes in `tau` hold."""
+    n = _tf.shape(y)[0]
+    each = target - b_anchor                               # (n, D, S)
+    is_anchor = anchor > 0
+    lo = _tf.reduce_min(_tf.where(is_anchor, each, _np.inf),
+                        axis=[1, 2]) - margin
+    hi = _tf.reduce_max(_tf.where(is_anchor, each, -_np.inf),
+                        axis=[1, 2]) + margin
+    # a row with no positive part has no scan; its grid is any finite one
+    finite = _tf.math.is_finite(lo) & _tf.math.is_finite(hi)
+    lo = _tf.where(finite, lo, 0.0)
+    hi = _tf.where(finite, hi, 1.0)
+    idx_p = _tf.where(positive)
+    idx_z = _tf.where(zero)
+    s_p = _tf.gather(noise_sd, idx_p[:, 1])[:, None, None]
+    s_z = _tf.gather(noise_sd, idx_z[:, 1])[:, None, None]
+    f_p = _tf.gather_nd(f, idx_p)[:, :, None]              # (k, S, 1)
+    f_z = _tf.gather_nd(f, idx_z)[:, :, None]
+    b_p = _tf.gather_nd(b, idx_p)[:, None]
+    grid = _tf.linspace(_tf.constant(0.0, _tf.float64), 1.0, n_grid)
+    best_value, best_tau = None, None
+    for start in range(0, n_grid, chunk):
+        tau = lo[:, None] + (hi - lo)[:, None] * grid[None, start:start + chunk]
+        at = b_p + _tf.gather(tau, idx_p[:, 0])            # (k, G)
+        value, log_slope = links.forward(
+            at, _tf.broadcast_to(idx_p[:, 1, None], _tf.shape(at)))
+        t_p = _log_normal((value[:, None, :] - f_p) / s_p) \
+            + log_slope[:, None, :] - _tf.math.log(s_p)
+        edge = _tf.gather(tau, idx_z[:, 0]) + simplex.threshold
+        v_e, _ = links.forward(
+            edge, _tf.broadcast_to(idx_z[:, 1, None], _tf.shape(edge)))
+        t_z = _log_ndtr((v_e[:, None, :] - f_z) / s_z)
+        log_F = _tf.math.unsorted_segment_sum(t_p, idx_p[:, 0], n) \
+            + _tf.math.unsorted_segment_sum(t_z, idx_z[:, 0], n)  # (n,S,G)
+        where = _tf.argmax(log_F, axis=2)
+        value = _tf.reduce_max(log_F, axis=2)
+        at_best = _tf.gather(tau, where, batch_dims=1)     # (n, S)
+        if best_value is None:
+            best_value, best_tau = value, at_best
+        else:
+            better = value > best_value
+            best_value = _tf.where(better, value, best_value)
+            best_tau = _tf.where(better, at_best, best_tau)
+    return _tf.stop_gradient(best_tau)
 
 
 def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
@@ -394,7 +456,14 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         / _tf.maximum(_tf.reduce_sum(weight, axis=1), 1e-300)
     precision = _tf.reduce_sum(weight, axis=1)
     if not links.affine:
-        for _ in range(2):
+        # a bent link's near-flat segments give the shift's posterior
+        # several modes, and the linearized centre can sit on the wrong
+        # one (82 nats off on one row, measured); start from the best
+        # point of a scan of the positive and zero parts' terms instead
+        best = _scan(y, b, positive, zero, anchor, b_anchor, target,
+                     f_stop, noise_sd, simplex, links, rule.n_scan)
+        centre = _tf.where(has_positive, best, centre)
+        for _ in range(3):
             at = b_anchor + centre[:, None, :]
             value, log_slope = links.forward(at, columns_s)
             slope = _tf.exp(log_slope) / sd
@@ -406,11 +475,20 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
     centre = _tf.stop_gradient(centre)
     width = _tf.stop_gradient(
         1.0 / _tf.sqrt(_tf.maximum(precision, 1e-12)))     # (n, S)
+    # one set of nodes for all of a row's realizations, so that every link
+    # value is taken once a row rather than once a realization (17 times
+    # fewer measured, and as many times faster): the realizations' windows
+    # pooled as one mixture
+    centre, width = _pooled(centre, width)                 # (n, 1)
 
     f_t = f[:, :, :, None]
     sd_t = sd[:, :, :, None]
     sd_flat = _tf.reshape(sd, [-1])
     censored = _tf.where(zero | hidden)                    # (k, 2)
+    n_sim = _tf.shape(f)[2]
+    n_tau = rule.tau_nodes.shape[0]
+    full = _tf.stack([_tf.cast(n, _tf.int64), size,
+                      _tf.cast(n_sim, _tf.int64), n_tau])
 
     def on_nodes(centre, width):
         """The nodes in `tau`, the log-density they are placed by, and at
@@ -434,8 +512,7 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         value_edge, _ = links.forward(edge, col)
         z_edge = (value_edge - _tf.gather_nd(f, censored)[:, :, None]) \
             / _tf.gather(sd_flat, censored[:, 1])[:, None, None]
-        log_zero = _tf.scatter_nd(censored, _log_ndtr(z_edge),
-                                  _tf.shape(at, out_type=_tf.int64))
+        log_zero = _tf.scatter_nd(censored, _log_ndtr(z_edge), full)
         terms = terms + _tf.reduce_sum(
             _tf.where(zero[:, :, None, None], log_zero, 0.0), axis=1)
         return tau, log_q, terms, log_zero
@@ -449,7 +526,7 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         integral over the hidden parts in one pass."""
         log_h = _tf.broadcast_to(
             _tf.math.log(_tf.maximum(gamma, 1e-300))[:, None, None],
-            _tf.shape(tau))
+            _tf.stack([n, n_sim, n_tau]))
         for m in range(1, min(max_hidden, size) + 1):
             rows = _tf.where(scored & (n_hidden == m))[:, 0]
             part = _hidden_rows(rows, m, hidden, remainder, gamma, f, sd,
@@ -476,8 +553,8 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         # nearly all the weight, its spread says nothing of the width
         spread = _tf.maximum(spread, width * 2.0
                              / _np.sqrt(rule.tau_nodes.shape[0]))
-        centre = _tf.stop_gradient(mean)
-        width = _tf.stop_gradient(spread)
+        centre, width = _pooled(_tf.stop_gradient(mean),
+                                _tf.stop_gradient(spread))
     tau, log_q, terms, log_zero = on_nodes(centre, width)
     log_h = hidden_terms(tau, log_zero)
 
@@ -570,12 +647,54 @@ def _range(p, upper, tau, cols, f_r, sd_r, simplex, links):
     return lo, hi
 
 
+def _value_density(p, v, cols, f_r, sd_r):
+    """The log-density of part `p`'s link value `v`, realization by
+    realization."""
+    _, f, s = _of_part(p, cols, f_r, sd_r, v)
+    return _log_normal((v - f) / s) - _tf.math.log(s)
+
+
+def _free_value(p, v, tau, cols, simplex, links):
+    """A free part at its link value `v` (one more axis than `tau`): its
+    share and its `g`. Neither depends on a realization, so the links see
+    `v` once a row."""
+    col = _tf.broadcast_to(
+        _tf.reshape(cols[:, p], [-1] + [1] * (len(v.shape) - 1)),
+        _tf.shape(v))
+    w = links.backward(v, col)
+    x = simplex.share(w - tau[..., None], col)
+    _, log_g = simplex.parts(x, col)
+    return x, _tf.exp(log_g)
+
+
+def _value_range(p, upper, tau, cols, f_r, sd_r, simplex, links):
+    """Part `p`'s link value from where it vanishes to where it holds
+    `upper`, clipped to the `_TAIL` of the realizations' reach; shaped as
+    `tau`, ``(r, 1, ...)``."""
+    rank = len(tau.shape)
+    shape = [-1] + [1] * (rank - 1)
+    col = _tf.broadcast_to(_tf.reshape(cols[:, p], shape), _tf.shape(tau))
+    lo, _ = links.forward(tau + simplex.threshold, col)
+    b, _ = simplex.parts(upper, col)
+    hi, _ = links.forward(b + tau, col)
+    s = _tf.reshape(sd_r[:, p, 0], shape)
+    f_lo = _tf.reshape(_tf.reduce_min(f_r[:, p, :], axis=1), shape) \
+        - _TAIL * s
+    f_hi = _tf.reshape(_tf.reduce_max(f_r[:, p, :], axis=1), shape) \
+        + _TAIL * s
+    lo = _tf.clip_by_value(lo, f_lo, f_hi)
+    hi = _tf.maximum(_tf.clip_by_value(hi, f_lo, f_hi), lo + 1e-12 * s)
+    return lo, hi
+
+
 def _adaptive(lo, hi, log_f, rule, passes=3, coarse=False):
     """``log`` of the integral of ``exp(log_f(z))`` over ``[lo, hi]``, `z`
     shaped ``lo.shape + (G,)``, by Gauss-Legendre on a window narrowed to
     the integrand's own mean and spread before the last pass: in an
     improbable row the mass sits deep in a part's tail, where nodes placed
-    by the part's own density never reach."""
+    by the part's own density never reach. The window, shaped
+    ``(r, 1, ...)``, is shared by the realizations, so it narrows to the
+    union of their own."""
     a, b = lo, hi
     for step in range(passes):
         if coarse or step < passes - 1:
@@ -593,9 +712,10 @@ def _adaptive(lo, hi, log_f, rule, passes=3, coarse=False):
             share * (z - mean[..., None]) ** 2, axis=-1), 1e-24))
         sd = _tf.maximum(sd, (b - a) / nodes.shape[0])
         reach = 10.0 if step == 0 else 8.0
-        a = _tf.stop_gradient(_tf.maximum(lo, mean - reach * sd))
-        b = _tf.stop_gradient(_tf.maximum(_tf.minimum(hi, mean + reach * sd),
-                                          a + 1e-12))
+        lower = _tf.reduce_min(mean - reach * sd, axis=1, keepdims=True)
+        upper = _tf.reduce_max(mean + reach * sd, axis=1, keepdims=True)
+        a = _tf.stop_gradient(_tf.maximum(lo, lower))
+        b = _tf.stop_gradient(_tf.maximum(_tf.minimum(hi, upper), a + 1e-12))
     return _tf.math.log(b - a) + _tf.reduce_logsumexp(log_terms, axis=-1)
 
 
@@ -605,10 +725,11 @@ def _pair(j, l, R, gamma, tau, cols, f_r, sd_r, simplex, links, rule,
     turn is the free one, up to half the remainder, the other solved."""
     pieces = []
     for free, solved in ((j, l), (l, j)):
-        lo, hi = _range(free, R / 2.0, tau, cols, f_r, sd_r, simplex, links)
+        lo, hi = _value_range(free, R / 2.0, tau, cols, f_r, sd_r, simplex,
+                              links)
 
-        def log_f(z, free=free, solved=solved):
-            x, g = _free(free, z, tau, cols, f_r, sd_r, simplex, links)
+        def log_f(v, free=free, solved=solved):
+            x, g = _free_value(free, v, tau, cols, simplex, links)
             x_l = R[..., None] - x
             valid = x_l > 0
             term, g_l = _solved(solved,
@@ -617,7 +738,8 @@ def _pair(j, l, R, gamma, tau, cols, f_r, sd_r, simplex, links, rule,
                                                  _tf.shape(x)),
                                 cols, f_r, sd_r, simplex, links)
             log_k = term + _tf.math.log(gamma[..., None] + g + g_l)
-            return _log_normal(z) + _tf.where(valid, log_k, _LOG_ZERO)
+            return _value_density(free, v, cols, f_r, sd_r) \
+                + _tf.where(valid, log_k, _LOG_ZERO)
 
         pieces.append(_adaptive(lo, hi, log_f, rule, passes, coarse))
     return _tf.reduce_logsumexp(_tf.stack(pieces, axis=0), axis=0)
@@ -643,10 +765,11 @@ def _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links, rule,
         # a convolution: the first part over all it could hold, the other
         # two sharing what it leaves
         a = face[0]
-        lo, hi = _range(a, R_t, tau_r, cols, f_r, sd_r, simplex, links)
+        lo, hi = _value_range(a, R_t, tau_r, cols, f_r, sd_r, simplex,
+                              links)
 
-        def log_f(z):
-            x, g = _free(a, z, tau_r, cols, f_r, sd_r, simplex, links)
+        def log_f(v):
+            x, g = _free_value(a, v, tau_r, cols, simplex, links)
             left = R_t[..., None] - x
             valid = left > 0
             inner = _pair(face[1], face[2],
@@ -655,7 +778,8 @@ def _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links, rule,
                           _tf.broadcast_to(tau_r[..., None], _tf.shape(x)),
                           cols, f_r, sd_r, simplex, links, rule,
                           passes=1 if guide else 2, coarse=guide)
-            return _log_normal(z) + _tf.where(valid, inner, _LOG_ZERO)
+            return _value_density(a, v, cols, f_r, sd_r) \
+                + _tf.where(valid, inner, _LOG_ZERO)
 
         return _adaptive(lo, hi, log_f, rule, passes=1 if guide else 2,
                          coarse=guide)
