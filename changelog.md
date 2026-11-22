@@ -1,3 +1,22 @@
+## version 0.10.15
+* **`CensoredSimplex` under links that are not affine: a scan start and
+shared nodes.** The centre of the shift's integral used to be linearized
+from one guess. It is now the best of a 256-point scan of the shift,
+followed by three Gauss-Newton steps (`censored._scan`). A row's
+realizations no longer have one set of shift nodes each: they share one
+set, placed over the union of their windows (`_pooled`), 32 nodes instead
+of 24. The free parts' nodes are placed in link values, so the links read
+no latent value and each realization enters only through its Gaussian
+density. Against exact references on 12 cells (1-3 hidden parts, latent
+spread 0.1-3), a traced training step (8 rows, 20 realizations, CPU)
+took the same time with one hidden part (0.055 s), 3.3 times less with
+two (0.069 s against 0.232) and 8 times less with three (0.39 s against
+3.2).
+Where a realization scores above 0 nats, the worst error went from 0.45 to
+0.35. Far from the data it went from 250 to 83 (below -1000 nats). Between
+-100 and 0 nats it grew from 0.46 to 8.1, all at the widest spread (3);
+64 shift nodes bring that to 0.84.
+
 ## version 0.10.14
 * **`CensoredSimplex` reads a bent link chain once per value, not once per
 part.** Where the links after the simplex warping are not affine (a

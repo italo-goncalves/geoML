@@ -3526,6 +3526,99 @@ s to trace. Measured and not adopted (scratch scripts, not kept):
   GPU, the same peak memory -- the spline is already a table lookup, so a
   shortcut on a single value buys little; the count is the cost.
 
+Measured 2026-11-21 (prototypes outside the repository, in
+`C:/Users/Public/gm/prof`: `cs_shared.py`, `cs_free.py`, `cs_is2.py`,
+`scan.py`; 8 rows a cell, D = 11, S = 20, the error against the module at
+T64 L48 G24, a row at a time). Of the 88 000 link values a realization at
+three hidden parts, half are the free parts' way back and half the solved
+part's way forward, each repeated at every shift node; three ways to cut
+them, in the order the user set:
+- *One set of nodes for all 20 realizations* (shift nodes per row from the
+  realizations' pooled centre and width, the free parts' nodes in their own
+  warped value so the links take no latent): 88 619 -> 4 473 link values,
+  5.14 -> 0.30 s a training step (17x). As accurate as the module where the
+  realizations spread up to the noise (medians 1e-4 to 1e-1 nats, like
+  it); where they spread 1.0, 3.5-4 nats at worst at one and two hidden
+  parts against the module's 0.06-0.55, and 12-19 at three against 2-19.
+  The pooled window fits no realization well when they are far apart.
+- *The free parts' nodes fixed across the shift (and the outer part's)
+  nodes*, on top of the first: 2 526 link values, 0.24 s, but 11-57 nats at
+  worst at three hidden parts, about 5 at T32 L64 (2.2 s). Too coarse where
+  the shift's posterior moves.
+- *Importance sampling* (the variational distribution, as a fixed
+  proposal: the shift from a scan, the face part by part, the shares from a
+  centred Dirichlet mixed with a wide one, 1 024 samples shared by a row's
+  realizations): within 0.01 nats on most rows at one and two hidden parts,
+  the mean over 16 rows within 0.04 nats of the module and the gradient
+  within 0.25% up to three; any count runs at the same cost (the module's
+  Sobol rule ran out of memory at four hidden parts on 16 rows). But
+  improbable rows are missed by 20-41 nats at two hidden parts whatever
+  the sample count, and a row whose hidden parts share nothing (R at
+  rounding, the hidden part a true zero) returns 0 and a NaN gradient
+  where the module gives the zero face (-578 and -119 nats measured). A
+  first form drawing the hidden noise from its prior failed outright: the
+  spline's flat segments make the target a spike far from the prior.
+- *Many hidden parts*: the same 16 rows with one more part hidden at each
+  step, by importance sampling: the mean log-likelihood -194 (none) -> -173
+  (three) -> -96 (five) -> -53 (nine) -> -44 (ten) -> 0 (all); the gradient
+  on the observed latents 116 -> 95 -> 64 -> 19 -> 3.7 -> 0, on the hidden
+  ones rising to 80 at ten (the one part left still constrains their sum)
+  and 0 at eleven. The information falls steadily toward a fully missing
+  row's.
+- *Found on the way: the shift's window.* The spline's near-flat interior
+  segments make the shift's posterior multimodal, and the Gauss-Newton
+  centre the module starts from can land on the wrong mode: one row with a
+  single hidden part read -796.3 against -714.1 (82 nats) at the default
+  rule. A 256-point scan of the shift before the adaptive passes (the
+  observed parts' terms through the links once a row) cut it to 0.31; with
+  the scan the first approach at T32 L24 has the lowest medians of any
+  candidate (1e-2 at three hidden parts against the module's 1e-1), at
+  0.59 s a step, its worst rows still 1-9 nats off. The module's own
+  default is 0.1-0.2 nats a row off at three hidden parts.
+- *Against exact references, by spread and by plausibility* (`bench.py`,
+  `bench2.py`, `diag_ref.py`; 12 cells of 8 rows x 20 realizations, one to
+  three hidden parts at latent spreads 0.1-3.0; brute force for one and two
+  hidden parts, confirmed on a wider, finer grid, the module at T64 L48 G24
+  for three). Every large error is on a realization far from the data:
+  where the exact log-likelihood is above -100, the module is within 0.46
+  nats at worst, importance sampling standardized per realization (each
+  realization's own scanned centre and width, its own face and share
+  proposals, adapted twice by weighted moments, K = 1 024) within 0.42, the
+  shared nodes at T32 L24 within 8 (0.35 above zero). Below -300 every
+  method misses modes by tens to hundreds of nats, the module's default
+  rule up to 250 against its own large rule, and standardizing does not
+  help: the shift's posterior is narrow and multimodal there, and what sets
+  the error is how far the realization is from the data, not how widely
+  the realizations spread. Starting the module from the scan's best point
+  plus three Gauss-Newton steps cut its worst error there from 230 to 79
+  nats at -300 to -1000 and changed nothing above. The shared nodes' error
+  does track the spread ratio (the realizations' spread over one
+  realization's width): under 1 they match the module (5e-3 at worst
+  against 0.1), at 1-1.5 1.3 against 0.45, past 3 7-220.
+- *Adopted for 0.10.15* (2026-11-21, the user's call, irrespective of the
+  ratio: far from the data the larger errors should be harmless): the scan
+  start and the shared nodes, T32 L24, in `stats/censored.py`. Against the
+  references (`verify.py`, `percell.py`), the worst error by the exact
+  log-likelihood was 0.35 above 0 (was 0.45), 8.1 at -100 to 0 (was 0.46),
+  32 at -300 to -100 (4.3), 160 at -1000 to -300 (230) and 83 below (250).
+  Gradient p95 went from 0.16 to 0.29 above 0. The 8.1 and every error above
+  1 between -300 and 0 are at spread 3 (m1 8.1, m2 5.5-15, m3 1.6-32).
+  T64 gives 0.84, 1.0 and 2.5 above -100, and 7.0 at worst above -300;
+  L48 changes nothing. A traced training step (`timetraced.py`, CPU, the
+  median of five): one hidden part 0.055 s either way (T64 0.073), two
+  0.069 s against 0.232 (T64 0.099), three 0.39 s against 3.2 (T64 0.77);
+  over the 12 cells 2.07 s against 13.85, T64 3.76. Tracing costs 200-260 s
+  per shape under every rule. T32 kept as the default (the user's call,
+  2026-11-22): T64 halves the gain with three hidden parts for its
+  accuracy at spread 3.
+- Looked at and unlikely to fit: Smolyak sparse grids (Heiss and Winschel
+  2008) and simplex cubature (Grundmann and Moller 1978) both assume a
+  smooth integrand, and these faces have edges where a part vanishes and a
+  density singular at zero; a saddlepoint density of the hidden parts' sum
+  is the convolution without links, but its error with two or three
+  summands and an atom at zero is percent-sized. Fewer inner-pair nodes
+  (Jin and Andersson 2020, Biometrika 107(3)) not tried.
+
 **The split criteria that lost to coherence** (2026-10-29, item M on
 refinement). Scored on four known fields (the pod, the ore body, the rock
 plane, a rough random field; 8 and 20 realizations; coarse blocks and
