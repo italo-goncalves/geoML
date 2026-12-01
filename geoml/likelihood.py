@@ -2666,6 +2666,7 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
         var = _aggregate(var, n_splits)
+        sims = _aggregate(sims, n_splits)
 
         output = {"mean": mu,
                   "variance": var,
@@ -2856,6 +2857,7 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
 
         mu = _aggregate(mu, n_splits)
         var = _aggregate(var, n_splits)
+        sims = _aggregate(sims, n_splits)
 
         output = {"mean": _tf.tile(mu, [1, self.levels + 1]),
                   "variance": _tf.tile(var, [1, self.levels + 1]),

@@ -1,3 +1,25 @@
+## version 0.10.17
+* **Fixed: a block model could not be predicted with
+`HierarchicalGaussianIndicator` or `OrderedGaussianIndicator`.** Both
+handed back their realizations one row per sub-block rather than averaged
+over each block, so writing them failed with a shape mismatch (`(64, 25)`
+into `(8, 25)` for eight blocks of eight sub-blocks). Present since the
+likelihoods were written; `CategoricalGaussianIndicator` always averaged.
+A test now holds every categorical likelihood's block realizations to the
+mean of its sub-blocks'.
+* **A `MultiStructureGP` is warned of under the full variance**, as the
+spherical and cubic kernels are: it combines its kernels and draws no
+random-feature residual, so its realizations carry only the variance its
+inducing points explain and narrow away from them, which the warning did
+not say.
+* **`AdditiveGP` is deprecated** and warns on construction
+(`FutureWarning`). Under the full variance its realizations draw the
+residual its inducing points leave out from the random features of
+`BasicGP`'s kernel over all the dimensions together: the variance the
+moments report, but not the averaged kernel's correlation. A
+`LinearCombination` of `BasicGP` nodes, each on a `SelectInput` of one
+dimension, is the additive model at the level of the latent variables.
+
 ## version 0.10.16
 * **`linear_tails` is on by default for `BoxCox`, `Log` and `Spline`.**
 A new model's way back grows linearly past the data unless told

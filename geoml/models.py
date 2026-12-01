@@ -1566,12 +1566,25 @@ class VGPNetwork(_GPModel):
 
     def _warn_explained_only(self):
         """Warns, under `GPOptions(full_variance=True)`, of every GP node
-        whose kernel is the spherical or the cubic: neither has a
-        random-feature form, so its realizations carry only the variance
-        its inducing points explain, never the gap `1 - k K^-1 kᵀ` the
-        moments also report, and its ensemble is narrower than the variance
-        the model states."""
+        whose kernel is the spherical or the cubic, and of every
+        `MultiStructureGP`: neither kernel has a random-feature form, and a
+        node combining kernels of its own draws none, so its realizations
+        carry only the variance its inducing points explain, never the gap
+        `1 - k K^-1 kᵀ` the moments also report, and its ensemble is
+        narrower than the variance the model states."""
         for node in self._nodes():
+            if isinstance(node, _latent.MultiStructureGP):
+                warnings.warn(
+                    "%s is a MultiStructureGP, which combines its kernels "
+                    "and draws no random-feature residual: its "
+                    "realizations carry only the variance its inducing "
+                    "points explain, not the rest of the variance the "
+                    "model reports, so they are narrower than the "
+                    "prediction says away from the inducing points. A "
+                    "LinearCombination of BasicGP nodes with the "
+                    "exponential, Matern or Gaussian kernels carries it "
+                    "all." % node.name, stacklevel=3)
+                continue
             kernel = getattr(node, "kernel", None)
             if type(kernel) in (_kr.Spherical, _kr.Cubic):
                 warnings.warn(

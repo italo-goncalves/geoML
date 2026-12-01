@@ -4995,13 +4995,36 @@ class BasicGP(_GPNode):
 
 class AdditiveGP(BasicGP):
     """
-    Additive GP node.
+    Additive GP node. Deprecated.
 
     This node is similar to the `BasicGP`, with the difference that is covariance matrices are computed separately for
     each input dimension and then averaged. It makes more sense to use it on high-dimensional non-spatial inputs.
+
+    Deprecated since 0.10.17, and to be removed: under
+    `GPOptions(full_variance=True)`, the default for a new model, its
+    realizations draw what the inducing points leave out from the random
+    features of `BasicGP`'s kernel over all the dimensions together, so
+    they have the variance the moments report but not the averaged
+    kernel's correlation. A `LinearCombination` of `BasicGP` nodes, each
+    on a `SelectInput` of one dimension, is the additive model at the
+    level of the latent variables.
     """
     # its kernels are averaged, which the bound's closed form does not take
     _CLOSED_BOUND = False
+
+    def __init__(self, parent, size=1, kernel=None,
+                 fix_range=False, isotropic=False, range_prior=2.0,
+                 name=None, bias=False):
+        _warnings.warn(
+            "AdditiveGP is deprecated since 0.10.17 and will be removed: "
+            "its realizations draw the residual its inducing points leave "
+            "out with the correlation of BasicGP's kernel, not of its own "
+            "averaged one; combine BasicGP nodes on a SelectInput of one "
+            "dimension each with a LinearCombination instead",
+            FutureWarning, stacklevel=2)
+        super().__init__(parent, size=size, kernel=kernel,
+                         fix_range=fix_range, isotropic=isotropic,
+                         range_prior=range_prior, name=name, bias=bias)
 
     def covariance_matrix(self, x, y, var_x=None, var_y=None):
         with _tf.name_scope("basic_covariance_matrix"):
