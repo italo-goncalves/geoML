@@ -690,6 +690,31 @@ def test_a_category_reads_its_coherence_off_its_realizations_rule():
     assert np.all(np.sum(fields > 0, axis=1) == 1)
 
 
+def test_every_categorical_likelihood_averages_its_realizations_over_a_block():
+    """A block's realizations are the means of its sub-blocks', whichever
+    categorical likelihood draws them -- the hierarchical and the ordered
+    ones handed them over per sub-block, eight rows for every block."""
+    import tensorflow as tf
+    rng = np.random.default_rng(3)
+    n_blocks, n_sub, n_sim = 5, 8, 4
+    for likelihood, size in (
+            (geoml.likelihood.CategoricalGaussianIndicator(3), 3),
+            (geoml.likelihood.HierarchicalGaussianIndicator(3), 3),
+            (geoml.likelihood.OrderedGaussianIndicator(3), 1)):
+        rows = n_blocks * n_sub
+        mu = tf.constant(rng.normal(size=(rows, size)))
+        var = tf.constant(rng.uniform(0.1, 1.0, size=(rows, size)))
+        sims = tf.constant(rng.normal(size=(rows, size, n_sim)))
+        out = likelihood.predict(mu, var, sims, var / 2, n_splits=n_blocks)
+        width = out["probability"].shape[1]
+        assert out["simulations"].shape == (n_blocks, width, n_sim), likelihood
+        points = likelihood.predict(mu, var, sims, var / 2)["simulations"]
+        expected = np.asarray(points).reshape(
+            n_blocks, n_sub, width, n_sim).mean(axis=1)
+        np.testing.assert_allclose(np.asarray(out["simulations"]), expected,
+                                   err_msg=type(likelihood).__name__)
+
+
 def test_the_threshold_follows_the_realizations_and_can_be_named():
     model = _ore_model()
     blocks = _ore_blocks()
