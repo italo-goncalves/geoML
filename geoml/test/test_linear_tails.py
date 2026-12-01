@@ -271,3 +271,47 @@ def test_an_opened_log_model_is_not_warned_until_it_trains(tmp_path):
     model.save(path)
     found = _caught(lambda: geoml.models.VGPNetwork.open(path))
     assert not found
+
+
+def test_the_tails_are_linear_by_default():
+    assert wp.Log(1).linear_tails
+    assert wp.BoxCox(1).linear_tails
+    assert wp.Spline(1).linear_tails
+
+
+def _without_the_argument(node):
+    """The description with every `linear_tails` taken out, as a save made
+    before the default changed wrote it."""
+    if isinstance(node, dict):
+        if isinstance(node.get("kwargs"), dict):
+            node["kwargs"].pop("linear_tails", None)
+        for value in node.values():
+            _without_the_argument(value)
+    elif isinstance(node, list):
+        for value in node:
+            _without_the_argument(value)
+
+
+def test_a_save_keeps_the_tails_it_was_built_with(tmp_path):
+    import zarr
+    chain = wp.ChainedWarping(wp.Log(1), wp.ZScore(1), wp.Spline(1))
+    model = _model(chain)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model.train_full(2)
+    path = str(tmp_path / "model.zarr")
+    model.save(path)
+
+    # left to the default, the argument is written down all the same
+    loaded = geoml.models.VGPNetwork.open(path)
+    log, _, spline = loaded.likelihoods[0].warping.warpings
+    assert log.linear_tails and spline.linear_tails
+
+    # a save that does not name it was made before the default changed
+    group = zarr.open_group(path, mode="r+")
+    meta = dict(group.attrs["geoml_model"])
+    _without_the_argument(meta)
+    group.attrs["geoml_model"] = meta
+    loaded = geoml.models.VGPNetwork.open(path)
+    log, _, spline = loaded.likelihoods[0].warping.warpings
+    assert not log.linear_tails and not spline.linear_tails

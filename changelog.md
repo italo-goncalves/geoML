@@ -1,3 +1,14 @@
+## version 0.10.16
+* **`linear_tails` is on by default for `BoxCox`, `Log` and `Spline`.**
+A new model's way back grows linearly past the data unless told
+`linear_tails=False`; the data see the same map as before, so training is
+unchanged. A save keeps what it was built with: one made before this
+version names no `linear_tails` and opens with the tails off, and a save
+made now writes the argument down even when it was left to the default.
+The mechanism is general -- a class lists in `_CHANGED_DEFAULTS` each
+argument whose default moved and the default old saves were built with,
+and `persistence` fills it in on opening and records it on saving.
+
 ## version 0.10.15
 * **`CensoredSimplex` under links that are not affine: a scan start and
 shared nodes.** The centre of the shift's integral used to be linearized

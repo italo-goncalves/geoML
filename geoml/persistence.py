@@ -200,6 +200,24 @@ def _containers(obj, seen):
             yield from _containers(item, seen)
 
 
+def _defaults(cls):
+    """The constructor's default for each argument that has one."""
+    return {name: p.default
+            for name, p in _inspect.signature(cls.__init__).parameters.items()
+            if p.default is not _inspect.Parameter.empty}
+
+
+def _left_out(cls, args, kwargs):
+    """The arguments in `cls._CHANGED_DEFAULTS` a call with `args` and
+    `kwargs` leaves to their default."""
+    changed = getattr(cls, "_CHANGED_DEFAULTS", {})
+    if not changed:
+        return []
+    names = list(_inspect.signature(cls.__init__).parameters)[1:]
+    given = set(names[:len(args)]) | set(kwargs)
+    return [name for name in changed if name not in given]
+
+
 def _encode_parametric(obj, writer):
     if "_init_args" not in obj.__dict__:
         raise ModelFormatError(
@@ -214,6 +232,12 @@ def _encode_parametric(obj, writer):
         "kwargs": {k: _encode(v, writer)
                    for k, v in obj._init_kwargs.items()},
     }
+    # an argument whose default changed (`_CHANGED_DEFAULTS`) is written
+    # down even when it was left out, so the save keeps the value it was
+    # built with whatever the default says when it is opened
+    for name in _left_out(type(obj), obj._init_args, obj._init_kwargs):
+        node["kwargs"][name] = _encode(
+            _defaults(type(obj))[name], writer)
     # what a class keeps outside its parameters and its constructor cannot
     # rebuild (`_SAVED_STATE`): a robust PCA's axes come from FastMCD, which
     # the rebuilt model would run again from an unseeded generator
@@ -357,6 +381,10 @@ def _decode(node, reader):
         cls = _resolve(node["class"])
         args = [_decode(a, reader) for a in node["args"]]
         kwargs = {k: _decode(v, reader) for k, v in node["kwargs"].items()}
+        # a save that does not name an argument whose default changed was
+        # made before the change, and was built with the old default
+        for name in _left_out(cls, args, kwargs):
+            kwargs[name] = cls._CHANGED_DEFAULTS[name]
         obj = cls(*args, **kwargs)
         if "state" in node:
             reader.states.append((obj, node["state"]))
