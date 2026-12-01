@@ -78,7 +78,7 @@ computed in; pass `"float64"` to keep one precision everywhere. Realizations are
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.15.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.16.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -188,8 +188,9 @@ in the catalogue.
   the benefit stops: stacking rotation-and-spline pairs made held-out
   scores worse. A model with a `RobustPCA` saved before 0.10.7 reopens
   with other axes than it trained with (it warns): refit and save it again.
-  End a chain with `ZScore`, and give `BoxCox`, `Log` and `Spline`
-  `linear_tails=True`: beyond the data their way back then grows
+  End a chain with `ZScore`. `BoxCox`, `Log` and `Spline` take
+  `linear_tails=True` by default since 0.10.16 (a model saved before
+  opens with it off): beyond the data their way back grows
   linearly, where a trained exponent of zero makes `BoxCox` an exponential
   that, compounded by a spline's steep tail and a projection, put block
   realizations at 1e7 times the data's maximum. The model warns before

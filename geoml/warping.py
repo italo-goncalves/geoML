@@ -371,9 +371,11 @@ class Spline(_Warping):
     # `linear_tails` turns the map straight; set by `initialize` and kept
     # by a save
     _SAVED_STATE = ("lower", "upper")
+    # on by default since 0.10.16; a save made before then was built off
+    _CHANGED_DEFAULTS = {"linear_tails": False}
 
     def __init__(self, size, knots_per_arm=5, backbone="cubic",
-                 linear_tails=False):
+                 linear_tails=True):
         """
         Initializer for Spline.
 
@@ -391,7 +393,8 @@ class Spline(_Warping):
             iteration). Same knots and slopes either way.
         linear_tails : bool
             Whether to continue the map along its tangent beyond the
-            smallest and the largest value it was initialized on. Training
+            smallest and the largest value it was initialized on (the
+            default). Training
             is unchanged, every datum lying between them, and the tangents
             follow the knots as they train. Without it the map is the
             spline out to its outermost knots, whose last segment, kept
@@ -827,8 +830,10 @@ class Log(_Warping):
     # the data's largest value per column, where `linear_tails` turns the
     # map straight; set by `initialize` and kept by a save
     _SAVED_STATE = ("upper",)
+    # on by default since 0.10.16; a save made before then was built off
+    _CHANGED_DEFAULTS = {"linear_tails": False}
 
-    def __init__(self, size, shift=1e-6, linear_tails=False):
+    def __init__(self, size, shift=1e-6, linear_tails=True):
         """
         Initializer for Log.
 
@@ -840,7 +845,7 @@ class Log(_Warping):
             A positive value to add to the data. Use it if you have zeros.
         linear_tails : bool
             Whether to continue the map along its tangent above the largest
-            value it was initialized on. Training is unchanged, every
+            value it was initialized on (the default). Training is unchanged, every
             datum lying below that value; a latent draw beyond the data
             then comes back a linear distance past the data's maximum
             instead of an exponential one.
@@ -1001,7 +1006,7 @@ class BoxCox(_Warping):
         `initialize` replaces it.
     linear_tails
         Whether to continue the map along its tangent above the largest
-        value it was initialized on. Training is unchanged, every datum
+        value it was initialized on (the default). Training is unchanged, every datum
         lying below that value, and the tangent follows the exponent as it
         trains; a latent draw beyond the data then comes back a linear
         distance past the data's maximum instead of a power of it -- an
@@ -1035,8 +1040,10 @@ class BoxCox(_Warping):
     # the data's largest value per column, where `linear_tails` turns the
     # map straight; set by `initialize` and kept by a save
     _SAVED_STATE = ("upper",)
+    # on by default since 0.10.16; a save made before then was built off
+    _CHANGED_DEFAULTS = {"linear_tails": False}
 
-    def __init__(self, size, shift=1e-6, exponent=1.0, linear_tails=False):
+    def __init__(self, size, shift=1e-6, exponent=1.0, linear_tails=True):
         super().__init__()
         self.linear_tails = bool(linear_tails)
         self.upper = None
