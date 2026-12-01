@@ -1,3 +1,17 @@
+## version 0.10.17
+* **A `MultiStructureGP` is warned of under the full variance**, as the
+spherical and cubic kernels are: it combines its kernels and draws no
+random-feature residual, so its realizations carry only the variance its
+inducing points explain and narrow away from them, which the warning did
+not say.
+* **`AdditiveGP` is deprecated** and warns on construction
+(`FutureWarning`). Under the full variance its realizations draw the
+residual its inducing points leave out from the random features of
+`BasicGP`'s kernel over all the dimensions together: the variance the
+moments report, but not the averaged kernel's correlation. A
+`LinearCombination` of `BasicGP` nodes, each on a `SelectInput` of one
+dimension, is the additive model at the level of the latent variables.
+
 ## version 0.10.16
 * **`linear_tails` is on by default for `BoxCox`, `Log` and `Spline`.**
 A new model's way back grows linearly past the data unless told

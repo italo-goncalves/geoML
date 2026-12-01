@@ -159,6 +159,43 @@ def test_a_kernel_without_random_features_is_warned_of(kernel):
         _shallow_model("Exponential")
 
 
+def test_a_multi_structure_node_is_warned_of():
+    def built(full_variance=True):
+        x = np.random.default_rng(3).uniform(0, 100, [40, 2])
+        data = geoml.data.PointData.from_array(x, ["X", "Y"])
+        data.add_continuous_variable("v", np.sin(x[:, 0] / 20))
+        root = geoml.latent.BasicInput(
+            geoml.data.inducing.from_kmeans(data, 12, seed=0),
+            geoml.transform.Isotropic(40))
+        return geoml.models.VGPNetwork(
+            data, "v", geoml.likelihood.Gaussian(),
+            geoml.latent.MultiStructureGP(root, size=1),
+            options=geoml.models.GPOptions(verbose=False,
+                                           full_variance=full_variance))
+
+    with pytest.warns(UserWarning, match="MultiStructureGP.*only the "
+                                         "variance its inducing"):
+        model = built()
+    # the warning is true: the node draws no residual
+    assert not model.leaves[0]._feature_kernel()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        built(full_variance=False)
+
+
+def test_the_additive_node_is_deprecated():
+    x = np.random.default_rng(3).uniform(0, 100, [40, 2])
+    data = geoml.data.PointData.from_array(x, ["X", "Y"])
+    root = geoml.latent.BasicInput(
+        geoml.data.inducing.from_kmeans(data, 12, seed=0),
+        geoml.transform.Isotropic(40))
+    with pytest.warns(FutureWarning, match="AdditiveGP is deprecated"):
+        node = geoml.latent.AdditiveGP(root, size=2, name="additive")
+    # still built as before: the arguments recorded for a save, the size
+    assert node._init_kwargs == {"size": 2, "name": "additive"}
+    assert node.size == 2
+
+
 def test_the_quadrature_compiles_with_xla_on_the_cpu_only(monkeypatch):
     # an XLA-compiled chunk crashed the CUDA driver on the GPU: a GPU in
     # sight turns the compilation off, and the sums stay the same
