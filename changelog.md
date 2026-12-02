@@ -1,3 +1,11 @@
+## version 0.10.18
+* **Fixed: `import geoml` failed on a fresh Python 3.12 install** once
+TensorFlow 2.22 came out. tensorflow-probability imports
+`distutils.version` when it first loads, which Python 3.12 provides only
+through setuptools, and TensorFlow stopped bringing setuptools along in
+2.22. setuptools is now a dependency of geoML; the documentation build,
+which installs the newest versions, was the first to fail.
+
 ## version 0.10.17
 * **Fixed: a block model could not be predicted with
 `HierarchicalGaussianIndicator` or `OrderedGaussianIndicator`.** Both
