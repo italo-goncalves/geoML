@@ -30,6 +30,10 @@ dependencies = [
     "manifold3d>=3.5",
     "tensorflow>=2.16",
     "tensorflow-probability[tf]>=0.24",
+    # tensorflow-probability imports `distutils.version` when it first loads,
+    # and from Python 3.12 only setuptools provides `distutils`; tensorflow
+    # brought setuptools along until 2.22, which no longer does
+    "setuptools",
     "scipy>=1.11",
     "scikit-learn>=1.3",
     "threadpoolctl>=2.0",
