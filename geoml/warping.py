@@ -2320,8 +2320,7 @@ def _entmax_threshold(w, scale, alpha):
     support = _tf.cast(
         _tf.range(width)[None, :] < kept[:, None], _tf.float64)
 
-    tau = lower
-    for _ in range(_NEWTON_STEPS):
+    def newton(i, tau, lower, upper, moved):
         v = alpha * (w_sorted - tau[:, None])
         total = _tf.reduce_sum(
             support * scale_sorted * _entmax_powers(v, power), axis=1)
@@ -2334,7 +2333,17 @@ def _entmax_threshold(w, scale, alpha):
         # closed at both ends: at the root the step is `tau` itself, which
         # the update has just made a bound
         inside = (step >= lower) & (step <= upper)
-        tau = _tf.where(inside, step, 0.5 * (lower + upper))
+        new = _tf.where(inside, step, 0.5 * (lower + upper))
+        return i + 1, new, lower, upper, _tf.reduce_any(new != tau)
+
+    # stopped once no row moves: a row whose step returns its own `tau` has
+    # just made it a bound, so every later step returns it again and the
+    # answer is the one all `_NEWTON_STEPS` give, to the bit -- at a
+    # GeoScape walk model's power of 0.22 in 12 steps of 30, a back-map called
+    # 12 800 times a location by the noise integration
+    _, tau, _, _, _ = _tf.while_loop(
+        lambda i, tau, lower, upper, moved: (i < _NEWTON_STEPS) & moved,
+        newton, (_tf.constant(0), lower, lower, upper, _tf.constant(True)))
     return _tf.stop_gradient(tau)[:, None]
 
 

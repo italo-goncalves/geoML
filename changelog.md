@@ -1,3 +1,21 @@
+## version 0.10.19
+* **Faster predictions where the noise is integrated through a mixing
+warping.** The fold over the noise nodes in `integrated_backward` is now
+compiled with XLA inside a traced prediction, on a GPU too
+(`_realization_xla`). The network's own quadrature stays uncompiled on a
+GPU, as before. On a GeoScape model with a walk and `PowerSimplex -> PCA ->
+Spline`, 12 800 back-maps a location (25 realizations
+times 512 noise and jitter nodes) took 86% of a prediction on a 4060 Ti.
+A prediction now takes 9.6 ms a location there instead of 42 on the GPU, and
+14.5 instead of 25 on the CPU, the first call compiling for about a
+minute longer. On the CPU, and on the GPU at float64 quadrature, the
+answers are the old ones to 1e-10. At the float32 quadrature a GPU takes
+by default, they vary between processes by about 1e-3, as far from the
+float64 answer as before.
+* **`PowerSimplex`'s way back stops its Newton steps once no row moves**,
+rather than always taking all 30: the threshold is the same to the bit,
+and at a power of 0.22 it settles in 12.
+
 ## version 0.10.18
 * **Fixed: `import geoml` failed on a fresh Python 3.12 install** once
 TensorFlow 2.22 came out. tensorflow-probability imports
