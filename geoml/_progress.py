@@ -75,6 +75,13 @@ class Progress:
         `"fold"`, `"body"` or `"realization"`.
     bound
         The evidence lower bound, on the tasks that have one, else `None`.
+        Under minibatch training (`train_svi`, `train_by_expert`) the
+        bound of the batch just taken, which moves with the batch drawn.
+    epoch_bound
+        Under minibatch training, the bound of the last epoch finished --
+        the value `training_log` keeps for it -- and `None` until the first
+        one ends; the report of an epoch's last batch carries its own
+        epoch's. `None` on every other task.
     within
         The enclosing tasks, outermost first -- `("refine",)` for the
         predictions a refinement makes, `()` at the top.
@@ -94,6 +101,7 @@ class Progress:
     bound: "float | None" = None
     within: "tuple[str, ...]" = ()
     detail: "_Mapping[str, int] | None" = None
+    epoch_bound: "float | None" = None
 
 
 @_contextlib.contextmanager
@@ -160,7 +168,8 @@ def progress(callback: "_Callable[[Progress], None] | None"):
 def reporting(task, total=None, unit="step"):
     """Marks a task, and hands back the function its body reports through.
 
-    `report(done, bound=None, total=..., detail=None)` emits one event,
+    `report(done, bound=None, total=..., detail=None, epoch_bound=None)`
+    emits one event,
     `total` the task's unless given. The task's own name is not
     in its events' `within`: that names what encloses it, which is what a
     caller needs to tell a refinement's predictions from a bare one.
@@ -171,11 +180,12 @@ def reporting(task, total=None, unit="step"):
     within = _WITHIN.get()
     token = _WITHIN.set(within + (task,))
 
-    def report(done, bound=None, total=total, detail=None):
+    def report(done, bound=None, total=total, detail=None, epoch_bound=None):
         callback = _CALLBACK.get()
         if callback is not None:
             callback(Progress(task=task, done=done, total=total, unit=unit,
-                              bound=bound, within=within, detail=detail))
+                              bound=bound, within=within, detail=detail,
+                              epoch_bound=epoch_bound))
 
     try:
         yield report

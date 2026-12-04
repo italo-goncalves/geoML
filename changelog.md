@@ -19,6 +19,12 @@ answer, at the same speed in prediction and in training.
 * **`PowerSimplex`'s way back stops its Newton steps once no row moves**,
 rather than always taking all 30: the threshold is the same to the bit,
 and at a power of 0.22 it settles in 12.
+* **`train_svi` logs one bound an epoch** (GeoScape's item 65): the mean
+over the epoch's batches, the value the stopping rule reads, as
+`train_by_expert` already did. It logged every batch's, which moves with the
+batch drawn. A progress event carries the last finished epoch's bound as
+`epoch_bound` under both, the epoch's last batch its own, beside the batch's
+`bound`. A log written by an older `train_svi` keeps its batch entries.
 
 ## version 0.10.18
 * **Fixed: `import geoml` failed on a fresh Python 3.12 install** once

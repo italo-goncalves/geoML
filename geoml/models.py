@@ -2137,8 +2137,10 @@ class VGPNetwork(_GPModel):
 
         Each epoch visits the data once, in batches of
         `options.training_batch_size`, drawn in an order reproducible from
-        the model's seed. The bound of each batch is appended to
-        `training_log`.
+        the model's seed. The bound of each epoch, the mean over its
+        batches, is appended to `training_log`; a batch's own moves with the
+        batch drawn, and reaches a :func:`geoml.progress` callback as
+        `bound`, the epoch's as `epoch_bound`.
 
         Consecutive calls with one optimizer on the same trained parameters
         continue each other, the batch order included: `train_svi(5)` twice
@@ -2178,6 +2180,7 @@ class VGPNetwork(_GPModel):
         # the same every epoch, so the total is known before the first
         n_batches = len(self.options.batch_index(self.data.n_data))
         done = 0
+        epoch_bound = None
 
         with self._training_memory(
                 "a batch of %d rows" % self.options.training_batch_size,
@@ -2192,7 +2195,7 @@ class VGPNetwork(_GPModel):
                     self.data.n_data, self.data.n_data, replace=False)
                 batches = self.options.batch_index(self.data.n_data)
 
-                for batch in batches:
+                for b, batch in enumerate(batches):
                     idx = shuffled[batch]
                     step(_tf.constant(self.data.coordinates[idx], _tf.float64),
                          _tf.constant(self.y[idx], _tf.float64),
@@ -2204,12 +2207,17 @@ class VGPNetwork(_GPModel):
                         pr.refresh()
 
                     current_elbo.append(self.elbo.numpy())
-                    self.training_log.append(current_elbo[-1])
+                    if b + 1 == len(batches):
+                        # logged before the epoch's last report, so a cancel
+                        # raised there leaves the epoch the caller was told of
+                        epoch_bound = float(_np.mean(current_elbo))
+                        self.training_log.append(epoch_bound)
 
                     done += 1
-                    report(done, bound=float(current_elbo[-1]))
+                    report(done, bound=float(current_elbo[-1]),
+                           epoch_bound=epoch_bound)
 
-                total_elbo = _np.mean(current_elbo)
+                total_elbo = epoch_bound
                 if self.options.verbose:
                     print("\rEpoch %s | ELBO: %s" %
                           (str(i + 1), str(total_elbo)), end="")
@@ -3682,6 +3690,7 @@ class VGPNetwork(_GPModel):
         rows = _np.zeros(0, int)
         sizes: "tuple[int, ...]" = ()
         done = 0
+        epoch_bound = None
         try:
             if slots:
                 self._sync_expert_store(roots, gp, store)
@@ -3871,10 +3880,16 @@ class VGPNetwork(_GPModel):
                             summed = None
                         done += 1
                         state["batches"] += 1
-                        report(done, bound=float(bound), **counted)
+                        if position + 1 == len(order):
+                            # logged before the epoch's last report, so a
+                            # cancel raised there leaves the epoch the
+                            # caller was told of
+                            self.training_log.append(total)
+                            epoch_bound = total
+                        report(done, bound=float(bound),
+                               epoch_bound=epoch_bound, **counted)
                     record["bound"].append(total)
                     record["seconds"].append(_time.perf_counter() - start_time)
-                    self.training_log.append(total)
                     if self.options.verbose:
                         print("\rEpoch %d | bound: %s" % (epoch + 1, total),
                               end="")
