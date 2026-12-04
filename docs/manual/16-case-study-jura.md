@@ -54,36 +54,20 @@ warping chain below has to deal with.
 The network is the whole point of this chapter, so it is built in three
 pieces with the reason for each said out loud.
 
-The inducing points are the data's own locations plus a regular backbone,
-so that the model is anchored where the samples are and still has something
-to say over the empty parts of the map. They are then divided into experts
-(chapter 3).
+The inducing points are the data's own locations, all in one expert. The
+model is anchored where the samples are, and §16.3 measures why a larger
+set buys nothing here.
 
 ```python
 grid = geoml.data.Grid2D(start=[0, 0], end=[6, 6], n=[201, 201])
 
-backbone = geoml.data.inducing.combine(
-    jura_train,
-    geoml.data.Grid2D(start=[0, 0], end=[6, 6], n=[21, 21]))
-
-inducing = geoml.data.inducing.experts(backbone, 4, seed=1234)
-
-print(backbone.n_data, "inducing points, split into", len(inducing),
-      "experts holding", sum(part.n_data for part in inducing),
-      "between them")
+inducing = geoml.data.inducing.combine(jura_train)
+print(inducing.n_data, "inducing points")
 
 root = geoml.latent.BasicInput(
     inducing_points=inducing,
     transform=geoml.transform.Isotropic(0.05))
 ```
-
-The two counts differ because the experts *overlap*: each borrows a share
-of its neighbours' points so that they blend rather than butt up against
-each other (chapter 3). The 700 is the number of distinct locations; the
-larger number is what the four sets hold between them. The blending is good
-but not perfect. A faint trace of the expert boundaries is visible in the
-uncertainty map at the end of this chapter, which is the most sensitive
-column to look for it in.
 
 **The geology is modelled in a space the model is allowed to bend.** An
 inner GP of two columns moves the coordinates, `GPWalk` integrates that
@@ -175,8 +159,8 @@ figure.savefig("figures/16-training.png", dpi=150, bbox_inches="tight")
 
 ## 16.3 How many inducing points, and how we know
 
-The inducing set above is larger than the score needs, and rather than
-assert that, here it is measured. Everything below is the same network, the
+The inducing set above is the smallest that makes sense, and rather than
+assert that it is enough, here it is measured. Everything below is the same network, the
 same warping and the same 250 iterations, with only the inducing points
 changing, scored on the 100 sites nobody trained on. The metals' error is
 divided by each element's own standard deviation and averaged, so 1.0 would
@@ -184,9 +168,9 @@ mean "no better than quoting the average grade".
 
 | inducing points | training | metals, rmse / sd | goodness | rock accuracy |
 |---|---|---|---|---|
-| 259, the data alone | 75 s | 0.91 | 0.41 | 0.70 |
+| **259, the data alone** | **75 s** | **0.91** | **0.41** | **0.70** |
 | 380, data + an 11 × 11 backbone | 98 s | 0.91 | 0.43 | 0.67 |
-| **700, data + 21 × 21, four experts** | **216 s** | **0.91** | **0.45** | **0.70** |
+| 700, data + 21 × 21, four experts | 216 s | 0.91 | 0.45 | 0.70 |
 | 1220, data + 31 × 31, four experts | 343 s | 0.92 | 0.44 | 0.67 |
 
 **The metals' score does not move.** Nearly five times the inducing
@@ -207,16 +191,20 @@ simulations, so like every such number it describes the *ground* rather
 than an assay and reads low; chapter 13 does it the honest way, and
 `cross_validate` does it that way for you.
 
-So why keep the larger set? Because the table is measured at *sampled*
-locations, and it cannot speak for the ground between them. A regular
-backbone of inducing points exists for the map, and a validation set drawn
-from the same campaign is structurally unable to notice it. That is a limit
-of the metric rather than a verdict on the backbone, and it is the kind of
-blind spot worth naming: a number that does not move is not always a number
-that has looked.
+Why not a larger set anyway, for the map? The table is measured at
+*sampled* locations, and it cannot speak for the ground between them: a
+regular backbone of inducing points exists for the map, and a validation
+set drawn from the same campaign is structurally unable to notice it. That
+blind spot cuts both ways. Divided into four experts, the 700-point set
+drew a confident geology in the corners of the map where no sample lies,
+and a seam where the experts meet, and no held-out site sits close enough
+to either to see them. On the data's own locations, in one expert, every
+probability returns to its prior share past the samples, which is what a
+model with nothing to say there should report. A number that does not move
+is not always a number that has looked, and here the map was where to look.
 
-Where the table *is* decisive is cost. If you want this model and not its
-map, the data's own locations give the same score in a third of the time.
+The table is decisive on cost too: the data's own locations give the same
+score in a third of the time.
 
 ## 16.4 Did the warping do its job?
 
@@ -368,8 +356,7 @@ make these maps look more certain than the model is.
 That is the rule for the argument generally. It is a presentation choice,
 fine for a map somebody looks at, and never to be applied to numbers being
 scored. The maps above go through it and every score in §16.5 does not.
-The uncertainty map is drawn unsmoothed for the same reason, which is also
-why the faint cross of the expert boundaries is still visible in it.
+The uncertainty map is drawn unsmoothed for the same reason.
 
 ## Further reading
 

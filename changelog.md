@@ -33,6 +33,15 @@ assays that was NaN on 22 seeds of 40, met three warpings later as
 scikit-learn's "Input X contains NaN". The refusal names `n_components` and
 the rank found. A saved model opens whatever its data, its axes going back
 after the rebuild.
+* **The manual's Jura chapter (16) models on one expert at the data's
+259 locations**, in place of 700 inducing points in four experts. Under
+the coverage expert weights that are the default since 0.10.6, the
+four-expert map drew a confident rock type in corners no sample reaches
+and a seam between the experts, while one expert returns every probability
+to its prior share there, scores the metals better calibrated (goodness
+0.60-0.65 against 0.48-0.59) and the rocks as well, in half the time.
+Investigating the weights past the data is on the roadmap. Chapters 3, 13
+and 15 have their numbers brought up to date.
 
 ## version 0.10.18
 * **Fixed: `import geoml` failed on a fresh Python 3.12 install** once
