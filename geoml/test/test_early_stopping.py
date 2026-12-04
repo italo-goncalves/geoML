@@ -136,13 +136,13 @@ def test_train_full_stops_once_the_bound_settles():
 
 def test_train_svi_stops_on_whole_epochs():
     """The criterion reads one value an epoch -- the mean over its batches --
-    so training ends at an epoch boundary, never part way through one."""
+    so training ends at an epoch boundary, never part way through one, and
+    that value is what the log keeps."""
     model = _model(tolerance=0.1, batch_size=100)
     model.train_svi(epochs=60)
 
-    per_epoch = len(model.options.batch_index(model.data.n_data))
-    assert len(model.training_log) % per_epoch == 0
-    assert 0 < len(model.training_log) < 60 * per_epoch
+    assert model.converged
+    assert 0 < len(model.training_log) < 60
 
 
 def test_a_second_phase_is_judged_from_its_own_start():
@@ -182,9 +182,7 @@ def test_svi_in_chunks_draws_the_batches_one_call_draws():
     assert whole.converged
 
     chunked = _model(tolerance=0.1, batch_size=100)
-    per_epoch = len(chunked.options.batch_index(chunked.data.n_data))
-    while not chunked.converged \
-            and len(chunked.training_log) < 60 * per_epoch:
+    while not chunked.converged and len(chunked.training_log) < 60:
         chunked.train_svi(epochs=4)
 
     np.testing.assert_array_equal(chunked.training_log, whole.training_log)

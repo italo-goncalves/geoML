@@ -106,9 +106,11 @@ after rescaling by $N/B$. That is stochastic variational inference.
 few thousand samples. `train_svi` cycles reproducible random batches and
 is how 18 000 assays train comfortably.
 
-The curve to watch is the same for both. The ELBO trace is noisy *by
-construction*, since the expectation above is estimated, so read its
-running mean: flat means settled, still climbing means keep going.
+The curve to watch is the same for both, one point an iteration under
+`train_full` and one an epoch under `train_svi`, the epoch's mean over its
+batches (a single batch's bound moves with the batch drawn). The ELBO trace
+is noisy *by construction*, since the expectation above is estimated, so
+read its running mean: flat means settled, still climbing means keep going.
 Stopping early is a quiet source of bad maps, and it is cheap to avoid.
 
 ## 3.3 Placing them, and how many

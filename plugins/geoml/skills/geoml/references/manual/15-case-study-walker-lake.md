@@ -114,7 +114,7 @@ understates how often neighbouring blocks differ, and one too rough
 overstates it.
 
 Here the two checks agree on a model that hedges. The "90%" interval is cut
-at 0.85, and the fan has the data's shape but sits above it at every lag.
+at 0.88, and the fan has the data's shape but sits above it at every lag.
 Both are the resolution gap of chapter 13 (§13.3): this exponential kernel
 is rough, the 10-unit lattice of inducing points leaves the samples between
 its nodes, and the realizations carry the variance the lattice cannot reach

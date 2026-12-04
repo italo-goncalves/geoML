@@ -675,6 +675,25 @@ def test_the_chunked_integral_traces_under_any_static_shape(signature):
     assert np.allclose(np.asarray(variance), np.asarray(plain[1]))
 
 
+@pytest.mark.parametrize("with_jitter", [False, True])
+def test_the_integral_compiled_inside_a_graph_is_the_eager_one(with_jitter):
+    """Inside a traced graph the fold over the nodes is compiled with XLA
+    (`_realization_xla`); it fuses the back-map and reorders nothing the
+    sums depend on beyond rounding."""
+    import tensorflow as tf
+    import geoml.latent.network as net
+
+    assert net._realization_xla()
+    for lik, sims, jitter in _chunk_cases():
+        jitter = jitter if with_jitter else None
+        eager = lik.integrated_backward(sims, jitter)
+        traced = tf.function(lambda s: lik.integrated_backward(s, jitter))(
+            sims)
+        for a, b in zip(traced, eager):
+            assert np.allclose(np.asarray(a), np.asarray(b), rtol=1e-12,
+                               atol=1e-13)
+
+
 def _rough_chain_likelihood():
     """A mixing chain steep enough for the rule to matter: a rotation
     between two exponentials."""

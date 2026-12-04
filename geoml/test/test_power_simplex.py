@@ -156,6 +156,56 @@ def test_the_parts_sum_to_one_and_ignore_a_shift(alpha):
                                atol=1e-12)
 
 
+def _threshold_all_steps(w, scale, alpha):
+    """`_entmax_threshold` as it was before it stopped early: every one of
+    `_NEWTON_STEPS`, the reference the early stop must reproduce."""
+    power = 1.0 / alpha
+    order = tf.argsort(w, axis=1, direction="DESCENDING")
+    w_sorted = tf.gather(w, order, batch_dims=1)
+    scale_sorted = tf.gather(scale, order, batch_dims=1)
+    breaks = w_sorted + power
+    width = tf.shape(w)[1]
+    at_breaks = tf.reduce_sum(scale_sorted[:, None, :] * wp._entmax_powers(
+        alpha * (w_sorted[:, None, :] - breaks[:, :, None]), power), axis=2)
+    kept = tf.reduce_sum(tf.cast(at_breaks < 1.0, tf.int32), axis=1)
+    upper = tf.gather(breaks, kept - 1, batch_dims=1)
+    below = tf.where(
+        kept < width,
+        tf.gather(breaks, tf.minimum(kept, width - 1), batch_dims=1),
+        tf.constant(-np.inf, tf.float64))
+    alone = w_sorted[:, 0]         - tf.math.expm1(-alpha * tf.math.log(scale_sorted[:, 0])) / alpha
+    lower = tf.maximum(below, alone)
+    support = tf.cast(tf.range(width)[None, :] < kept[:, None], tf.float64)
+    tau = lower
+    for _ in range(wp._NEWTON_STEPS):
+        v = alpha * (w_sorted - tau[:, None])
+        total = tf.reduce_sum(
+            support * scale_sorted * wp._entmax_powers(v, power), axis=1)
+        slope = -tf.reduce_sum(
+            support * scale_sorted * wp._entmax_powers(v, power - 1.0),
+            axis=1)
+        above = total > 1.0
+        lower = tf.where(above, tau, lower)
+        upper = tf.where(above, upper, tau)
+        step = tau - total * tf.math.log(total) / slope
+        inside = (step >= lower) & (step <= upper)
+        tau = tf.where(inside, step, 0.5 * (lower + upper))
+    return tau[:, None]
+
+
+@pytest.mark.parametrize("alpha", [0.02, 0.1, 0.22, 0.5, 0.9, 1.3])
+def test_stopping_once_no_row_moves_is_every_step_to_the_bit(alpha):
+    rng = np.random.default_rng(7)
+    w = tf.constant(rng.normal(scale=3.0, size=(2000, D)))
+    scale = tf.constant(rng.dirichlet(np.ones(D), size=1).repeat(2000, 0))
+    a = tf.constant(alpha, tf.float64)
+    reference = _threshold_all_steps(w, scale, a).numpy()
+    assert np.array_equal(wp._entmax_threshold(w, scale, a).numpy(),
+                          reference)
+    assert np.array_equal(
+        tf.function(wp._entmax_threshold)(w, scale, a).numpy(), reference)
+
+
 @pytest.mark.parametrize("alpha", [0.0, 0.3, 0.7, 1.0])
 def test_the_jacobian_is_a_diagonal_less_a_rank_one_term(alpha):
     """``diag(g) - g g' / sum(g)``, ``g = x**(1 - a) * m**a`` -- the

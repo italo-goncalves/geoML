@@ -72,6 +72,36 @@ def test_minibatch_training_reports_every_batch():
     assert seen[-1].done == seen[-1].total
 
 
+def test_minibatch_training_logs_and_reports_each_epoch_bound():
+    """A batch's bound moves with the batch drawn; the log keeps one value
+    an epoch, the mean over its batches, and every report carries the last
+    epoch finished, the epoch's last batch its own."""
+    model = _model()
+    model.options.training_batch_size = 100
+    per_epoch = len(model.options.batch_index(model.data.n_data))
+    assert per_epoch > 1
+    seen = []
+    with geoml.progress(seen.append):
+        model.train_svi(epochs=3)
+
+    assert len(model.training_log) == 3
+    for epoch in range(3):
+        batches = seen[epoch * per_epoch:(epoch + 1) * per_epoch]
+        np.testing.assert_allclose(
+            model.training_log[epoch], np.mean([e.bound for e in batches]),
+            rtol=1e-12)
+        assert batches[-1].epoch_bound == model.training_log[epoch]
+        before = None if epoch == 0 else model.training_log[epoch - 1]
+        assert all(e.epoch_bound == before for e in batches[:-1])
+
+
+def test_full_batch_training_reports_no_epoch_bound():
+    seen = []
+    with geoml.progress(seen.append):
+        _model().train_full(max_iter=2)
+    assert seen and all(e.epoch_bound is None for e in seen)
+
+
 def test_prediction_reports_batches_that_are_written(trained):
     grid = _grid()
     seen = []

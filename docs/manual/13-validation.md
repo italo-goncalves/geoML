@@ -275,10 +275,10 @@ sill from 89 700 to 64 400 against a truth of 61 800.
 Only now can the two curves be laid against each other, and the answer is
 that the realizations vary more than the data do. The fan has the data's
 shape, rising where it rises and levelling where it levels, but it sits
-above the data at every lag: 55 000 to 75 000 against 43 000 to 47 000 at
-the two shortest, and 80 000 to 120 000 against 62 000 to 71 000 beyond
+above the data at every lag: 56 000 to 71 000 against 43 000 to 47 000 at
+the two shortest, and 72 000 to 100 000 against 62 000 to 71 000 beyond
 50 units. The intervals agree, from their own side: they cover more than
-they promise, and §13.4 will cut a "90%" interval at 0.85.
+they promise, and §13.4 will cut a "90%" interval at 0.88.
 
 The cause is resolution, and it is foreseeable. A sparse GP knows the
 field only through its inducing points, so at any location it reports, on

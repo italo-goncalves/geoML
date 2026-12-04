@@ -72,13 +72,14 @@ node takes over an uncertain input run in `float32`
 (`GPOptions(quadrature_precision=None)`, the default), every product and sum
 after them in `float64` -- held-out scores unchanged, results moving in
 about the eighth digit against a CPU run -- and so do the realizations'
-random-feature products, which on a GPU's default TensorFloat-32 cores
-move a realization by up to about a percent and with the batch it is
-computed in; pass `"float64"` to keep one precision everywhere. Realizations are *stored* as `float32` (half the disk,
+random-feature products; pass `"float64"` to keep one precision everywhere.
+TensorFloat-32 is switched off while a model trains or predicts (0.10.19),
+so a GPU run repeats from one process to the next to about 2e-7 rather than
+landing on whichever product XLA's autotuner timed fastest. Realizations are *stored* as `float32` (half the disk,
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.18.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.19.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -313,7 +314,11 @@ in the catalogue.
   the experts, where `expert_weights="variance"` (each expert weighted by
   its own posterior, the rule before 0.10.6) is worth comparing on held-out
   data. `expert_temperature` and `expert_blend="balanced"` exist and helped
-  nowhere consistently.
+  nowhere consistently. Look at the map past the samples before trusting
+  coverage weights there: on Jura (four experts on the data plus a
+  backbone) they drew a confident rock type in unsampled corners and a
+  seam between experts, which no held-out site could see, and one expert
+  on the data's 259 locations scored as well in half the time.
 - **Validation.** `PointData.spatial_k_fold` writes folds that resemble the
   real prediction task, `models.cross_validate` scores the model out of
   fold, and `models.conformalize` recalibrates the intervals.
@@ -344,7 +349,7 @@ The papers and the code name the same things differently.
 | SDE node | `latent.GPWalk` |
 | Local experts | overlapping inducing sets from `data.inducing.experts` |
 | CLR transform | `warping.CenteredLogRatio` |
-| PCA after CLR | `warping.PCA` / `warping.RobustPCA` |
+| PCA after CLR | `warping.PCA` / `warping.RobustPCA`, at most n − 1 components for n parts (more is refused) |
 | ε-insensitive likelihood | `likelihood.EpsilonInsensitive` |
 | Boundary / contact likelihood | `likelihood.CategoricalGaussianIndicator` and its hierarchical twin |
 | Structural / dip-strike field | `latent.GradientConstrainedInput` with directional data |

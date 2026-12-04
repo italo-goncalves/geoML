@@ -794,8 +794,20 @@ class _Likelihood(_gpr.Parametric):
                     carry[1] + _tf.reduce_sum(spread * value, axis=0),
                     carry[2] + _tf.reduce_sum(spread * value ** 2, axis=0))
 
-        return _tf.foldl(accumulate, grouped,
-                         initializer=(blank, blank, blank))
+        def fold(grouped):
+            return _tf.foldl(accumulate, grouped,
+                             initializer=(blank, blank, blank))
+
+        # compiled with XLA where a prediction's realizations are, on a GPU
+        # too (`_realization_xla`), inside a traced graph only: the
+        # warping's back-map, `n_sim` times the nodes a location, is a
+        # chain of small float64 operations XLA fuses -- `PowerSimplex`'s
+        # 2.2 -> 0.7 us a row on a 4060 Ti, where on a GeoScape walk model it
+        # was 86% of a prediction -- and the network's own quadrature, kept
+        # off XLA on a GPU, is no part of it
+        if _network._realization_xla() and not _tf.executing_eagerly():
+            fold = _tf.function(fold, jit_compile=True)
+        return fold(grouped)
 
     def initialize(self, y, weights=None):
         pass

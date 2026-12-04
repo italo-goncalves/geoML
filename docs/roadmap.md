@@ -18,6 +18,27 @@ file is for the cross-cutting ones. Design records for finished work are the
 
 ## 1. Modelling and inference
 
+**M — Coverage expert weights are confident in unsampled ground** (found
+2026-12-04, releasing 0.10.19). Chapter 16's Jura network on 700 inducing
+points (the data plus a 21 × 21 backbone) in four experts, under the default
+`"coverage"` weights since 0.10.6: the rock map read near 1.0 for one
+formation along the edges no sample reaches (Kimmeridgian on the right,
+Argovian in the top-left corner), with low entropy there and a seam where
+the experts meet near y = 2.9. The same network under `"variance"` fades
+those edges to 0.2-0.3 and draws the seam faintly; one expert on the 259
+data locations returns every probability to its prior share (entropy 1.0
+around the hull). Held out, coverage weights scored the rocks as well as
+one expert (balanced accuracy 0.79 / 0.79 against 0.77 / 0.77 for
+Kimmeridgian / Sequanian) and the metals worse: goodness 0.50 / 0.48 / 0.59
+for Cd / Co / Cr against 0.60 / 0.64 / 0.63 with one expert and 0.61 / 0.62
+/ 0.74 under variance, rmse equal. No held-out site sits in that ground, so
+the scores cannot see the main fault. The chapter now uses one expert on the
+data. To find out: whether the fixed reference coverage
+(`network._fixed_weights`) hands a far location to one expert whose
+latent mean has not returned to zero there -- the categorical's `bias`
+being one candidate -- and whether `docs/expert-weights.md`'s wins on Tom
+East and the folded vein hold where a map extends past the data.
+
 **S — XLA refuses a walk network's prediction on the CPU** (found
 2026-11-07): `Invalid TensorList shape: (f64[5,5,2,6,1021]) expected
 (f64[5,25,2,6,1021])`, a realization count of 5 against 25 in a list the
@@ -2057,6 +2078,91 @@ or arXiv full texts on 2026-11-19:
 - other noise families.
 
 Details are in Section 11 of `scaled_simplex_entmax.tex`.
+
+**M–L — Stochastic EM as an alternative to `CensoredSimplex`**
+(requested 2026-12-03).
+
+*Why.*
+- `CensoredSimplex` accepts after the simplex warping only elementwise
+  links defined on the whole line (`_simplex_and_links`), so no PCA,
+  whitening or other mixing normalization can follow it.
+- A normalization fitted to the data sees `forward(x)`, which has an atom
+  at `-1/alpha` from the zeros and no values for hidden parts. It looks far
+  from Gaussian even when the latent is exactly Gaussian.
+- `CensoredSimplex` trains at 7x `Gaussian`'s cost on complete rows and 30x
+  on the gate's mix.
+
+*The idea.* Alternate two steps instead of integrating:
+- **E-step:** draw each row's unseen latent from `p(w | x, theta)`: the
+  shift `tau` on a grid, every zero from a normal truncated below
+  `tau - 1/alpha`, and the split of the remainder `R` between hidden parts.
+- **M-step:** train the ordinary `Gaussian` likelihood on the completed
+  latent rows, each of a row's `N_imp` copies weighted `1/N_imp`.
+
+The completed rows are draws of the latent itself, so any warping chain can
+follow, mixing ones included. The algorithm is standard stochastic EM / data
+augmentation (Celeux & Diebolt 1985; Tanner & Wong 1987 [unverified]); only
+its use here is new to the package.
+
+*Evidence.* From the research project (`scaled_simplex_entmax.tex`,
+Section 10; `experiments/resampling_vs_censored.py`): D = 4, alpha = 0.5,
+N = 400, 18% of rows with a zero, 30% with two hidden parts, 10 reps.
+| fit | sigma / true | rows with a zero (data 0.182) |
+|---|---|---|
+| exact censored likelihood | 1.010 | 0.175 |
+| stochastic EM (`N_imp = 10`, 40 cycles) | 1.008 | 0.175 |
+| donor imputation of the hidden parts, then censored | 1.025 | 0.184 |
+| donor imputation, then the plain warped `Gaussian` | 0.877 | 0.098 |
+
+Imputing hidden parts alone fixes the missing parts, not the zeros. The
+latent completion fixes both. This is one simulation, well specified for the
+censored model.
+
+*Hooks that already exist (0.10.18).*
+- `Gaussian.log_lik` multiplies each row's log-density by the float
+  `has_value`, so a copy with `has_value = 1/N_imp` is already a weighted
+  row. `total_data = sum(has_value)` keeps the minibatch scaling consistent.
+- `_set_data` swaps in a new container and reuses the traced step, as
+  cross-validation does.
+- `_data_log_lik` already draws `f` at the rows (`leaf.predict(...,
+  n_sim=...)`). Those are the draws of `q(f_n)` the E-step needs; the noise
+  and the links come from the likelihood.
+
+*Shape of the feature (a sketch).* An outer loop, for example
+`model.train_sem(cycles, iterations_per_cycle, n_imp=1)`. Each cycle:
+1. E-step in NumPy, at the original rows.
+2. `_set_data` with the completed copies at the same coordinates.
+3. Warm-started `train_full` or `train_svi`.
+
+The trained variable is the latent row with a `Gaussian` whose warping is
+only the links after the simplex warping. `PowerSimplex` / `ScaledSimplex`
+appears in the E-step and in prediction, where `backward` puts the zeros
+back. `n_imp = 1` with more cycles is classic stochastic EM and keeps the
+data size; report parameters averaged over the last cycles.
+
+*The E-step by the kind of link.*
+- Elementwise links: independent draws per row (what the simulation did).
+- A linear mixing link: Gibbs sweeps over `tau` and the censored and hidden
+  parts, each a truncated normal given the others.
+- A nonlinear mixing link: Metropolis-within-Gibbs.
+
+The chain's state carries over between cycles, so a few sweeps per E-step
+are enough.
+
+*Cautions.*
+- The weighted bound is not the observed-data likelihood. It is not
+  comparable across cycles, so convergence is read from the parameters,
+  and held-out scores still need `CensoredSimplex`'s likelihood or CRPS.
+- The common shift stays unidentified; the GP prior or a centring step
+  fixes it, as now.
+- A weight column in the data container would be cleaner than overwriting
+  `has_value` after `_set_data`.
+
+*Gates.*
+- Match `CensoredSimplex` on `docs/benchmarks/censored_simplex.py` (CRPS,
+  coverage, the share of rows with a zero) at a lower training cost.
+- Then a case `CensoredSimplex` cannot fit: `PowerSimplex` followed by a
+  mixing normalization, against the same data without zeros.
 
 *Bridges to the grain-count law* (2026-11-14). These compare the items above
 with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10

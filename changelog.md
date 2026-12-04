@@ -1,3 +1,48 @@
+## version 0.10.19
+* **Faster predictions where the noise is integrated through a mixing
+warping.** The fold over the noise nodes in `integrated_backward` is now
+compiled with XLA inside a traced prediction, on a GPU too
+(`_realization_xla`). The network's own quadrature stays uncompiled on a
+GPU, as before. On a GeoScape model with a walk and `PowerSimplex -> PCA ->
+Spline`, 12 800 back-maps a location (25 realizations
+times 512 noise and jitter nodes) took 86% of a prediction on a 4060 Ti.
+A prediction now takes 9.6 ms a location there instead of 42 on the GPU, and
+14.5 instead of 25 on the CPU, the first call compiling for about a
+minute longer. The answers are the old ones to 1e-10.
+* **TensorFloat-32 is off while a model trains or predicts**, and the
+caller's choice is restored after. At the float32 quadrature a GPU takes by
+default, XLA's autotuner picks a TF32 matrix product or not by timing it,
+so a prediction moved by 2.5e-3 from one process to the next, and was as
+far from the float64 answer. With TF32 off, a GeoScape walk network's
+predictions agree to 2e-7 between processes and to 3e-6 with the float64
+answer, at the same speed in prediction and in training.
+* **`PowerSimplex`'s way back stops its Newton steps once no row moves**,
+rather than always taking all 30: the threshold is the same to the bit,
+and at a power of 0.22 it settles in 12.
+* **`train_svi` logs one bound an epoch** (GeoScape's item 65): the mean
+over the epoch's batches, the value the stopping rule reads, as
+`train_by_expert` already did. It logged every batch's, which moves with the
+batch drawn. A progress event carries the last finished epoch's bound as
+`epoch_bound` under both, the epoch's last batch its own, beside the batch's
+`bound`. A log written by an older `train_svi` keeps its batch entries.
+* **`PCA` and `RobustPCA` refuse more components than the data have**
+(GeoScape's item 64): kept after `CenteredLogRatio`, every direction of a
+log-ratio included the one holding no variance, whose scale is the square
+root of a zero whose sign rounding decides. On a GeoScape tutorial's 709
+assays that was NaN on 22 seeds of 40, met three warpings later as
+scikit-learn's "Input X contains NaN". The refusal names `n_components` and
+the rank found. A saved model opens whatever its data, its axes going back
+after the rebuild.
+* **The manual's Jura chapter (16) models on one expert at the data's
+259 locations**, in place of 700 inducing points in four experts. Under
+the coverage expert weights that are the default since 0.10.6, the
+four-expert map drew a confident rock type in corners no sample reaches
+and a seam between the experts, while one expert returns every probability
+to its prior share there, scores the metals better calibrated (goodness
+0.60-0.65 against 0.48-0.59) and the rocks as well, in half the time.
+Investigating the weights past the data is on the roadmap. Chapters 3, 13
+and 15 have their numbers brought up to date.
+
 ## version 0.10.18
 * **Fixed: `import geoml` failed on a fresh Python 3.12 install** once
 TensorFlow 2.22 came out. tensorflow-probability imports
