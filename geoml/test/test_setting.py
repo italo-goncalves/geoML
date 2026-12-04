@@ -174,3 +174,20 @@ def test_the_rows_a_call_carries_key_nothing():
     current = _net._current()
     assert dataclasses.replace(current, rows=current.rows + 1) == current
     assert hash(dataclasses.replace(current, rows=7)) == hash(current)
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_tensorfloat32_is_off_while_a_model_runs_and_restored_after(before):
+    import tensorflow as tf
+
+    tf.config.experimental.enable_tensor_float_32_execution(before)
+    try:
+        with _net.setting(_net._current()):
+            assert not tf.config.experimental.tensor_float_32_execution_enabled()
+            with _net.setting(_net._current()):
+                pass
+            assert not tf.config.experimental.tensor_float_32_execution_enabled()
+        assert tf.config.experimental.tensor_float_32_execution_enabled() \
+            is before
+    finally:
+        tf.config.experimental.enable_tensor_float_32_execution(True)

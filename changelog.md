@@ -8,10 +8,14 @@ Spline`, 12 800 back-maps a location (25 realizations
 times 512 noise and jitter nodes) took 86% of a prediction on a 4060 Ti.
 A prediction now takes 9.6 ms a location there instead of 42 on the GPU, and
 14.5 instead of 25 on the CPU, the first call compiling for about a
-minute longer. On the CPU, and on the GPU at float64 quadrature, the
-answers are the old ones to 1e-10. At the float32 quadrature a GPU takes
-by default, they vary between processes by about 1e-3, as far from the
-float64 answer as before.
+minute longer. The answers are the old ones to 1e-10.
+* **TensorFloat-32 is off while a model trains or predicts**, and the
+caller's choice is restored after. At the float32 quadrature a GPU takes by
+default, XLA's autotuner picks a TF32 matrix product or not by timing it,
+so a prediction moved by 2.5e-3 from one process to the next, and was as
+far from the float64 answer. With TF32 off, a GeoScape walk network's
+predictions agree to 2e-7 between processes and to 3e-6 with the float64
+answer, at the same speed in prediction and in training.
 * **`PowerSimplex`'s way back stops its Newton steps once no row moves**,
 rather than always taking all 30: the threshold is the same to the bit,
 and at a power of 0.22 it settles in 12.

@@ -2059,9 +2059,18 @@ def setting(value):
     _EXPERT_WEIGHTS = value.expert_weights
     _EXPERT_TEMPERATURE = float(value.expert_temperature)
     _EXPERT_BLEND = value.expert_blend
+    # TensorFloat-32 off while a model runs, the caller's choice restored
+    # after: a float32 product taken in TF32 keeps 10 bits of mantissa, and
+    # XLA's GPU autotuner picks a TF32 algorithm or not by timing, so a
+    # GeoScape walk network's predictions at the float32 quadrature moved by
+    # 2.5e-3 from one process to the next, and as far from the float64
+    # answer; with it off, 1e-9 and 3e-6, at the same speed (2026-12-03)
+    tf32 = _tf.config.experimental.tensor_float_32_execution_enabled()
+    _tf.config.experimental.enable_tensor_float_32_execution(False)
     try:
         yield
     finally:
+        _tf.config.experimental.enable_tensor_float_32_execution(tf32)
         (_QMC_SIMULATIONS, _EXPERT_PROPAGATION, _JOINT_PROPAGATION,
          _FULL_VARIANCE, _QUADRATURE_MEMORY, _QUADRATURE_ROWS,
          _QUADRATURE_DTYPE, _UNCERTAIN_POINTS_SECOND_MOMENT, _DEEP_MOMENTS,
