@@ -1944,14 +1944,38 @@ class PCA(_Warping):
         x = x + self.mean
         return x
 
+    def _set_axes(self, cov):
+        """The leading `size_out` axes of a covariance, refused where one of
+        them holds no variance: its scale would be the square root of a zero
+        whose sign rounding decides, NaN on some seeds and not on others."""
+        vals, vecs = _np.linalg.eigh(cov)
+        vals, vecs = vals[::-1], vecs[:, ::-1]
+        # numpy's matrix_rank tolerance, on the covariance's eigenvalues
+        tolerance = max(vals[0], 0.0) * self.size_in * _np.finfo(float).eps
+        rank = int(_np.sum(vals > tolerance))
+        if rank < self.size_out and getattr(self, "_restoring", False):
+            # a save puts its own axes back once the model is built: these
+            # need only be finite until then, for the links initialized
+            # after this one
+            vals = _np.maximum(vals, max(tolerance, _np.finfo(float).tiny))
+        elif rank < self.size_out:
+            raise ValueError(
+                "%s(%d, n_components=%d) was given data of rank %d: %d of its "
+                "directions hold no variance, as when the columns sum to a "
+                "constant (a log-ratio of %d parts has rank %d). Ask for at "
+                "most %d components."
+                % (type(self).__name__, self.size_in, self.size_out, rank,
+                   self.size_in - rank, self.size_in, self.size_in - 1,
+                   rank))
+        self.eigvals = _tf.constant(vals[None, :self.size_out], _tf.float64)
+        self.eigvecs = _tf.constant(vecs[:, :self.size_out], _tf.float64)
+
     def initialize(self, x, weights=None):
         _check_domain(self, x)
         self.mean = _tf.constant(_np.mean(x, axis=0, keepdims=True), _tf.float64)
         x_center = x - self.mean
         cov = _np.matmul(_np.transpose(x_center), x_center) / x_center.shape[0]
-        vals, vecs = _np.linalg.eigh(cov)
-        self.eigvals = _tf.constant(vals[::-1][None, :self.size_out], _tf.float64)
-        self.eigvecs = _tf.constant(vecs[:, ::-1][:, :self.size_out], _tf.float64)
+        self._set_axes(cov)
 
         x, _ = self.forward(x)
         return x
@@ -2006,9 +2030,7 @@ class RobustPCA(PCA):
                        ).fit(x)
         self.mean = _tf.constant(mcd.location_[None, :], _tf.float64)
         cov = mcd.covariance_
-        vals, vecs = _np.linalg.eigh(cov)
-        self.eigvals = _tf.constant(vals[::-1][None, :self.size_out], _tf.float64)
-        self.eigvecs = _tf.constant(vecs[:, ::-1][:, :self.size_out], _tf.float64)
+        self._set_axes(cov)
 
         x, _ = self.forward(x)
         return x

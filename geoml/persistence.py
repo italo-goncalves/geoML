@@ -387,6 +387,9 @@ def _decode(node, reader):
             kwargs[name] = cls._CHANGED_DEFAULTS[name]
         obj = cls(*args, **kwargs)
         if "state" in node:
+            # told so its initialization, which the state replaces, does not
+            # refuse what the fit it was saved from accepted
+            obj._restoring = True
             reader.states.append((obj, node["state"]))
         elif getattr(cls, "_RANDOM_STATE", False):
             _warnings.warn(
@@ -495,6 +498,7 @@ def load_model(path: _types.PathLike,
     # the state goes back once every constructor has run, the model's own
     # having initialized its warpings from the data
     for obj, state in reader.states:
+        obj._restoring = False
         for name, array in state.items():
             setattr(obj, name, _tf.constant(
                 reader.group["arrays"][array["name"]][...]))

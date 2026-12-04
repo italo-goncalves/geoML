@@ -576,3 +576,44 @@ def test_a_save_without_the_state_opens_as_it_did(tmp_path):
         loaded = geoml.models.VGPNetwork.open(path)
     assert all(s is not None and np.all(np.isfinite(s))
                for s in _pca_state(loaded))
+
+
+def _summing_to_zero(n=60, seed=7):
+    """Three columns that sum to zero on every row, as log-ratios do: rank
+    two, the third direction empty."""
+    coords, values = _vector_values(n, seed)
+    values[:, 2] = -values[:, 0] - values[:, 1]
+    return coords, values
+
+
+@pytest.mark.parametrize("cls", [geoml.warping.PCA, geoml.warping.RobustPCA])
+def test_a_pca_refuses_more_components_than_the_data_have(cls):
+    """The empty direction's variance is a zero whose sign rounding decides,
+    and its scale is that zero's square root: NaN on some seeds and finite
+    on others, so the same network failed or passed by chance, three links
+    later. It is refused on every seed, naming the rank."""
+    data = _summing_to_zero()[1]
+    for seed in range(8):
+        geoml.set_seed(seed)
+        with pytest.raises(ValueError, match="n_components=3.*rank 2"):
+            cls(3).initialize(data)
+    geoml.set_seed(0)
+    assert np.all(np.isfinite(cls(3, n_components=2).initialize(data)))
+
+
+def test_a_save_reopens_around_data_its_pca_would_refuse(tmp_path):
+    """A model rebuilt from a save initializes its PCA before the saved axes
+    go back: that initialization refuses nothing, so a save whose fit
+    accepted its data still opens, with the axes it trained with."""
+    model = _robust_model()
+    trained = _pca_state(model)
+    path = str(tmp_path / "model.zarr")
+    model.save(path)
+
+    coords, values = _summing_to_zero(seed=8)
+    point = geoml.data.PointData(pd.DataFrame(coords, columns=COLS), COLS)
+    point.add_vector_variable("w", ["a", "b", "c"], values)
+    loaded = geoml.models.VGPNetwork.open(path, data=point)
+    for kept, saved in zip(_pca_state(loaded), trained):
+        assert np.array_equal(kept, saved)
+    assert not loaded.likelihoods[0].warping.warpings[0]._restoring

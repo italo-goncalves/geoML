@@ -25,6 +25,14 @@ over the epoch's batches, the value the stopping rule reads, as
 batch drawn. A progress event carries the last finished epoch's bound as
 `epoch_bound` under both, the epoch's last batch its own, beside the batch's
 `bound`. A log written by an older `train_svi` keeps its batch entries.
+* **`PCA` and `RobustPCA` refuse more components than the data have**
+(GeoScape's item 64): kept after `CenteredLogRatio`, every direction of a
+log-ratio included the one holding no variance, whose scale is the square
+root of a zero whose sign rounding decides. On a GeoScape tutorial's 709
+assays that was NaN on 22 seeds of 40, met three warpings later as
+scikit-learn's "Input X contains NaN". The refusal names `n_components` and
+the rank found. A saved model opens whatever its data, its axes going back
+after the rebuild.
 
 ## version 0.10.18
 * **Fixed: `import geoml` failed on a fresh Python 3.12 install** once
