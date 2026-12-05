@@ -1,0 +1,255 @@
+# Category maps
+
+A categorical likelihood whose realizations cannot put two categories in
+contact unless the geology allows it. The categories are read off latent GPs
+through a **category map** built from a **contact graph**; which categories
+a realization can bring together is decided by which regions of the map
+share a boundary. Plan agreed on 5 December 2026, from the research note
+*Binning GP latents into rock types: contact graphs, truncation rules and
+permitted regions* (GP binning project, 5 December 2026), which prototyped
+both rules inside `VGPNetwork` at geoML 0.10.19. Closes roadmap item L
+(*Truncated plurigaussian*) and the volume table of item M
+(*Transition/adjacency counts*). Status: planned, nothing built.
+
+## Why
+
+Every categorical likelihood geoML has puts no limit on which categories
+meet. `CategoricalGaussianIndicator` treats them symmetrically, and on the
+research note's synthetic section (four categories, contacts AB, BC, BD,
+CD) 0.3-1.3% of the contacts in its realizations joined A to C or D, which
+the section never does, while its most probable map showed none: the fault
+lives in the realizations, between the holes. The prototype's graph rules
+had none in any realization, at the same accuracy (within 0.02) and the best
+or near-best lpd.
+
+## Words
+
+`CONTEXT.md` holds the definitions: **contact graph** (which categories may
+touch), **category map** (latent values to a category), **category branch**
+(one step of the map: a set of categories divided into groups by latents of
+its own), **repeated category** / **repetition** (a category held in more
+than one region). The code says *category*, never *rock*; *unit*, the
+research note's word for a repetition, is a unit of measure here; *node*,
+*leaf* and *tree* belong to the latent network.
+
+## The rule
+
+At each category branch the categories are divided into groups that are
+**modules** of the contact graph: any category outside a group touches all
+of it or none of it. Because each group is told apart by latents its
+neighbours never see, two groups that share a boundary in the branch's
+latent space touch through every pair of their categories, and only modules
+make that true of the graph. The groups' **quotient** (one vertex per
+group, an edge where the groups touch) must be connected.
+
+Two kinds of branch:
+
+- **Threshold branch.** One latent, cut into ordered intervals, one per
+  group; the quotient must be a path. A category's probability is a product
+  of differences of Φ along its path through the map, exact and in closed
+  form, since the latents are independent. Thresholds are set from the
+  declustered proportions (`Φ⁻¹` of the cumulative conditional shares), so
+  far from the data each category takes its proportion. This is
+  `OrderedGaussianIndicator`'s model when the map is one branch.
+- **Simplex branch.** `L` latents mapped linearly, `z = f W + b`, then
+  sparsemax onto the simplex (the weighted sparsemax of
+  `warping._weighted_sparsemax`), then a **repair** onto the clique complex
+  of the quotient: recursively, at a clique separator the heaviest
+  component keeps the difference of the two heaviest masses, the others go
+  to zero and the separator takes what was removed. The repair is
+  continuous, so a realization cannot cross between groups that do not
+  touch, for any `W` and `b`. It exists only where the clique complex has no
+  hole, which chordality guarantees; a graph with a hole (a ring of four)
+  gets a **repetition**: a spanning tree, plus one repetition per remaining
+  edge, which makes the quotient a tree. The cost: no category ring around a
+  junction (no continuous rule makes one), and the separator's share
+  inflates, which the share anchor (below) corrects.
+
+Probabilities of a map are products over the branches on a category's path
+(the branches' latents are independent), summed over a category's
+repetitions.
+
+The research note's two rules are the extreme cases: every branch a
+threshold branch (the threshold tree, which cannot do a star or a ring of
+four) and one simplex branch holding every category (the flat simplex
+rule). Nothing between them has been fitted; that is what stage 5
+measures.
+
+## Decision: the likelihood records the map, not the contacts
+
+A save replays a likelihood's constructor arguments. If the likelihood took
+the labels and the contacts and built the map itself, any change to the
+builder (a better first guess, a different repetition, a different number
+of latents) would silently change what every old save means: the same
+arguments would replay into another map, another parameter count, and a
+refusal or a wrong model. So `CategoryMapIndicator` takes the **category
+map** itself, a JSON-able nested spec of branches, groups and latent
+counts, which `ContactGraph.category_map()` builds or the user writes by
+hand. The contact graph is implied by the map and checked against the
+variable's labels when the model is built. It also makes a hand-made map a
+first-class input: a repetition placed where the geologist wants it, not
+where the builder's spanning tree put it.
+
+The alternative, recording the contacts and the builder's version, was
+rejected: it ties every save to a builder no one may improve.
+
+## Pieces
+
+**`geoml/data/contacts.py`, `ContactGraph`** (numpy only, re-exported from
+`geoml.data`).
+
+- By hand: `ContactGraph(labels, contacts)`, contacts as label pairs.
+- `DrillholeData.contact_graph(domain, min_count=1)`: the category above
+  and below each contact `get_contacts` returns.
+- `ContactGraph.from_points(data, variable, hole=None, k=6,
+  max_distance=None)`: with `hole`, a sample's neighbours are the
+  consecutive samples of its hole, ordered by `DEPTH` where the data hold it
+  and by distance where they do not; without it, the `k` nearest within
+  `max_distance`, which is then required (between holes 25 m apart, nearest
+  neighbours pair A with C exactly where the section puts B between them).
+  Rows whose `measurements_a` and `measurements_b` differ are contacts
+  already and count directly.
+- The counts stay with the graph for review; `min_count` keeps a pair only
+  where it was seen that often. The graph is a geological decision the user
+  reviews, never something the likelihood infers.
+- The graph questions the builder asks: connectivity, chordality (maximum
+  cardinality search), maximal cliques, clique separators, modules.
+- `category_map()`: a threshold branch wherever a modular partition with a
+  path quotient exists (most groups first, backtracking); otherwise a
+  simplex branch on the coarsest modular partition with a connected
+  quotient, with `min(2, groups - 1)` latents (two sufficed for every graph
+  the research tested but K5); where that quotient is not chordal, the least
+  abundant category that removes the hole is repeated, with a warning that
+  names it. Starting defaults, to be confirmed in stage 5.
+- `compare(other)`: a table of counts per pair, each marked allowed or
+  forbidden. The realized graph of a model is `from_points` on one
+  realization of a grid with `max_distance` the grid step, or on the
+  realization at the holes; with the data's own graph that gives item M's
+  three tables.
+- `plot()`: matplotlib and plotly twins, arithmetic in `plots/prepare.py`.
+  Node size the proportion, edge width and label the count, pairs under
+  `min_count` dashed in grey; spectral (Fiedler) coordinates for the layout,
+  so no networkx.
+
+**`likelihood.CategoryMapIndicator(category_map, ...)`**, a
+`_CategoricalLikelihood`, experimental.
+
+- Size: the number of latents over all branches, columns in depth-first
+  branch order. `latent_labels()` names each after its branch, for the
+  diagram and `predict_node`. The docstring says to give each latent a GP
+  of its own: the prototype's fitted ranges differed by an order of
+  magnitude (100-3 500 m against 40-110 m).
+- Data term: `Σₙ Σₖ yₙₖ log Pₙ(k)` against the soft indicators, so a
+  contact point (0.5 on each of its categories) scores both, best where the
+  two are equally likely.
+- Threshold branches: thresholds a fixed `CompositionalParameter` per
+  branch (the shape `OrderedGaussianIndicator` uses), set by `initialize`
+  from the declustered indicators (the `declustering` metadata the model
+  already threads to `initialize`). Trained thresholds under a Dirichlet
+  prior are left for later.
+- Simplex branches: `W` and `b` parameters; a learned relaxation sharpness
+  κ in log space, bounds 0 and 9, starting at 10; the relaxation
+  `softmax(κ q)` gives the probability training scores, Monte Carlo over 64
+  scrambled Sobol points per location, constant seed, so nothing to save.
+  The **share anchor**: a Dirichlet prior with κ = 1000 pseudo-samples on
+  the branch's group shares under N(0, I) latents, smoothed (softmax at
+  κ = 20) over 4096 constant Sobol points, its target the declustered
+  proportions held as a fixed parameter. Fitted without it, the shares
+  missed the proportions by up to 0.32 and realizations far from the data
+  followed the rule, not the geology. `train_svi` already divides parameter
+  priors by the number of batches (`models.py:3605`), so it needs no
+  scaling. `initialize` searches, from the package RNG, for a starting rule
+  that realises every contact of the branch and gives every group at least
+  5% of latent space, and refuses, saying to add latents, when none is
+  found. No restarts in the library.
+- `predict`: `probability` is the relaxed rule, what training scored;
+  realizations use the hard rule. `simulations` holds, per category, a
+  field positive exactly where the realization puts that category (a
+  threshold branch: the smallest margin to the interval bounds along the
+  category's path; a simplex branch: the best repetition of the category
+  against the best of any other), so the catalogue declares
+  `contour_rule="largest"` and `MeshSet` reads it unchanged.
+- Catalogue: a `_catalogue` declaration (size `custom` from the map,
+  `accepts` rock type and categorical), `trainable` with `exists_when` per
+  branch kind, and stand-ins in `test_catalogue.py`.
+
+**Figures.** `Explorer.category_map(model)` and
+`Interactive.category_map(model)`: one panel per branch in its own latent
+space (intervals for one latent, the partition image for two, a slice
+through two axes at zero beyond), the posterior latent means at the data
+coloured by the observed category, the prior's 1 and 2 sd circles, and each
+group's far-field share.
+
+## Stages
+
+Each stage ends at its check; stop and report where one fails.
+
+1. **`ContactGraph` and the builder.** Check: the research note's graph
+   checks reproduced: the built map's contacts equal the input for its 7
+   test graphs, threshold-only maps refused for the star and the ring of
+   four, and the repetition construction valid on every connected graph of
+   3-6 categories.
+2. **Threshold branches.** Check: probabilities sum to 1 and give the
+   proportions at the prior; the synthetic section's tree fit reproduces the
+   prototype's numbers.
+3. **Simplex branches.** Check: the TF repair equals the numpy reference on
+   the 576 connected chordal graphs of 4-5 categories; no forbidden pair in
+   2·10⁵ random latent pairs for the paw, a star and the rings of four and
+   five; the complete graph with `W = I` is the "largest" rule; the flat fit
+   reproduces the prototype's numbers; 4096 Sobol points hold the shares
+   within 0.01, as 20 000 normal draws did.
+4. **Mixed maps.** Check: no forbidden contact in realizations,
+   probabilities summing to 1, a map with branches of both kinds.
+5. **Benchmarks.** `docs/benchmarks/category_maps.py`:
+   - The synthetic section, five cases: threshold-only, flat simplex and the
+     builder's mixed maps, against `CategoricalGaussianIndicator(bias=True)`.
+     These settle the builder's defaults (latents per simplex branch, which
+     category to repeat, κ).
+   - **Thalanga East** (`Formation_grouped`: Other, HV, FV, OH; the GeoScape
+     project's points, rows with no Formation dropped), the contact graph
+     from the points with `hole="HOLEID"` (they carry no `DEPTH`, so ordered
+     by distance). Formation alone on the latent tree of the project's
+     "Added trend" network, once with `HierarchicalGaussianIndicator(bias=True)`
+     (the runs' choice) and once with `CategoryMapIndicator`; hole-grouped
+     folds (`spatial_k_fold(groups="HOLEID")`, `cross_validate`); accuracy,
+     log score, Brier, and the share of forbidden contacts in realizations on
+     a grid. Report the contact counts before choosing `min_count`. "Other"
+     pools over 1 600 codes and may touch everything; if the graph is complete
+     at any sensible `min_count`, Thalanga is a speed and accuracy check, not
+     a contact check, and the record says so rather than forcing edges out.
+     **Internal use only**: the script reads the project read-only from a
+     path given on the command line and writes outside the repository; this
+     record keeps aggregate numbers only, no figures, no coordinates.
+6. **Persistence, figures, documentation.** Save and reload with every
+   branch kind; the two figures; a section in manual chapter 6
+   (`06-categories-and-boundaries.md`) on the synthetic section (contact
+   graph, category map, fit, category-map figure, realized contacts against
+   `CategoricalGaussianIndicator`), with the generator as a seeded
+   `datasets` loader; the reference pages; the package skill; roadmap items
+   L and M.
+
+## Gates
+
+- `test_contact_graph.py`, structural, on every push: the graph, the
+  builder, the specs and their persistence, the catalogue stand-in.
+- `test_category_map.py`, training, full suite only, on the synthetic
+  section's main case and one replicate: 0 forbidden contacts in the
+  realizations, accuracy within 0.02 of `CategoricalGaussianIndicator(bias=True)`,
+  far-field shares within 0.01 of the proportions.
+
+## Left out
+
+- Trained thresholds under a Dirichlet prior (the research's runs with it
+  predate a fix to the interval probability and have not been rerun).
+- Restarts of a simplex branch; choosing the repeated category from geology
+  other than by a hand-written map.
+- Rings around a junction: no continuous category map makes one, so a
+  geology with rings needs a hard partition for that part.
+- A 3-D case beyond Thalanga, and gauge-fixing a simplex branch's `W` (flips
+  and swaps of latents with their kernels are its only exact symmetries once
+  the shares are anchored).
+
+## Landing
+
+Branch `feat/contact-graph`, merged into `claude` once stage 5 is done, and
+released experimental with 0.11.0.

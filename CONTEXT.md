@@ -110,6 +110,30 @@ One class of a categorical variable, addressed like a component but
 answering with probabilities and indicators rather than values.
 _Avoid_: class, label (see below), domain
 
+**Category map**:
+The rule that turns latent values into a category: it divides latent space
+into one region per category, and the category at a location is the region
+its latent values fall in. Which categories a realization can put in contact
+is decided by which regions share a boundary, so a category map built from a
+contact graph cannot produce a forbidden contact.
+_Avoid_: truncation map, truncation rule, rule diagram, lithotype rule
+
+**Category branch**:
+One step of a category map: a set of categories divided into groups by
+latents of the branch's own, each group a category or a further branch.
+Any category outside a group meets all of the group or none of it, which
+is why the groups can be told apart by latents that never see each other.
+_Avoid_: node, leaf, tree (the latent network's words), split (a block
+model's), division
+
+**Repeated category**:
+A category the category map holds in more than one region, each a
+*repetition*, so that it can meet different neighbours in different settings
+(a layer beside one category and pods inside another). The category's
+probability is the sum over its repetitions.
+_Avoid_: unit (a unit of measure), copy, pod (one geological reason for a
+repetition, not the repetition itself)
+
 **Metadata**:
 A per-location fact the models never see — the hole a sample came from, its
 depth, its length, a filter naming ground worth predicting. It describes the
@@ -346,6 +370,13 @@ A point where a logged class changes between touching intervals of a hole,
 carrying the class above and the class below. A class meeting an unlogged
 stretch or a gap makes none: the log says nothing about where it ended.
 _Avoid_: boundary point, transition
+
+**Contact graph**:
+Which categories may touch: one edge per pair allowed to meet, undirected,
+saying nothing of which lies above or how often. Read off the contacts the
+data show and reviewed by the geologist before a model is told it.
+_Avoid_: adjacency matrix, transition matrix (directed, with frequencies),
+lithotype rule
 
 **Declustering**:
 Weighting locations so that a statistic describes the *field* rather than
