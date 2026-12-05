@@ -265,3 +265,147 @@ def test_drillholes_give_their_contact_graph():
                                                frozenset("BC")}
     # lengths: A 25, B 25, C 10
     np.testing.assert_allclose(g.proportions, [25 / 60, 25 / 60, 10 / 60])
+
+
+# ----------------------------------------------------------------------
+# the likelihood's arithmetic (no training)
+# ----------------------------------------------------------------------
+import tensorflow as tf  # noqa: E402
+from scipy.stats import norm  # noqa: E402
+
+import geoml.likelihood as lk  # noqa: E402
+
+THRESHOLD_MAPS = {
+    "paw": {"kind": "threshold", "groups": [
+        "A", "B", {"kind": "threshold", "groups": ["C", "D"]}]},
+    "path": {"kind": "threshold", "groups": list("ABCD")},
+    "repeated": {"kind": "threshold", "groups": [
+        "C", "B", "A", {"kind": "threshold", "groups": ["A", "C"]}]},
+}
+
+
+def _initialized(spec, proportions):
+    lik = lk.CategoryMapIndicator(spec)
+    lik.initialize(np.eye(len(lik.labels)), weights=np.asarray(proportions))
+    return lik
+
+
+def _probabilities(lik, mu, var):
+    return np.exp(lik._category_log_probabilities(
+        tf.constant(mu), tf.constant(var)).numpy())
+
+
+@pytest.mark.parametrize("name", sorted(THRESHOLD_MAPS))
+def test_threshold_probabilities_sum_to_one(name):
+    spec = THRESHOLD_MAPS[name]
+    lik = _initialized(spec, [0.3, 0.2, 0.4, 0.1][:len(gc.map_labels(spec))])
+    rng = np.random.default_rng(0)
+    mu = rng.normal(scale=3.0, size=(500, lik.size))
+    var = rng.uniform(1e-4, 4.0, size=(500, lik.size))
+    p = _probabilities(lik, mu, var)
+    np.testing.assert_allclose(p.sum(axis=1), 1.0, atol=1e-10)
+
+
+@pytest.mark.parametrize("name", ["paw", "path"])
+def test_at_the_prior_each_category_takes_its_proportion(name):
+    proportions = np.array([0.29, 0.14, 0.35, 0.22])
+    lik = _initialized(THRESHOLD_MAPS[name], proportions)
+    p = _probabilities(lik, np.zeros((1, lik.size)), np.ones((1, lik.size)))
+    np.testing.assert_allclose(p[0], proportions, atol=1e-12)
+
+
+def test_a_repeated_category_sums_its_leaves():
+    proportions = np.array([0.3, 0.2, 0.4, 0.1])
+    lik = _initialized(THRESHOLD_MAPS["repeated"], proportions[:3])
+    p = _probabilities(lik, np.zeros((1, lik.size)), np.ones((1, lik.size)))
+    np.testing.assert_allclose(p[0], lik.proportions, atol=1e-12)
+
+
+def test_the_tails_stay_finite():
+    lik = _initialized(THRESHOLD_MAPS["paw"], [0.29, 0.14, 0.35, 0.22])
+    mu = np.array([[40.0, -40.0], [-40.0, 40.0], [0.1, 0.0]])
+    var = np.array([[1e-6, 1e-6], [1e-6, 1e-6], [1e-8, 1e-8]])
+    log_p = lik._category_log_probabilities(tf.constant(mu),
+                                            tf.constant(var)).numpy()
+    assert np.all(np.isfinite(log_p))
+    with tf.GradientTape() as tape:
+        m = tf.constant(mu)
+        tape.watch(m)
+        total = tf.reduce_sum(lik._category_log_probabilities(
+            m, tf.constant(var)))
+    assert np.all(np.isfinite(tape.gradient(total, m).numpy()))
+
+
+def test_the_data_term_is_the_cross_entropy():
+    lik = _initialized(THRESHOLD_MAPS["paw"], [0.29, 0.14, 0.35, 0.22])
+    rng = np.random.default_rng(1)
+    mu = rng.normal(size=(20, 2))
+    var = rng.uniform(0.1, 1.0, size=(20, 2))
+    y = np.eye(4)[rng.integers(0, 4, 20)]
+    y[3] = [0.5, 0.5, 0.0, 0.0]
+    has_value = np.ones((20, 4))
+    has_value[5] = 0.0
+    got = lik.log_lik(tf.constant(mu), tf.constant(var), tf.constant(y),
+                      tf.constant(has_value)).numpy()
+    log_p = np.log(_probabilities(lik, mu, var))
+    want = np.sum((y * log_p).sum(axis=1) * has_value.mean(axis=1))
+    assert got == pytest.approx(want, rel=1e-12)
+
+
+def _hard_tree(f, proportions):
+    """The paw's rule by hand: f1 cut at the A and A+B shares, then f2 at
+    C's share of C+D."""
+    a, b, c, d = proportions
+    t1, t2 = norm.ppf(a), norm.ppf(a + b)
+    s = norm.ppf(c / (c + d))
+    return np.where(f[:, 0] < t1, 0, np.where(
+        f[:, 0] < t2, 1, np.where(f[:, 1] < s, 2, 3)))
+
+
+def test_the_realizations_follow_the_hard_rule():
+    proportions = [0.29, 0.14, 0.35, 0.22]
+    lik = _initialized(THRESHOLD_MAPS["paw"], proportions)
+    f = np.random.default_rng(2).normal(size=(3000, 2))
+    draws = lik._category_draws(tf.constant(f[:, :, None])).numpy()[:, :, 0]
+    assert np.all((draws > 0).sum(axis=1) == 1)
+    np.testing.assert_array_equal(draws.argmax(axis=1),
+                                  _hard_tree(f, proportions))
+
+
+def _raster_contacts(lik, lim=4.0, n=201):
+    g = np.linspace(-lim, lim, n)
+    f = np.stack(np.meshgrid(*[g] * lik.size, indexing="ij"), -1)
+    f = f.reshape(-1, lik.size)
+    cats = lik._category_draws(tf.constant(f[:, :, None])).numpy()
+    cats = cats[:, :, 0].argmax(axis=1).reshape((n,) * lik.size)
+    found = set()
+    for axis in range(lik.size):
+        a = np.moveaxis(cats, axis, 0)
+        u, v = a[1:].ravel(), a[:-1].ravel()
+        for i, j in set(zip(u[u != v], v[u != v])):
+            found.add(frozenset((lik.labels[i], lik.labels[j])))
+    return found
+
+
+def test_the_hard_rule_realises_the_maps_contacts():
+    lik = _initialized(THRESHOLD_MAPS["paw"], [0.29, 0.14, 0.35, 0.22])
+    assert _raster_contacts(lik) == gc.map_contacts(THRESHOLD_MAPS["paw"])
+
+
+def test_the_variable_sets_the_order_of_the_categories():
+    lik = lk.CategoryMapIndicator(THRESHOLD_MAPS["paw"])
+
+    class Variable:
+        labels = ["D", "C", "B", "A"]
+
+    lik._bind(Variable())
+    assert lik.labels == ["D", "C", "B", "A"]
+    lik.initialize(np.eye(4), weights=np.array([0.22, 0.35, 0.14, 0.29]))
+    p = _probabilities(lik, np.zeros((1, 2)), np.ones((1, 2)))
+    np.testing.assert_allclose(p[0], [0.22, 0.35, 0.14, 0.29], atol=1e-12)
+
+    class Wrong:
+        labels = ["A", "B", "C"]
+
+    with pytest.raises(ValueError, match="unknown"):
+        lik._bind(Wrong())
