@@ -237,6 +237,37 @@ Each stage ends at its check; stop and report where one fails.
   realizations, accuracy within 0.02 of `CategoricalGaussianIndicator(bias=True)`,
   far-field shares within 0.01 of the proportions.
 
+## Results
+
+Synthetic section, main case (seed 20261204), 3000 iterations, 50
+realizations, scored on the 2 m grid. `start` is `geoml.set_seed` before
+the model is built.
+
+| map | start | accuracy | lpd | forbidden | seconds |
+|---|---|---|---|---|---|
+| `CategoricalGaussianIndicator(bias=True)` | 7 | 0.957 | -0.170 | 1.17% | |
+| threshold `A \| B \| (C \| D)` (built) | 7 | 0.953 | -0.119 | 0 | 29 |
+| flat simplex, 2 latents | 7 | 0.951 | -0.184 | 0 | 62 |
+| flat simplex | 1 | 0.952 | -0.124 | 0 | 107* |
+| flat simplex | 2 | 0.957 | -0.110 | 0 | 107* |
+| flat simplex | 3 | 0.956 | -0.153 | 0 | 107* |
+| mixed `{A, B, (C \| D)}` | 7 | 0.951 | -0.128 | 0 | 73* |
+
+\* three or four runs sharing the CPU.
+
+- The threshold map reproduces the prototype (0.953 / -0.119). The flat
+  simplex brackets it (0.961 / -0.110): the log score moves from -0.110 to
+  -0.184 with the start alone, as the prototype's replicates did (down to
+  -0.338). Accuracy hardly moves. A simplex branch's start matters, and
+  restarts stay left out until stage 5 says whether the builder should
+  prefer threshold branches.
+- Far-field shares: at sharpness 20 the soft shares sat 1.5-2.7% off the
+  hard rule over 2·10⁵ draws, while the 4096 Sobol points themselves were
+  within 0.3-0.5%. Sharpness 100 brings the soft shares within 0.4-0.5%.
+- Bounds are not comparable across maps: the anchor's log-density is
+  `1000 Σ target log share`, a constant of hundreds of nats that depends on
+  how many groups a branch has.
+
 ## Left out
 
 - Trained thresholds under a Dirichlet prior (the research's runs with it
