@@ -409,3 +409,187 @@ def test_the_variable_sets_the_order_of_the_categories():
 
     with pytest.raises(ValueError, match="unknown"):
         lik._bind(Wrong())
+
+
+# ----------------------------------------------------------------------
+# simplex branches
+# ----------------------------------------------------------------------
+import geoml.warping as gw  # noqa: E402
+
+
+def _numpy_repair(p, nodes, adjacency):
+    """The repair written plainly, recursing on rows, as the research note
+    first wrote it."""
+    q = p.copy()
+    cut = gc.separator(adjacency, nodes)
+    if cut is None:
+        return q
+    sep, parts = cut
+    mass = np.stack([q[:, part].sum(1) for part in parts], 1)
+    order = np.argsort(-mass, axis=1, kind="stable")
+    top = mass[np.arange(len(q)), order[:, 0]]
+    second = mass[np.arange(len(q)), order[:, 1]]
+    keep = top - second
+    removed = mass.sum(1) - keep
+    for i, part in enumerate(parts):
+        won = order[:, 0] == i
+        ratio = np.where(won & (top > 0), keep / np.where(top > 0, top, 1.0),
+                         0.0)
+        q[:, part] *= ratio[:, None]
+    q[:, sep] += removed[:, None] / len(sep)
+    for i, part in enumerate(parts):
+        rows = np.flatnonzero(order[:, 0] == i)
+        if len(rows):
+            q[rows] = _numpy_repair(q[rows], sorted(part + sep), adjacency)
+    return q
+
+
+def _chordal_graphs(k):
+    for edges in _connected_graphs(k):
+        adjacency = np.zeros((k, k), dtype=bool)
+        for i, j in edges:
+            adjacency[i, j] = adjacency[j, i] = True
+        if gc._chordal(adjacency, range(k)):
+            yield adjacency
+
+
+def test_the_repair_matches_the_plain_one_on_every_chordal_graph():
+    rng = np.random.default_rng(3)
+    n_graphs = 0
+    for k in (4, 5):
+        for adjacency in _chordal_graphs(k):
+            z = rng.normal(size=(400, k))
+            p = gw._weighted_sparsemax(tf.constant(z), 1.0).numpy()
+            got = lk._repair_function(adjacency)(tf.constant(p)).numpy()
+            want = _numpy_repair(p, list(range(k)), adjacency)
+            np.testing.assert_allclose(got, want, atol=1e-12)
+            # every composition left has parts that all touch
+            for row in got[:50]:
+                support = np.flatnonzero(row > 1e-12)
+                assert gc._clique(adjacency, list(support))
+            n_graphs += 1
+    assert n_graphs == 576
+
+
+def _built_likelihood(name, proportions=None):
+    g = graph(*NAMED[name])
+    spec = built(g, proportions)
+    lik = lk.CategoryMapIndicator(spec)
+    k = len(lik.labels)
+    weights = np.ones(k) / k if proportions is None else proportions
+    geoml.set_seed(11)
+    lik.initialize(np.eye(k), weights=np.asarray(weights, float))
+    return g, lik
+
+
+@pytest.mark.parametrize("name", ["paw", "star", "ring of four",
+                                  "ring of five", "house", "wheel"])
+def test_no_forbidden_pair_between_close_latent_values(name):
+    g, lik = _built_likelihood(name)
+    rng = np.random.default_rng(4)
+    n = 50_000
+    f = rng.normal(size=(n, lik.size))
+    step = rng.normal(size=f.shape)
+    step /= np.linalg.norm(step, axis=1, keepdims=True)
+    pair = np.stack([f, f + 1e-3 * step], axis=2)
+    draws = lik._category_draws(tf.constant(pair)).numpy()
+    first, second = draws[:, :, 0].argmax(1), draws[:, :, 1].argmax(1)
+    allowed = set(map(frozenset, g.contacts))
+    moved = first != second
+    seen = {frozenset((lik.labels[a], lik.labels[b]))
+            for a, b in zip(first[moved], second[moved])}
+    assert seen <= allowed
+    assert moved.sum() > 0
+
+
+@pytest.mark.parametrize("name", ["star", "ring of four", "house"])
+def test_simplex_probabilities_sum_to_one(name):
+    _, lik = _built_likelihood(name)
+    rng = np.random.default_rng(5)
+    mu = rng.normal(scale=2.0, size=(300, lik.size))
+    var = rng.uniform(1e-4, 3.0, size=(300, lik.size))
+    p = _probabilities(lik, mu, var)
+    np.testing.assert_allclose(p.sum(axis=1), 1.0, atol=1e-10)
+    with tf.GradientTape() as tape:
+        m = tf.constant(mu)
+        tape.watch(m)
+        total = lik.log_lik(m, tf.constant(var),
+                            tf.constant(np.eye(len(lik.labels))[
+                                rng.integers(0, len(lik.labels), 300)]),
+                            tf.ones((300, len(lik.labels)), tf.float64))
+    variables = [m] + [p.variable for p in lik._all_parameters
+                       if not p.fixed]
+    gradients = tape.gradient(total, variables)
+    assert all(np.all(np.isfinite(gr.numpy())) for gr in gradients)
+
+
+def test_the_complete_graph_with_the_identity_is_the_largest_rule():
+    spec = {"kind": "simplex", "latents": 4, "groups": list("ABCD"),
+            "contacts": [list(p) for p in itertools.combinations(range(4),
+                                                                  2)]}
+    lik = lk.CategoryMapIndicator(spec)
+    lik.parameters["branch_0_weights"].set_value(np.eye(4))
+    lik.parameters["branch_0_offsets"].set_value(np.zeros(4))
+    f = np.random.default_rng(6).normal(size=(2000, 4))
+    draws = lik._category_draws(tf.constant(f[:, :, None])).numpy()[:, :, 0]
+    np.testing.assert_array_equal(draws.argmax(1), f.argmax(1))
+
+
+def test_sobol_far_shares_match_the_hard_rule():
+    rng = np.random.default_rng(7)
+    for name in ["paw", "star", "ring of four"]:
+        g = graph(*NAMED[name])
+        spec = {"kind": "simplex", "latents": 2,
+                "groups": list(g.labels),
+                "contacts": [[g.labels.index(a), g.labels.index(b)]
+                             for a, b in g.contacts]}
+        if not g.is_chordal():
+            spec = built(g)
+            if spec["kind"] != "simplex":
+                continue
+        lik = lk.CategoryMapIndicator(spec)
+        info = lik._branches[0]
+        for _ in range(20):
+            weights = rng.normal(size=(2, info["n"]))
+            offsets = rng.normal(scale=0.5, size=info["n"])
+            lik.parameters["branch_0_weights"].set_value(weights)
+            soft = lik._far_shares(0, tf.constant(offsets)).numpy()
+            f = rng.normal(size=(200_000, 2))
+            hard = np.bincount(
+                np.argmax(lik._units(0, tf.constant(f), weights, offsets),
+                          axis=1), minlength=info["n"]) / len(f)
+            hard = hard @ info["to_distinct"]
+            assert np.abs(soft - hard).max() < 0.01
+
+
+MIXED = {"kind": "simplex", "latents": 2,
+         "groups": ["A", "B", {"kind": "threshold", "groups": ["C", "D"]}],
+         "contacts": [[0, 1], [1, 2]]}
+NESTED = {"kind": "threshold",
+          "groups": ["A", {"kind": "simplex", "latents": 2,
+                           "groups": ["B", "C", "D"],
+                           "contacts": [[0, 1], [1, 2]]}]}
+
+
+@pytest.mark.parametrize("spec", [MIXED, NESTED], ids=["mixed", "nested"])
+def test_mixed_maps_sum_to_one_and_keep_their_contacts(spec):
+    lik = lk.CategoryMapIndicator(spec)
+    geoml.set_seed(3)
+    lik.initialize(np.eye(4), weights=np.array([0.28, 0.16, 0.36, 0.2]))
+    rng = np.random.default_rng(1)
+    mu = rng.normal(scale=2.0, size=(300, lik.size))
+    var = rng.uniform(1e-4, 3.0, size=(300, lik.size))
+    np.testing.assert_allclose(_probabilities(lik, mu, var).sum(1), 1.0,
+                               atol=1e-10)
+    allowed = gc.map_contacts(spec)
+    f = rng.normal(size=(100_000, lik.size))
+    step = rng.normal(size=f.shape)
+    step /= np.linalg.norm(step, axis=1, keepdims=True)
+    draws = lik._category_draws(
+        tf.constant(np.stack([f, f + 1e-2 * step], 2))).numpy()
+    first, second = draws[:, :, 0].argmax(1), draws[:, :, 1].argmax(1)
+    moved = first != second
+    seen = {frozenset((lik.labels[a], lik.labels[b]))
+            for a, b in zip(first[moved], second[moved])}
+    assert seen <= allowed
+    assert len(seen) == len(allowed)

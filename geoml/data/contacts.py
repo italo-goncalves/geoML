@@ -43,6 +43,7 @@ branch; a label may appear more than once (a repeated category).
 __all__ = ["ContactGraph", "map_labels", "map_contacts", "map_latents",
            "describe_map", "check_map", "map_branches"]
 
+import copy as _copy
 import itertools as _it
 import warnings as _warnings
 
@@ -629,7 +630,7 @@ def _build(adjacency, nodes, labels, proportions):
             f"another category.", stacklevel=3)
     built = [_build(adjacency, tuple(p), labels, proportions) for p in parts]
     return {"kind": "simplex", "latents": min(2, len(copies) - 1),
-            "groups": [built[g] for g in copies],
+            "groups": [_copy.deepcopy(built[g]) for g in copies],
             "contacts": [[int(i), int(j)] for i, j in contacts]}
 
 

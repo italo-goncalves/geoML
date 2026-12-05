@@ -65,6 +65,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model")
     parser.add_argument("--seed", type=int, default=20261204)
+    parser.add_argument("--start", type=int, default=7,
+                        help="geoml.set_seed before the model is built")
     parser.add_argument("--iter", type=int, default=3000)
     parser.add_argument("--sims", type=int, default=50)
     parser.add_argument("--out")
@@ -74,7 +76,7 @@ def main():
     graph = geoml.data.ContactGraph.from_points(data, "rock", hole="HOLEID")
     allowed = set(map(frozenset, graph.contacts))
 
-    geoml.set_seed(7)
+    geoml.set_seed(args.start)
     likelihood = build(args.model, data, graph)
     inducing = geoml.data.Grid2D(start=[0.0, 0.0], n=[14, 8],
                                  end=[200.0, 100.0])
@@ -101,7 +103,8 @@ def main():
     shape = (51, 101)
     realizations = sims.argmax(1).T.reshape(args.sims, *shape)
     out = {
-        "model": args.model, "seed": args.seed, "iterations": args.iter,
+        "model": args.model, "seed": args.seed, "start": args.start,
+        "iterations": args.iter,
         "seconds": round(seconds, 1),
         "bound": float(np.ravel(model.training_log[-1])[0])
         if model.training_log else None,
@@ -119,6 +122,9 @@ def main():
             np.zeros((1, prior.size)), np.ones((1, prior.size))).numpy())[0]
         out["prior_shares"] = np.round(p, 4).tolist()
         out["proportions"] = np.round(prior.proportions, 4).tolist()
+        out["sharpness"] = [
+            float(np.exp(p.get_value().numpy()))
+            for n, p in prior.parameters.items() if n.endswith("sharpness")]
     print(json.dumps(out))
     if args.out:
         with open(args.out, "a") as f:
