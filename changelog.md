@@ -37,8 +37,8 @@ latent expectation as a value (the Tobit term), with no log-derivative.
 Every trainer carries the codes (`train_full`, `train_svi`,
 `train_by_expert`, `cross_validate`); a variable with nothing censored and
 no partial row trains as it did, bit for bit. A likelihood that mixes its
-columns, or any other kind, leaves the censored entries out with a
-warning. The parametric links' starts read the limits: `BoxCox`,
+columns, or any other kind, leaves the censored entries out of those
+trainers with a warning; `train_sem` (below) completes them. The parametric links' starts read the limits: `BoxCox`,
 `YeoJohnson`, `Arcsinh` and `SinhArcsinh` profile a Gaussian fit in which
 each censored entry scores its side of the transformed limit, and
 `ZScore` takes that fit's mean and spread; every other link starts from
@@ -59,6 +59,37 @@ the measurement samples on the side of the limit the report names, and no
 a hatched bar in the bin of their limit, and leaves them out of the
 statistics. `predict_measurements` still draws plain numbers below a
 limit: how a laboratory would report one is its rule, not the model's.
+* **Measured: the exact route earns its place** (E1). On Walker's V,
+declustered, five seeds, the limit at the samples' 30th and 50th
+percentiles, the Tobit term scores CRPS 94.4 and 114.3 on the exhaustive
+grid against 103.0 and 126.5 for half-the-limit substitution and 194.8
+and 309.6 for dropping the censored samples, seed spreads near 1, at the
+same cost.
+* **`VGPNetwork.train_sem`: stochastic EM, for what the exact route cannot
+score.** Each cycle completes the censored entries and the components not
+assayed of every likelihood whose warping mixes the columns -- drawing
+them from the model at the point of its chain before the first mixing
+link -- then trains `iterations` steps of `train_full`, `train_svi` or
+`train_by_expert` on the completed rows. The data's own measurements come
+back however a call ends (a cancel through `geoml.progress` included),
+calls continue each other (`train_sem(10)` twice is `train_sem(20)`),
+`sem_cycles` marks where each cycle's bounds begin in `training_log`, and
+`average=` leaves the parameters at their mean over the last cycles.
+`force=True` completes the likelihoods the exact route scores too, which is
+how the two were compared. The warnings that name rows or censored entries
+a likelihood leaves out now say that `train_sem` completes them.
+* **`CensoredSimplex` takes links that mix the parts** (`RobustPCA`,
+`Rotation`, a flow), and with them trains only by `train_sem`: each cycle
+draws every row's latent row behind its composition -- the shift, the
+zeros below their threshold, the parts not assayed sharing what the
+observed ones leave -- by Metropolis-within-Gibbs, and trains the links
+and the noise on those rows, the simplex warping held. `max_hidden` does
+not apply there: a row missing any number of parts is kept. The
+completions match brute-force rejection sampling for every pattern of
+zeros and missing parts, through a mixing chain too.
+* **The catalogue lists `train_sem`** under `fit.train`, and each
+likelihood says what it does with it (`train_sem`: `never`, `when_mixing`,
+or `only_when_mixing` for `CensoredSimplex`).
 * **Fix: a Box-Cox or Yeo-Johnson exponent at zero had no gradient.** The
 branch `BoxCox._power` takes within 1e-8 of zero did not depend on the
 exponent, so an exponent whose start was clipped onto its lower bound --
