@@ -1287,6 +1287,10 @@ class VGPNetwork(_GPModel):
 
         # optimizer
         self.training_log = []
+        # where each cycle of stochastic EM began in the log, and the state
+        # a later call of `train_sem` goes on from
+        self.sem_cycles = []
+        self._sem = None
         self.optimizer = _tf.keras.optimizers.Adam(
             _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
             amsgrad=True
@@ -1931,7 +1935,7 @@ class VGPNetwork(_GPModel):
         return [dict(inp, per_column=True) if columns else inp
                 for inp, columns in zip(inputs, self._per_column)]
 
-    def _set_data(self, data):
+    def _set_data(self, data, keep_sem=False):
         """Point the model at another container of the same variables.
 
         For a workflow that trains one model on several subsets of its data
@@ -1966,6 +1970,9 @@ class VGPNetwork(_GPModel):
         self.total_data.assign(float(_np.sum(self.has_value)))
         # its active sets were formed on the old rows
         self._by_expert = None
+        if not keep_sem:
+            # the chains of stochastic EM were the old rows'
+            self._sem = None
 
     def _row_moments(self, rows):
         """The latent's mean and variance at rows of the training data, per
@@ -1997,24 +2004,195 @@ class VGPNetwork(_GPModel):
                 [_np.concatenate([b[i] for b in variances])
                  for i in range(len(self.likelihoods))])
 
-    def _stochastic_em(self, cycles, iterations, n_imp=1, sweeps=1,
-                       method="full", force=False, callback=None):
-        """Stochastic EM, bare: the loop the experiments of
-        `docs/censoring-and-em.md` run, before `train_sem` settles its arms.
+    def train_sem(self, cycles: int = 20, iterations: int = 50,
+                  method: str = "full", n_imp: int = 1, sweeps: int = 1,
+                  average: int = 0, reset_optimizer: bool = False,
+                  force: bool = False, callback=None) -> None:
+        """Train by stochastic EM, completing what the data do not show.
 
-        Every cycle completes the unseen entries of the variables whose
-        likelihood cannot score them exactly -- or every one that can
-        complete, with `force` -- by drawing them from the model (E-step),
+        Each cycle draws the entries a likelihood cannot score -- a
+        measurement known only to lie below or above a detection limit, a
+        component not assayed, and for `likelihood.CensoredSimplex` the
+        latent row behind a zero -- from the model as it stands (E-step),
         then trains `iterations` steps of `method` on the completed rows
-        (M-step). With `n_imp` copies the completed rows ride again as
-        extra rows, every copy weighted `1 / n_imp`, so each row still
-        counts once; the copies are full-batch only. The data's own
-        measurements are put back when the loop ends, however it ends.
-        `callback(cycle, model)` runs after each M-step.
+        (M-step). The model's own measurements are put back when the call
+        ends, however it ends.
+
+        Only likelihoods that cannot score their rows exactly are completed:
+        those whose warping mixes the columns, and `CensoredSimplex` with
+        links that mix the parts, which trains only this way. The others
+        keep the exact route inside the same M-steps; with `force` they are
+        completed too, which is how the two routes are compared.
+
+        Consecutive calls continue each other: `train_sem(10)` twice takes
+        the steps of `train_sem(20)`. The cycle count, the chains' state and
+        the E-step's seed (the model's seed and the cycle) carry over;
+        changing the data starts afresh.
+
+        Parameters
+        ----------
+        cycles
+            The number of E- and M-steps.
+        iterations
+            Steps of the trainer per cycle: iterations of `train_full`,
+            epochs of `train_svi` or `train_by_expert`.
+        method
+            The M-step's trainer: ``"full"``, ``"svi"`` or ``"expert"``.
+        n_imp
+            Completions of each row a cycle, each counted ``1 / n_imp``;
+            not with ``method="expert"``.
+        sweeps
+            Sampler sweeps per cycle over each row's hidden entries.
+        average
+            Leave the parameters at their mean over this many last cycles,
+            which smooths the jitter of the completions; 0 for the last
+            cycle's.
+        reset_optimizer
+            Start each M-step with a fresh optimizer state, its learning
+            rate's decay included, instead of carrying it over the cycles.
+        force
+            Complete every likelihood that can, including those the exact
+            route scores.
+        callback
+            ``callback(cycle, model)``, after each M-step.
+
+        Raises
+        ------
+        ValueError
+            Where no likelihood has entries to complete, or where `n_imp`
+            copies are asked of training by expert.
+
+        See Also
+        --------
+        train_full, train_svi, train_by_expert : the M-step's trainers.
+
+        Notes
+        -----
+        Every M-step's bounds go to `training_log` as the trainer writes
+        them, and `sem_cycles` records where each cycle's begin. The bound
+        jumps at every cycle, since the completions change, so it says how
+        each M-step went and not whether the cycles have settled: read that
+        off the parameters. `options.training_tolerance` applies within an
+        M-step, its rule starting afresh each cycle. A cancel through
+        `geoml.progress` leaves a trainable model holding the data's own
+        measurements; the chains' state is dropped.
+
+        References
+        ----------
+        Celeux, G. and Diebolt, J. (1985). The SEM algorithm: a
+        probabilistic teacher algorithm derived from the EM algorithm for
+        the mixture problem. *Computational Statistics Quarterly* 2, 73-82.
+
+        Nielsen, S. F. (2000). The stochastic EM algorithm: estimation and
+        asymptotic results. *Bernoulli* 6(3), 457-489.
+        doi:10.2307/3318671.
         """
+        if method not in ("full", "svi", "expert"):
+            raise ValueError("method is 'full', 'svi' or 'expert', not %r"
+                             % (method,))
         if n_imp > 1 and method == "expert":
-            raise ValueError("copies as rows would be counted n_imp times "
-                             "by training by expert")
+            raise ValueError("training by expert samples rows without "
+                             "regard to their weight, so it would count "
+                             "each of n_imp copies once: use n_imp=1")
+        state = self._sem
+        key = (n_imp, bool(force))
+        if state is None or state["key"] != key:
+            state = self._sem = dict(key=key, cycle=0,
+                                     targets=self._sem_targets(n_imp, force),
+                                     kept=[], last=None)
+        targets = state["targets"]
+        if not targets:
+            self._sem = None
+            raise ValueError("no variable has entries to complete")
+        if state["last"] is not None:
+            # the previous call left the average in place; the chain goes on
+            # from the last cycle
+            self._set_parameter_values(state["last"])
+            state["last"] = None
+
+        data = self.data
+        n = data.n_data
+        saved = (self.y.copy(), self.has_value.copy(),
+                 self.censoring.copy())
+        completed = _np.unique(_np.concatenate(
+            [states[0].rows for _, _, states in targets]))
+        where = {r: k for k, r in enumerate(completed)}
+
+        def positions(rows, copy):
+            if copy == 0:
+                return rows
+            return n + (copy - 1) * completed.size \
+                + _np.array([where[r] for r in rows])
+
+        seed = int(self.options.seed)
+        retrace = False
+        finished = False
+        try:
+            if n_imp > 1:
+                self._set_data(data[_np.concatenate(
+                    [_np.arange(n)] + [completed] * (n_imp - 1))],
+                    keep_sem=True)
+            for i, _, _ in targets:
+                retrace = self.likelihoods[i].em_training(True) or retrace
+            if retrace:
+                self._forget_steps()
+            weight = _np.ones(self.y.shape[0])
+            weight[_np.concatenate([positions(completed, k)
+                                    for k in range(n_imp)])] = 1.0 / n_imp
+            with _progress.reporting("sem", cycles, "cycle") as report:
+                for c in range(cycles):
+                    cycle = state["cycle"]
+                    self._sem_e_step(targets, positions, n_imp, sweeps,
+                                     _np.random.default_rng([seed, cycle]))
+                    self.has_value = self.has_value * _np.where(
+                        _np.any(self.has_value > 0, axis=1), weight,
+                        1.0)[:, None]
+                    self.has_value = _np.minimum(self.has_value,
+                                                 weight[:, None])
+                    self.total_data.assign(float(_np.sum(self.has_value)))
+                    if reset_optimizer:
+                        self._reset_optimizer()
+                    # each M-step judges its own settling
+                    self._phase = None
+                    self.sem_cycles.append(len(self.training_log))
+                    if method == "full":
+                        self.train_full(iterations)
+                    elif method == "svi":
+                        self.train_svi(iterations)
+                    else:
+                        self.train_by_expert(iterations)
+                    state["cycle"] = cycle + 1
+                    if average > 0:
+                        state["kept"] = (state["kept"] + [
+                            self._parameter_values()])[-average:]
+                    if callback is not None:
+                        callback(cycle, self)
+                    report(c + 1, bound=float(self.training_log[-1])
+                           if self.training_log else None)
+            finished = True
+        finally:
+            for i, _, _ in targets:
+                self.likelihoods[i].em_training(False)
+            if retrace:
+                self._forget_steps()
+            if n_imp > 1:
+                self._set_data(data, keep_sem=True)
+            self.y, self.has_value, self.censoring = saved
+            self.total_data.assign(float(_np.sum(self.has_value)))
+            self._phase = None
+            if not finished:
+                # a cancelled chain is not resumed
+                self._sem = None
+        if average > 0 and state["kept"]:
+            state["last"] = self._parameter_values()
+            kept = state["kept"]
+            self._set_parameter_values(
+                [_np.mean([k[j] for k in kept], axis=0)
+                 for j in range(len(kept[0]))])
+
+    def _sem_targets(self, n_imp, force):
+        """The likelihoods stochastic EM completes: `(index, columns,
+        states)`, a chain state per copy."""
         targets = []
         offsets = _np.cumsum([0] + self.var_lengths)
         for i, (v, lik) in enumerate(zip(self.variables, self.likelihoods)):
@@ -2027,76 +2205,46 @@ class VGPNetwork(_GPModel):
             if states[0].n_hidden > 0:
                 targets.append((i, slice(offsets[i], offsets[i + 1]),
                                 states))
-        if not targets:
-            raise ValueError("no variable has entries to complete")
+        return targets
 
-        data = self.data
-        n = data.n_data
-        saved = (self.y.copy(), self.has_value.copy(),
-                 self.censoring.copy())
-        completed = _np.unique(_np.concatenate(
-            [states[0].rows for _, _, states in targets]))
-        where = {r: k for k, r in enumerate(completed)}
-        if n_imp > 1:
-            self._set_data(data[_np.concatenate(
-                [_np.arange(n)] + [completed] * (n_imp - 1))])
+    def _sem_e_step(self, targets, positions, n_imp, sweeps, rng):
+        """One E-step: latent draws at the completed rows, then their
+        completion, written into `y`."""
+        needed = _np.unique(_np.concatenate(
+            [positions(states[0].rows, k)
+             for _, _, states in targets for k in range(n_imp)]))
+        index = {r: k for k, r in enumerate(needed)}
+        means, variances = self._row_moments(needed)
+        for i, cols, states in targets:
+            for k, chain in enumerate(states):
+                pos = positions(chain.rows, k)
+                at = [index[r] for r in pos]
+                f = means[i][at] + _np.sqrt(variances[i][at]) \
+                    * rng.standard_normal(means[i][at].shape)
+                values = self.likelihoods[i].em_complete(
+                    chain, f, rng, sweeps=sweeps)
+                self.y[pos, cols] = values
+                self.censoring[pos, cols] = 0.0
+                self.has_value[pos, cols] = 1.0
 
-        def positions(rows, copy):
-            if copy == 0:
-                return rows
-            return n + (copy - 1) * completed.size \
-                + _np.array([where[r] for r in rows])
+    def _parameter_values(self):
+        return [p.variable.numpy().copy() for p in self._all_parameters]
 
-        seed = int(self.options.seed)
-        retrace = False
-        try:
-            for i, _, _ in targets:
-                retrace = self.likelihoods[i].em_training(True) or retrace
-            if retrace:
-                self._forget_steps()
-            weight = _np.ones(self.y.shape[0])
-            weight[_np.concatenate([positions(completed, k)
-                                    for k in range(n_imp)])] = 1.0 / n_imp
-            for cycle in range(cycles):
-                rng = _np.random.default_rng([seed, cycle])
-                needed = _np.concatenate(
-                    [positions(states[0].rows, k)
-                     for _, _, states in targets for k in range(n_imp)])
-                needed = _np.unique(needed)
-                index = {r: k for k, r in enumerate(needed)}
-                means, variances = self._row_moments(needed)
-                for i, cols, states in targets:
-                    for k, state in enumerate(states):
-                        pos = positions(state.rows, k)
-                        at = [index[r] for r in pos]
-                        f = means[i][at] + _np.sqrt(variances[i][at]) \
-                            * rng.standard_normal(means[i][at].shape)
-                        values = self.likelihoods[i].em_complete(
-                            state, f, rng, sweeps=sweeps)
-                        self.y[pos, cols] = values
-                        self.censoring[pos, cols] = 0.0
-                        self.has_value[pos, cols] = 1.0
-                self.has_value = self.has_value * _np.where(
-                    _np.any(self.has_value > 0, axis=1), weight, 1.0)[:, None]
-                self.has_value = _np.minimum(self.has_value, weight[:, None])
-                self.total_data.assign(float(_np.sum(self.has_value)))
-                if method == "full":
-                    self.train_full(iterations)
-                elif method == "svi":
-                    self.train_svi(iterations)
-                else:
-                    self.train_by_expert(iterations)
-                if callback is not None:
-                    callback(cycle, self)
-        finally:
-            for i, _, _ in targets:
-                self.likelihoods[i].em_training(False)
-            if retrace:
-                self._forget_steps()
-            if n_imp > 1:
-                self._set_data(data)
-            self.y, self.has_value, self.censoring = saved
-            self.total_data.assign(float(_np.sum(self.has_value)))
+    def _set_parameter_values(self, values):
+        for p, v in zip(self._all_parameters, values):
+            p.variable.assign(v)
+        for p in self._all_parameters:
+            p.refresh()
+
+    def _stochastic_em(self, cycles, iterations, n_imp=1, sweeps=1,
+                       method="full", force=False, callback=None):
+        """`train_sem` under the name the experiments of
+        `docs/censoring-and-em.md` called it by; each call starts
+        afresh."""
+        self._sem = None
+        self.train_sem(cycles, iterations, method=method, n_imp=n_imp,
+                       sweeps=sweeps, force=force, callback=callback)
+        self._sem = None
 
     def _forget_steps(self):
         """Drops the traced training steps, which a likelihood that scores

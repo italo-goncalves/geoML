@@ -230,3 +230,82 @@ def test_copies_ride_as_rows_weighted_to_count_once():
     np.testing.assert_allclose(has_value[np.flatnonzero(below)], 1.0 / 3)
     assert model.data is point
     np.testing.assert_allclose(float(model.total_data.numpy()), n)
+
+
+# --------------------------------------------------------------------------- #
+# train_sem
+# --------------------------------------------------------------------------- #
+def _mixing():
+    rng = np.random.default_rng(3)
+    coords = rng.uniform(0.0, 100.0, (60, 2))
+    values = np.exp(rng.standard_normal((60, 2)))
+    values[[3, 8, 15], 1] = np.nan
+    point = geoml.data.PointData.from_array(coords, ["x", "y"])
+    point.add_vector_variable("V", ["a", "b"], values)
+    return _model(point, "V", lk.Gaussian(wp.ChainedWarping(
+        wp.Log(2), wp.PCA(2))))
+
+
+def test_calls_in_chunks_take_the_steps_of_one_call():
+    whole, split = _mixing(), _mixing()
+    whole.train_sem(4, 3)
+    split.train_sem(2, 3)
+    split.train_sem(2, 3)
+    np.testing.assert_array_equal(whole.training_log, split.training_log)
+    assert whole.sem_cycles == split.sem_cycles == [0, 3, 6, 9]
+
+
+def test_new_data_start_the_chains_afresh():
+    model = _mixing()
+    model.train_sem(1, 2)
+    assert model._sem["cycle"] == 1
+    model._set_data(model.data)
+    assert model._sem is None
+
+
+def test_a_cancel_leaves_a_trainable_model_with_its_own_rows():
+    model = _mixing()
+    y, has_value = model.y.copy(), model.has_value.copy()
+
+    class Stop(Exception):
+        pass
+
+    def cancel(event):
+        if event.task == "sem" and event.done == 2:
+            raise Stop
+
+    with pytest.raises(Stop), geoml.progress(cancel):
+        model.train_sem(5, 2)
+    assert len(model.sem_cycles) == 2
+    np.testing.assert_array_equal(model.y, y)
+    np.testing.assert_array_equal(model.has_value, has_value)
+    assert model._sem is None
+    model.train_full(2)
+    assert np.isfinite(model.training_log).all()
+
+
+def test_the_parameters_are_averaged_and_the_chain_goes_on_from_the_last():
+    model = _mixing()
+    kept = []
+    model.train_sem(3, 2, average=2,
+                    callback=lambda c, m: kept.append(m._parameter_values()))
+    for got, a, b in zip(model._parameter_values(), kept[-2], kept[-1]):
+        np.testing.assert_allclose(got, (a + b) / 2, rtol=1e-12, atol=1e-14)
+    # a later call starts from the last cycle's parameters, as one call would
+    other = _mixing()
+    other.train_sem(4, 2, average=2)
+    model.train_sem(1, 2, average=2)
+    np.testing.assert_array_equal(model.training_log, other.training_log)
+
+
+@pytest.mark.parametrize("method", ["svi", "expert"])
+def test_every_trainer_takes_the_m_step(method):
+    model = _mixing()
+    model.train_sem(2, 1, method=method, reset_optimizer=True)
+    assert len(model.sem_cycles) == 2
+    assert np.isfinite(model.training_log).all()
+
+
+def test_copies_are_refused_to_training_by_expert():
+    with pytest.raises(ValueError, match="n_imp=1"):
+        _mixing().train_sem(1, 1, method="expert", n_imp=2)
