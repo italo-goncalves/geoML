@@ -29,6 +29,7 @@ import geoml.math.tf as _tftools
 import geoml.math.interpolate as _gint
 import geoml.stats.probability as _gmp
 import geoml.stats.censored as _censored
+import geoml.stats.completion as _completion
 import geoml.latent.network as _network
 
 import numpy as _np
@@ -400,6 +401,30 @@ class _Likelihood(_gpr.Parametric):
         or above a limit (`censoring=`). Where it does not, the model
         leaves those entries out of training and says how many."""
         return False
+
+    # Stochastic EM (`docs/censoring-and-em.md`): whether this likelihood
+    # can complete the entries of a row it does not see whole -- censored
+    # or missing -- by drawing them from the model (`em_start`,
+    # `em_complete`), so that the M-step trains it on complete rows.
+    _EM_COMPLETES = False
+
+    def em_exact(self):
+        """Whether the exact route already scores this likelihood's
+        censored entries and partial rows, so stochastic EM leaves it
+        alone."""
+        return self._scores_censoring()
+
+    def em_start(self, y, has_value, censoring):
+        """The chain state completing a variable's rows: `y`, `has_value`
+        and `censoring` as the variable gives them, every row of the data.
+        Opaque to the driver, which hands it to `em_complete`."""
+        raise NotImplementedError(
+            "%s cannot complete its rows" % type(self).__name__)
+
+    def em_complete(self, state, f, rng, sweeps=1):
+        """One E-step: the state's rows completed in data units, given
+        draws `f` of the latent at them (`(len(state.rows), size)`)."""
+        return state.complete(f, rng, sweeps=sweeps)
 
     def __init__(self, size: int):
         super().__init__()
@@ -918,6 +943,11 @@ class _ContinuousLikelihood(_Likelihood):
         # to factorize over the columns
         return self._column_quadrature()
 
+    _EM_COMPLETES = True
+
+    def em_start(self, y, has_value, censoring):
+        return _completion.ContinuousCompletion(self, y, has_value, censoring)
+
     def log_lik(self, mu, var, y, has_value, samples=None,
                 *args, latent_gaussian=True, censoring=None,
                 per_column=False, **kwargs):
@@ -1048,8 +1078,11 @@ class _ContinuousLikelihood(_Likelihood):
         # each term read where it applies; elsewhere the warped value is
         # harmless and the weight zero, and `where` keeps a NaN from the
         # terms not taken out of the gradient
+        # weighted by `has_value`, as the whole row is: a completed row
+        # standing in as one of several copies counts for its share
         def where(mask, term):
-            return _tf.reduce_sum(_tf.where(mask, term, _tf.zeros_like(term)))
+            return _tf.reduce_sum(
+                _tf.where(mask, term, _tf.zeros_like(term)) * has_value)
 
         log_density = expected(distribution.log_prob(point))
         lik = where(exact > 0, log_density) + where(exact > 0, log_derivative)
@@ -3662,6 +3695,10 @@ class CensoredSimplex(Gaussian):
     there for what is and is not new.
     """
     _PARTIAL_ROWS = True
+
+    # its zeros have no data-space value to stand for, so it completes at
+    # the latent row instead (stage 8 of `docs/censoring-and-em.md`)
+    _EM_COMPLETES = False
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
                  max_hidden: int = 3):

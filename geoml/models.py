@@ -1959,6 +1959,126 @@ class VGPNetwork(_GPModel):
         # its active sets were formed on the old rows
         self._by_expert = None
 
+    def _row_moments(self, rows):
+        """The latent's mean and variance at rows of the training data, per
+        likelihood, as the bound reads them: one `(len(rows), size)` pair
+        per likelihood, in batches of the training batch size."""
+        rows = _np.asarray(rows)
+        x = _np.asarray(self.data.coordinates)[rows]
+        x_var = self.data.get_batched_variance(rows)[0]
+        batch = int(self.options.training_batch_size)
+        means, variances = [], []
+        with self._propagation(rows=min(batch, max(len(rows), 1))):
+            self._refresh(self.options.jitter)
+            for start in range(0, len(rows), batch):
+                sl = slice(start, start + batch)
+                mus, vars_ = [], []
+                with _latent.once_per_pass():
+                    for leaf in self.leaves:
+                        mu, var, _, _ = leaf.predict(
+                            _tf.constant(x[sl], _tf.float64),
+                            x_var=_tf.constant(x_var[sl], _tf.float64),
+                            n_sim=1, seed=[0, 0])
+                        mus.append(_tf.transpose(mu[:, :, 0]))
+                        vars_.append(_tf.transpose(var))
+                means.append([m.numpy() for m in self._by_likelihood(mus)])
+                variances.append(
+                    [v.numpy() for v in self._by_likelihood(vars_)])
+        return ([_np.concatenate([b[i] for b in means])
+                 for i in range(len(self.likelihoods))],
+                [_np.concatenate([b[i] for b in variances])
+                 for i in range(len(self.likelihoods))])
+
+    def _stochastic_em(self, cycles, iterations, n_imp=1, sweeps=1,
+                       method="full", force=False, callback=None):
+        """Stochastic EM, bare: the loop the experiments of
+        `docs/censoring-and-em.md` run, before `train_sem` settles its arms.
+
+        Every cycle completes the unseen entries of the variables whose
+        likelihood cannot score them exactly -- or every one that can
+        complete, with `force` -- by drawing them from the model (E-step),
+        then trains `iterations` steps of `method` on the completed rows
+        (M-step). With `n_imp` copies the completed rows ride again as
+        extra rows, every copy weighted `1 / n_imp`, so each row still
+        counts once; the copies are full-batch only. The data's own
+        measurements are put back when the loop ends, however it ends.
+        `callback(cycle, model)` runs after each M-step.
+        """
+        if n_imp > 1 and method == "expert":
+            raise ValueError("copies as rows would be counted n_imp times "
+                             "by training by expert")
+        targets = []
+        offsets = _np.cumsum([0] + self.var_lengths)
+        for i, (v, lik) in enumerate(zip(self.variables, self.likelihoods)):
+            if not lik._EM_COMPLETES or (lik.em_exact() and not force):
+                continue
+            y, has_value = self.data.variables[v].get_measurements()
+            codes = _censoring_codes(self.data.variables[v])
+            states = [lik.em_start(y, has_value, codes)
+                      for _ in range(n_imp)]
+            if states[0].n_hidden > 0:
+                targets.append((i, slice(offsets[i], offsets[i + 1]),
+                                states))
+        if not targets:
+            raise ValueError("no variable has entries to complete")
+
+        data = self.data
+        n = data.n_data
+        saved = (self.y.copy(), self.has_value.copy(),
+                 self.censoring.copy())
+        completed = _np.unique(_np.concatenate(
+            [states[0].rows for _, _, states in targets]))
+        where = {r: k for k, r in enumerate(completed)}
+        if n_imp > 1:
+            self._set_data(data[_np.concatenate(
+                [_np.arange(n)] + [completed] * (n_imp - 1))])
+
+        def positions(rows, copy):
+            if copy == 0:
+                return rows
+            return n + (copy - 1) * completed.size                 + _np.array([where[r] for r in rows])
+
+        seed = int(self.options.seed)
+        try:
+            weight = _np.ones(self.y.shape[0])
+            weight[_np.concatenate([positions(completed, k)
+                                    for k in range(n_imp)])] = 1.0 / n_imp
+            for cycle in range(cycles):
+                rng = _np.random.default_rng([seed, cycle])
+                needed = _np.concatenate(
+                    [positions(states[0].rows, k)
+                     for _, _, states in targets for k in range(n_imp)])
+                needed = _np.unique(needed)
+                index = {r: k for k, r in enumerate(needed)}
+                means, variances = self._row_moments(needed)
+                for i, cols, states in targets:
+                    for k, state in enumerate(states):
+                        pos = positions(state.rows, k)
+                        at = [index[r] for r in pos]
+                        f = means[i][at] + _np.sqrt(variances[i][at])                             * rng.standard_normal(means[i][at].shape)
+                        values = self.likelihoods[i].em_complete(
+                            state, f, rng, sweeps=sweeps)
+                        self.y[pos, cols] = values
+                        self.censoring[pos, cols] = 0.0
+                        self.has_value[pos, cols] = 1.0
+                self.has_value = self.has_value * _np.where(
+                    _np.any(self.has_value > 0, axis=1), weight, 1.0)[:, None]
+                self.has_value = _np.minimum(self.has_value, weight[:, None])
+                self.total_data.assign(float(_np.sum(self.has_value)))
+                if method == "full":
+                    self.train_full(iterations)
+                elif method == "svi":
+                    self.train_svi(iterations)
+                else:
+                    self.train_by_expert(iterations)
+                if callback is not None:
+                    callback(cycle, self)
+        finally:
+            if n_imp > 1:
+                self._set_data(data)
+            self.y, self.has_value, self.censoring = saved
+            self.total_data.assign(float(_np.sum(self.has_value)))
+
     def _reset_optimizer(self):
         """Zero the optimizer's memory in place -- its moment estimates and
         the step count its learning-rate schedule reads -- leaving the
