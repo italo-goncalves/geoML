@@ -1,0 +1,405 @@
+# Censored and partly missing measurements
+
+Training on measurements the model cannot see whole. That covers a value
+reported only as below a detection limit (`<0.01`), a vector row with some
+components unassayed, and a mass fraction with zeros or missing parts
+(today's `CensoredSimplex`). Two routes, chosen per likelihood:
+
+- **The exact route**, where the warping keeps the columns apart: the
+  likelihood scores a censored entry by a probability and leaves a missing
+  one out, with no extra machinery beyond a flag reaching it.
+- **Stochastic EM**, where it does not: an outer loop that completes the
+  unseen values by drawing them from the model (E-step) and trains the
+  ordinary likelihood on the completed rows (M-step), so any warping chain
+  can follow.
+
+Plan written on 6 December 2026. It merges three earlier pieces:
+- the detection-limit plan of 3 September 2026, kept until now only in a
+  session note;
+- the roadmap item *Stochastic EM as an alternative to `CensoredSimplex`*
+  (3 December 2026), set aside the same day;
+- the discussion of 6 December on how the Tobit term fits the machinery,
+  where else stochastic EM serves, and whether it runs with training by
+  expert.
+
+What decided it is that EM also trains on partially missing rows, which
+today are thrown away. Status: planned, nothing built. Of the decisions marked
+**D** below, D1-D3 and D7 were agreed on 6 December, D4 and D5 wait for E2,
+and D6 and D8 are recommendations still to confirm.
+
+## Why
+
+- **Partly missing rows are dropped.** `VectorVariable.get_measurements`
+  marks a row missing throughout when any component is missing, whatever the
+  likelihood. A campaign that ran a shorter assay suite loses every sample
+  it touched. Only `MassFractionVariable` hands partial rows over, and only
+  `CensoredSimplex` scores them.
+- **Detection limits are substituted.** A `<dl` value enters as a number,
+  usually dl/2, which Helsel (2012) measures as the worst of the usual
+  treatments. Nothing in geoML can say "below this".
+- **`CensoredSimplex` is expensive and narrow.** It trains at 7x
+  `Gaussian`'s cost on complete rows and 30x on the gate's mix. It refuses
+  any mixing link after the simplex warping (`_simplex_and_links`), and it
+  scores at most three missing parts (`max_hidden`).
+
+## Words
+
+`CONTEXT.md` already defines **censored** (a value known only to lie on one
+side of a threshold), **mass fraction** and **missing part**. To add when
+the decisions are settled:
+- **censoring** (the column): for each entry, whether its number is a
+  measurement or a limit the value lies below or above;
+- **completion**: the unseen values of a row drawn by the E-step;
+- **completed row**: a row with its completion in place.
+
+*Imputed* stays on the avoid list: a completion is a draw that changes every
+cycle, not a value filled in once.
+
+## Where the machinery stands (read 6 December 2026)
+
+- `_ContinuousLikelihood.log_lik` (`likelihood.py:895`) warps the row,
+  takes the expectation of `distribution.log_prob(y_warped)` over the latent
+  and adds `log_derivative`, both weighted by `has_value`. The expectation
+  is Gauss-Hermite where `warping.elementwise` holds, the realizations
+  otherwise.
+- With `size > 1` it averages `has_value` over the row, and `forward`
+  returns one log-derivative per row. So even under an elementwise warping
+  a partial row would score its placeholder columns. That has never shown
+  only because no partial row reached it.
+- Per-row side information has no way in. `training_input()` returns `{}`
+  on every variable, `full` and `svi` call it once with the whole data and
+  close over it in the traced step, and `train_by_expert` passes `{}`
+  outright.
+- `y` and `has_value` are stacked by `_stacked_measurements`
+  (`models.py:1860`) and indexed per batch by all three trainers
+  (`models.py:2202`, `3827`).
+- `_whole_rows` already takes out rows a likelihood cannot score, asking
+  `_scored_rows`. That is the door partial rows will come through.
+
+## Design
+
+### Data: `censoring`
+
+- **A small integer column on every continuous variable and every
+  component** (D1, agreed): 0 where the number is a measurement, −1 where
+  the value lies below it, +1 where it lies above. One column holds both
+  sides, so a laboratory's `<0.01` and `>10` can share a column.
+  It is declared in `_ZARR_ATTRS` and `_COLUMNS` with the role `measurement`.
+  Zarr, subsetting, carrying, the frames, the export and
+  `clear_predictions` then follow from the declaration.
+- **Absent means 0 everywhere.** A store written before it
+  reads that way.
+- **Where an entry is censored, `measurements` holds the limit.**
+  Histograms, subsetting and the old readers keep working on a number.
+- **Missing stays NaN.** A missing entry is "censored" on the whole line,
+  and the E-step treats both the same way.
+- **Ways in:**
+  - `add_continuous_variable(..., censoring=)` and the vector and
+    compositional twins;
+  - `variable.set_censoring(codes)`;
+  - on drillholes, `IntervalTable(..., detection_limits={column: value})`
+    in the column's unit, and `<x` / `>x` text parsed at ingestion into the
+    value and the flag. A limit that varies by campaign comes from the text;
+    the table's limit is the default for blanks marked `<`.
+- **Compositing (D2, agreed).** A composite with any censored contributor
+  is censored below the composite computed with those contributors at their
+  limits. The lower bound (the same composite with them at zero) is
+  discarded; an interval would need a second column, kept for later.
+- **Vector variables hand partial rows over (D3, agreed).**
+  `VectorVariable.get_measurements` returns `has_value` per column, and
+  `_whole_rows` collapses the rows a likelihood cannot score, with its
+  warning, as it does for mass fractions today. A likelihood that never
+  scores partial rows therefore sees exactly what it sees now.
+
+### The exact route (elementwise warpings)
+
+- **The Tobit term.** For a censored entry, `log_lik` uses
+  `distribution.log_cdf(forward(dl))`, or `log_survival_function` above a
+  limit, where `log_prob(y_warped)` stands, and drops that entry's
+  log-derivative: a probability does not change under a change of variable.
+  Both the quadrature and the samples branch take it unchanged. `Mixture`
+  needs a CDF assembled from its components in `_MixtureDensity`.
+- **Example.** Zn with a limit of 0.01 %, a warping sending 0.01 to −1.8,
+  and a noise s.d. of 0.32. A latent value of −1.2 scores
+  log Φ(−0.6 / 0.32) = −3.55; one of −2.4 scores log Φ(+1.90) = −0.03.
+  The term is flat below the limit, where substitution would pin the value.
+- **Partial rows.** An elementwise warping returns its log-derivative per
+  column (a new `forward(..., per_column=True)`), `has_value` stays per
+  column, and `_PARTIAL_ROWS` becomes a property:
+  `warping.elementwise and the noise factorizes over columns`. Where it
+  holds the missing column simply drops out, exactly.
+- **The plumbing.** `_stacked_measurements` returns a third array, the
+  `censoring` codes as stored. It rides beside `has_value` into
+  every trainer's step, indexed by the same rows: `train_full`,
+  `train_svi`, `train_by_expert` (both step builders),
+  `cross_validate`'s `_set_data`, and `predict`'s measurement check. This
+  is the batched per-row input the change-of-support likelihood will also
+  need.
+- **Initialization.** Censored entries are left out of
+  `warping.initialize`; that was the September rule. An elementwise warping
+  starts each column on what it holds; a mixing one starts on the complete
+  rows, as now. E3 measures whether that biases the start.
+
+### Stochastic EM (any warping)
+
+**The completion point.** Each kind of likelihood completes at the point in
+its chain where the constraints are boxes:
+- **`_ContinuousLikelihood`** completes in the coordinates **before its
+  first mixing link**. There, censored and missing entries are bounds on
+  single columns: the first elementwise links (`BoxCox`, `Log`) keep the
+  data's order. The completed values are mapped back to data units and
+  written into `y`, so the M-step is the ordinary likelihood on complete
+  rows, its whole chain trained.
+- **`CensoredSimplex`** completes the latent row after the simplex warping:
+  the shift `tau`, zeros below `tau − 1/alpha`, and the split of what the
+  observed parts leave between the hidden ones. A zero has no data-space
+  value a completion could stand for. The M-step trains `Gaussian` with the
+  links after the simplex warping. The simplex warping stays fixed during
+  stochastic EM, since its power can be read only off the censored
+  likelihood.
+
+**The E-step.** Given the current model, for each row:
+1. Draw the latent `f` at the row from `q(f_n)`, the marginal draws
+   `_data_log_lik` already makes.
+2. Draw the completion from `p(completion | observed, f, θ)`, by the kind
+   of chain that follows the completion point:
+   - elementwise: independent draws per column, truncated normals (exact);
+   - a linear mixing link: Gibbs sweeps, each column a truncated normal
+     given the others;
+   - a nonlinear mixing link or a noise that is not Gaussian:
+     Metropolis-within-Gibbs, its step size tuned to an acceptance rate.
+
+The chain's state carries over between cycles, so a few sweeps per cycle
+are enough.
+
+**The M-step.** A warm-started run of the trainer the caller names, on
+`self.y` with the completions in place. The rows stay the rows, so the
+batching, the weight tables and the expert plan are untouched: they depend
+on coordinates and on which rows hold anything, and a completion fills only
+rows already measured. `y` is swapped in place, never through `_set_data`,
+which would drop training-by-expert's optimizer state.
+
+**Copies or averaging (D4, decided by E2).** Several completions per row
+(`n_imp`) ride on a **trailing axis inside the row**, `y` shaped
+`[n, columns, n_imp]`, with the likelihood averaging over it. Copies stored
+as extra rows weighted `1/n_imp` would be counted `n_imp` times by training
+by expert, which samples rows by `plan["table"]` and scales by
+`plan["total"]` with no regard for `has_value`. With `n_imp = 1` the
+alternative is to average the parameters over the last cycles. E2 decides;
+the driver gets whichever is chosen only after the user has seen E2's
+numbers.
+
+**Within the cycles:**
+- **Stopping.** The bound jumps at every cycle. Every M-step's bound goes
+  into `training_log` with a marker per cycle (GeoScape #65); convergence
+  is read from the parameters, and `_Convergence` is reset per cycle.
+- **Learning rate (D5, measured in E2).** Training by expert decays its
+  rates 0.999 a step across calls, so late M-steps barely move. That is
+  the textbook schedule for stochastic EM, but it is chosen, not inherited:
+  a decay carried over versus a rate reset per cycle.
+- **Seeds.** The E-step is seeded by the model's seed and the cycle, so a
+  run replays and splitting it into calls reproduces one call.
+- **Cancelling.** The `progress` task is `"sem"`. A cancel between or
+  inside cycles leaves a trainable model with the data's own `y` restored
+  (`try`/`finally`), and the chain state is not saved.
+- **Mixed models.** In a model with several likelihoods, stochastic EM
+  completes only those that cannot score their rows exactly; the others
+  keep the exact route inside the same M-step.
+
+**The general part and the specific part.** Other likelihoods may need EM
+later, so the split follows the December plan:
+- **General, with nothing simplex-shaped in it:** the driver
+  `VGPNetwork.train_sem(cycles, iterations, method="full"|"svi"|"expert",
+  n_imp, sweeps)`, plus `stats/mcmc.py` (the 1-D grid sampler, the
+  truncated normal, Metropolis-within-Gibbs with step tuning).
+- **A protocol on `_Likelihood`:** `_EM_COMPLETES`, `em_start`,
+  `em_complete` (the chain state per row, opaque to the driver),
+  `log_lik_completed` and `em_exact` (whether the exact route already
+  scores this likelihood's rows, so stochastic EM leaves it alone).
+- **Specific:** `_ContinuousLikelihood`'s conditionals in a module of
+  their own, and `stats/censored_sem.py` for `CensoredSimplex`'s.
+
+### Prediction, scores and figures
+
+- **Prediction** is unchanged: the model predicts the ground, not the
+  report.
+- **`predict_measurements`** reports a number even below a limit, since a
+  model may read what a laboratory would censor (D6).
+- **Scores.** The PITs, `cross_validate`'s scores, `conformalize`,
+  `accuracy` and `spread_check` use uncensored entries only, and say so.
+  A censored entry gets P(below its limit) as a diagnostic column. The
+  hold-out comparisons in the experiments score held-out rows by CRPS on
+  the truth, which is known there, never by the bound (the measures differ
+  by censoring pattern).
+- **`histogram`** draws censored entries as a hatched bar at the limit.
+
+### Training by expert
+
+Compatible, as worked out on 6 December. Training by expert reads
+`self.y[idx]` per batch like the others. The expert plan depends on
+coordinates, parameters and which rows hold anything, none of which a cycle
+changes. The E-step is a prediction at the data rows: batched, with no
+gradients, so the memory that pushes a model to train by expert does not
+block it. Three things need care, each covered above: copies on the
+trailing axis rather than as rows, `y` swapped in place, and the stopping
+rule and the decay across cycles. E6 checks the result.
+
+## Other uses of stochastic EM, recorded
+
+- **In this plan:** detection limits and partial rows under mixing chains,
+  and `CensoredSimplex`'s mixing links.
+- **Natural next uses**, needing only a new likelihood protocol:
+  - interval-censored composites, if D2 is later relaxed (the same sampler
+    with two bounds);
+  - the categorical likelihoods by data augmentation (Albert & Chib 1993),
+    where an exact integral is hard: `CategoryMapIndicator`'s simplex
+    branches and `HierarchicalGaussianIndicator`'s nested cuts. For
+    `CategoricalGaussianIndicator` the quadrature is exact and cheaper.
+- **Possible, not checked:** block or reconciliation means under a
+  nonlinear warping (sub-block values drawn given the block's mean, by
+  Metropolis). Whether geoML trains on block-support measurements today
+  was not checked.
+- **Not worth it:**
+  - the labels of `Mixture` and `LikelihoodMixture`, already marginalized
+    exactly by a log-sum-exp;
+  - uncertain locations, whose E-step would have to draw positions through
+    the field, at more cost than the expected kernel that handles them now.
+
+## Experiments
+
+Every experiment starts with a smoke run on tiny data: end to end including
+saving, shapes, no NaN, the metric moving the right way. The smoke run is
+timed, and the full run's estimate goes to the user before it starts. Full
+runs go in the background under the progress helper, one at a time, in a
+capped `systemd-run` unit. Seeds fixed; scripts in `docs/benchmarks/`.
+
+**The test data (D7, agreed).** No bundled data set reports detection
+limits, so one is made: Walker Lake, with a percentile of the samples' V
+taken as the limit, every sample below it reported as the limit and flagged
+censored below (−1). Walker suits every experiment below: the exhaustive grid
+gives the truth at every location, V's 22 zeros fall below any such limit
+as real zeros below a laboratory's limit do, and U is unmeasured at 195 of
+the 470 samples, which is the partial-row case with nothing removed by
+hand. Tests use a small subset of the same construction.
+
+**E1: does the Tobit term earn its place?** (gate for stage 2)
+- **Data:** Walker's V alone, the limit at the samples' 30th and then 50th
+  percentile.
+- **Arms:** dl/2 substitution; dropping censored rows; the exact Tobit term.
+- **Measured against the exhaustive grid:** its mean and variance, the
+  proportion below three cut-offs near the limit, and CRPS and 90% coverage
+  of the grid's values. The sample is fixed, so the 10 seeds vary the
+  model's own randomness only.
+- **Stop rule:** if the Tobit term is not measurably better than
+  substitution, the exact route stops there and the user hears it.
+
+**E2: how stochastic EM should complete** (gate for stage 6's driver)
+- **Data:** E1's Walker V at the 50th percentile, where the exact Tobit is
+  the reference; then the `docs/benchmarks/censored_simplex.py` data, where
+  `CensoredSimplex` is.
+- **Arms:** `n_imp` ∈ {1, 3, 10, 30} × {last cycle's parameters, averaged
+  over the last cycles} × iterations per cycle ∈ {two values} × {decay
+  carried over, reset per cycle}. Full batch, 10 seeds.
+- **Measured:** noise s.d. over its true value; the share of censored
+  entries (or rows with a zero) the model predicts; held-out CRPS and
+  coverage; parameter jitter over the last cycles; E and M wall time; peak
+  memory.
+- **Decision:** the cheapest arm inside the reference's seed spread, read
+  off a cost-against-error plot. The numbers go to the user, who chooses.
+
+**E3: partial rows** (gate for stage 7)
+- **Data:** first Walker's (V, U), U unmeasured at 195 samples, under a
+  mixing chain (`BoxCox → RobustPCA → ZScore`), the truth from the
+  exhaustive grid. Then Jura's metals under the manual's vector chain
+  (`BoxCox → RobustPCA → ZScore → SinhArcsinh → ZScore`), entries removed
+  in two patterns: 30% at random, and a block of the map where three
+  metals were "not assayed", the shape a short campaign leaves.
+- **Arms:** dropping partial rows (today); stochastic EM; and under an
+  elementwise chain (`BoxCox → ZScore`) the exact route, as the reference
+  stochastic EM must match.
+- **Measured:** CRPS and coverage on the removed entries, whose truth is
+  known, and on held-out locations; the warping's start against the one
+  fitted on the full data.
+
+**E4: detection limits under a mixing chain** (gate for stage 7)
+- **Data:** Walker's (V, U) under E3's mixing chain, V's limit at the
+  samples' 30th percentile: censored entries and partial rows in one data
+  set. Then Jura's metals with a limit on one metal at its 30th
+  percentile.
+- **Arms:** substitution; dropping; stochastic EM.
+- **Measured:** as E1, on the metal with the limit and on the others, which
+  the mixing link couples to it.
+
+**E5: `CensoredSimplex` by stochastic EM** (the roadmap item's gates,
+stage 8)
+- **Data:** `docs/benchmarks/censored_simplex.py`.
+- **Arms:** stochastic EM against the exact `CensoredSimplex`; CRPS,
+  coverage and the share of rows with a zero, at its training cost.
+- **Then a case `CensoredSimplex` cannot fit:** `PowerSimplex` followed by
+  a mixing normalization, against the same data without zeros.
+- **Also:** rows with four or more hidden parts, past `max_hidden`.
+
+**E6: the trainers agree** (stage 6)
+- **Data:** a model of four experts on E3's data, small enough to train
+  every way.
+- **Arms:** stochastic EM with `method="full"`, `"svi"` and `"expert"`,
+  the arm E2 chose.
+- **Passes if** the parameters and held-out scores lie within E2's seed
+  spread of one another.
+
+## Stages
+
+Each stage gets a commit. The branch is `feat/censored-sem` in its own
+worktree, merged into `claude` when done.
+
+| | Stage | Check |
+|---|---|---|
+| 0 | `censoring` on the variables, the ways in, Zarr and the catalogue column; drillhole `detection_limits` and `<x` parsing; compositing (D2); vector variables handing partial rows to `_whole_rows` (D3) | tests: the column through every declaration consumer, a store without it, drillhole parsing and compositing, every existing likelihood seeing exactly today's rows (bit-identical bound on Jura) |
+| 1 | The exact route: `censoring` through `_stacked_measurements` and every trainer; the Tobit term; per-column log-derivative and `_PARTIAL_ROWS` for elementwise warpings; `Mixture`'s CDF; initialization without censored entries | tests: the term against a numerical integral; a partial row against the same row's marginal by brute force; batch invariance under `svi` and by expert; nothing censored = bit-identical |
+| 2 | **E1** | stop rule |
+| 3 | `stats/mcmc.py`: the truncated normal, the grid sampler, Gibbs for linear links, Metropolis-within-Gibbs | tests: every sampler against rejection sampling on small cases, fixed seeds |
+| 4 | The protocol on `_Likelihood`; `_ContinuousLikelihood`'s E-step at its completion point; a bare driver loop for the experiments | tests: completions inside their bounds; `em_exact` routing; the E-step seeded and batch-invariant |
+| 5 | **E2**, then the user's choice | |
+| 6 | `train_sem` with the chosen arm: the trailing copy axis or averaging, all three trainers, progress, cancel, log markers, the stopping rule and decay as chosen; **E6** | tests: chunked calls reproduce one call; a cancel leaves a trainable model and the data's `y`; E6 |
+| 7 | **E3 and E4** | gates as stated |
+| 8 | `CensoredSimplex` on the protocol (`stats/censored_sem.py`): mixing links allowed when trained by stochastic EM, `max_hidden` lifted there; **E5** | E5 |
+| 9 | Scores, diagnostics, `histogram`, `predict_measurements` below a limit (D6) | tests per figure and score |
+| 10 | Catalogue: the column, `train_sem` under `fit.train`, and "trains only by `train_sem`" as data (GeoScape #57, #66). Docs: manual chapters 4 (likelihoods) and 9 (drillholes), reference pages, `CONTEXT.md`, `CLAUDE.md`, changelog with the gates' numbers, roadmap closed, the skill | `test_catalogue.py`, `test_skill.py`, the docs build |
+
+## Decisions for the user
+
+- **D1: the censoring column.** Agreed 6 December: one integer column
+  named `censoring`, 0 / −1 / +1, rather than a boolean with a side
+  declared per variable, so a column holding both `<` and `>` values needs
+  no refusal.
+- **D2: composites with a censored contributor.** Agreed 6 December:
+  censored below the composite with those contributors at their limits.
+- **D3: vector variables hand partial rows over.** Agreed 6 December: yes,
+  always. Retraining an old model under an elementwise chain on data with
+  partial rows will use more data and change its numbers; the changelog
+  says so.
+- **D4: copies or averaging.** Settled by E2, as agreed on 3 December.
+- **D5: the learning-rate decay across cycles.** Settled by E2.
+- **D6: `predict_measurements` below a limit.** Recommended: report the
+  number.
+- **D7: data for the experiments.** Agreed 6 December: Walker with a
+  percentile of V taken as the limit (see *Experiments*).
+- **D8: the exact route as a feature in its own right.** Recommended: yes,
+  for elementwise chains, as well as the reference stochastic EM is tested
+  against. It is cheaper than stochastic EM and has no imputation noise.
+
+## References
+
+- Tobin, J. (1958). Estimation of relationships for limited dependent
+  variables. *Econometrica* 26(1), 24-36.
+- Helsel, D. R. (2012). *Statistics for Censored Environmental Data Using
+  Minitab and R*, 2nd ed. Wiley.
+- Celeux, G. and Diebolt, J. (1985). The SEM algorithm. *Computational
+  Statistics Quarterly* 2, 73-82. [unverified]
+- Tanner, M. A. and Wong, W. H. (1987). The calculation of posterior
+  distributions by data augmentation. *JASA* 82(398), 528-540.
+- Albert, J. H. and Chib, S. (1993). Bayesian analysis of binary and
+  polychotomous response data. *JASA* 88(422), 669-679.
+- The `CensoredSimplex` references (Butler & Glasbey 2008; Farinhas et al.
+  2022) and the research report `scaled_simplex_entmax.tex`, Section 10, for
+  the stochastic EM simulation the roadmap item quotes.

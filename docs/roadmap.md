@@ -2082,6 +2082,10 @@ Details are in Section 11 of `scaled_simplex_entmax.tex`.
 **M–L — Stochastic EM as an alternative to `CensoredSimplex`**
 (requested 2026-12-03).
 
+*Planned 2026-12-06, widened to detection limits and partly missing rows:
+`docs/censoring-and-em.md` is the plan; the text below is the record it
+started from.*
+
 *Why.*
 - `CensoredSimplex` accepts after the simplex warping only elementwise
   links defined on the whole line (`_simplex_and_links`), so no PCA,
