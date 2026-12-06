@@ -405,6 +405,7 @@ grid, at the last cycle's parameters and averaged over the last five:
 | 3 | 100 × 6 | carried | 127.87 ± 2.02 | 120.25 ± 0.30 | 0.208 | 92 |
 | 10 | 20 × 30 | carried | 126.76 ± 1.26 | 127.81 ± 1.04 | 0.223 | 169 |
 | 10 | 100 × 6 | carried | 126.15 ± 0.78 | 121.26 ± 0.70 | 0.209 | 158 |
+| 30 | 100 × 6 | carried | 126.25 ± 0.39 | 121.34 ± 1.00 | 0.209 | 356 |
 
 (The rest of the grid -- `n_imp` 3 at 20 iterations, the resets at 3 and
 10 -- reads the same way. The peak memory the script records is the
@@ -417,7 +418,7 @@ against 0.715).
 - **D4, averaging rather than copies.** Averaging the parameters over the
   last cycles is what closes most of the gap (125.5 → 121.0 at one
   completion), and copies add nothing it does not (three: 120.3, inside
-  its spread, at 1.2 times the time; ten: 121.3 at twice it). So
+  its spread, at 1.2 times the time; ten: 121.3 at twice it; thirty: 121.3 at 4.7 times). So
   `train_sem` keeps rows as rows, which is also what training by expert
   needs (copies as rows are refused there), and the trailing copy axis was
   not built.
