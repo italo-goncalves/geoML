@@ -388,6 +388,50 @@ model given the uncensored values. `tobit_start` shows the same from the
 other side: the Tobit term trained from a substitution start stays behind
 substitution itself within E1's budget.
 
+### E2 (6 December 2026): how stochastic EM completes
+
+`docs/benchmarks/censored_e2.py`, E1's data at the 50th percentile, three
+seeds, 600 M-step iterations in all, the elementwise chain forced through
+stochastic EM so that the exact Tobit fit is the reference. CRPS on the
+grid, at the last cycle's parameters and averaged over the last five:
+
+| `n_imp` | iterations × cycles | optimizer | last | averaged | noise (avg) | E + M s |
+|---|---|---|---|---|---|---|
+| exact | 600 | | 114.89 ± 1.11 | | 0.2006 | 78 |
+| 1 | 20 × 30 | carried | 127.65 ± 2.60 | 128.64 ± 2.37 | 0.223 | 84 |
+| 1 | 20 × 30 | reset | 131.46 ± 1.14 | 133.66 ± 2.57 | 0.685 | 81 |
+| 1 | 100 × 6 | carried | 125.50 ± 5.10 | **120.95 ± 2.45** | 0.204 | **75** |
+| 1 | 100 × 6 | reset | 124.21 ± 5.54 | 127.02 ± 3.78 | 0.376 | 75 |
+| 3 | 100 × 6 | carried | 127.87 ± 2.02 | 120.25 ± 0.30 | 0.208 | 92 |
+| 10 | 20 × 30 | carried | 126.76 ± 1.26 | 127.81 ± 1.04 | 0.223 | 169 |
+| 10 | 100 × 6 | carried | 126.15 ± 0.78 | 121.26 ± 0.70 | 0.209 | 158 |
+
+(The rest of the grid -- `n_imp` 3 at 20 iterations, the resets at 3 and
+10 -- reads the same way. The peak memory the script records is the
+process's high-water mark across arms run in order, not each arm's.)
+
+**No arm reaches the reference's spread**, so the rule -- the cheapest arm
+inside it -- picks none; the nearest is taken instead, and every arm keeps
+the censored share the reference predicts (0.70-0.72 below the limit
+against 0.715).
+- **D4, averaging rather than copies.** Averaging the parameters over the
+  last cycles is what closes most of the gap (125.5 → 121.0 at one
+  completion), and copies add nothing it does not (three: 120.3, inside
+  its spread, at 1.2 times the time; ten: 121.3 at twice it). So
+  `train_sem` keeps rows as rows, which is also what training by expert
+  needs (copies as rows are refused there), and the trailing copy axis was
+  not built.
+- **D5, the optimizer carried over.** A reset each cycle restarts Adam's
+  decayed rate and the noise trains to two to four times its value, worse
+  at every setting.
+- **Longer M-steps.** 100 iterations a cycle beat 20 once averaged.
+
+`train_sem`'s defaults are that arm: ten cycles of 100 iterations, the
+last five averaged, one completion, the optimizer carried; the same cost
+as the exact fit. The 5% of CRPS it leaves behind the exact route on this
+data is the price of drawing what the exact route integrates, which is why
+the exact route stays wherever it applies (D8).
+
 ## Stages
 
 Each stage gets a commit. The branch is `feat/censored-sem` in its own
@@ -419,8 +463,10 @@ worktree, merged into `claude` when done.
   always. Retraining an old model under an elementwise chain on data with
   partial rows will use more data and change its numbers; the changelog
   says so.
-- **D4: copies or averaging.** Settled by E2, as agreed on 3 December.
-- **D5: the learning-rate decay across cycles.** Settled by E2.
+- **D4: copies or averaging.** Settled by E2 (agreed on 3 December that
+  it would be): averaging, one completion a row. See *Results*.
+- **D5: the learning-rate decay across cycles.** Settled by E2: carried
+  over the cycles, never reset.
 - **D6: `predict_measurements` below a limit.** Recommended: report the
   number.
 - **D7: data for the experiments.** Agreed 6 December: Walker with a
