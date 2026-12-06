@@ -256,10 +256,14 @@ class SimplexCompletion:
                             dtype=float).ravel()
 
         def log_density(state):
-            w, log_jac = self.rows_of(state, power)
-            z, log_det = chain.forward(_tf.constant(w, _tf.float64))
-            z = _np.asarray(z, dtype=float)
-            out = -0.5 * (((z - f) ** 2) / noise[None, :]).sum(axis=1) \
-                + _np.asarray(log_det, dtype=float) + log_jac
+            # a proposal past a part's reach makes infinities, read as
+            # outside the set
+            with _np.errstate(invalid="ignore", divide="ignore",
+                              over="ignore"):
+                w, log_jac = self.rows_of(state, power)
+                z, log_det = chain.forward(_tf.constant(w, _tf.float64))
+                z = _np.asarray(z, dtype=float)
+                out = -0.5 * (((z - f) ** 2) / noise[None, :]).sum(axis=1) \
+                    + _np.asarray(log_det, dtype=float) + log_jac
             return _np.where(_np.isfinite(out), out, -_np.inf)
         return log_density
