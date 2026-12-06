@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.19.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.20.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,

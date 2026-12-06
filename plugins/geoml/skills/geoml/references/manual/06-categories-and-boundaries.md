@@ -142,6 +142,120 @@ doubted. Chapter 12 turns the log-odds zero into an actual surface for a
 3D case, and chapter 17 follows a folded vein through a section drilled
 by five holes.
 
+## 6.3 Contacts the geology forbids
+
+One field per category lets any two categories meet: wherever the fields
+of A and C both rise above the rest, a realization puts A against C, even
+if the section has B between them everywhere it was drilled. Usually that
+is noise at the margins of the data. On a layered sequence it is wrong in
+the way a geologist notices first.
+
+The fix is to say which contacts exist. A **contact graph** joins two
+categories when they touch, and it is read off the data: along each hole,
+consecutive samples of different categories are a contact. The graph is a
+geological decision, so the counts stay with it for review, and a pair seen
+too rarely to trust can be dropped (`min_count`) or added by hand.
+
+```python
+section, truth = geoml.datasets.contact_section()
+graph = geoml.data.ContactGraph.from_points(section, "rock", hole="HOLEID")
+print(graph)
+
+figure = graph.plot()
+figure.savefig("figures/06-contact-graph.png", dpi=150, bbox_inches="tight")
+```
+
+![The section's contact graph](https://italo-goncalves.github.io/geoML/_images/06-contact-graph.png)
+
+A **category map** turns latent fields into categories so that only the
+graph's contacts can occur. Where the graph splits into groups that follow
+one another in a line, one latent and its intervals separate them: the
+latent can only pass from one interval into the next, so only neighbouring
+groups ever meet. A group may hold a map of its own, so the rule nests.
+Where no such line exists (a star, a ring), the map puts several latents on
+a simplex whose corners are the groups and whose edges are the contacts.
+`category_map()` builds it from the graph:
+
+```python
+category_map = graph.category_map()
+print(geoml.data.describe_map(category_map))
+
+
+def fit(likelihood):
+    geoml.set_seed(7)
+    inducing = geoml.data.Grid2D(start=[0, 0], n=[14, 8], end=[200, 100])
+    root = geoml.latent.BasicInput(
+        inducing, transform=geoml.transform.Isotropic(50.0))
+    # one GP per latent: their ranges differ a great deal
+    leaves = [geoml.latent.BasicGP(root, size=1)
+              for _ in range(likelihood.size)]
+    model = geoml.models.VGPNetwork(
+        section, "rock", likelihood, geoml.latent.Concatenate(*leaves),
+        options=geoml.models.GPOptions(verbose=False))
+    model.train_full(max_iter=3000)
+    return model
+
+
+mapped = fit(geoml.likelihood.CategoryMapIndicator(category_map))
+plain = fit(geoml.likelihood.CategoricalGaussianIndicator(4, bias=True))
+
+figure = geoml.plots.Explorer(section, categorical="rock",
+                              model=mapped).category_map()
+figure.savefig("figures/06-category-map.png", dpi=150, bbox_inches="tight")
+```
+
+![The fitted category map](https://italo-goncalves.github.io/geoML/_images/06-category-map.png)
+
+Each panel is one branch of the map in its own latent: the intervals, each
+group's share of latent space under the prior (the map holds the
+categories' proportions there), and the posterior latent means at the
+data, coloured by what was logged. The latents order the section the way
+the graph does.
+
+The difference shows in the realizations. On a 2 m grid, count the
+neighbouring cells whose categories the graph does not join:
+
+```python
+allowed = set(map(frozenset, graph.contacts))
+labels = ["A", "B", "C", "D"]
+
+
+def forbidden(model):
+    grid = geoml.data.Grid2D(start=[0, 0], n=[101, 51], step=[2, 2])
+    model.predict(grid, n_sim=20)
+    rock = grid.variables["rock"]
+    draws = np.stack([np.asarray(rock.components[x].simulations[:, :])
+                      for x in labels], 1).argmax(1)
+    bad = total = 0
+    for realization in draws.T.reshape(20, 51, 101):
+        for a, b in ((realization[:, 1:], realization[:, :-1]),
+                     (realization[1:], realization[:-1])):
+            moved = a != b
+            total += moved.sum()
+            bad += sum(frozenset((labels[i], labels[j])) not in allowed
+                       for i, j in zip(a[moved], b[moved]))
+    return bad / total
+
+
+print("forbidden contacts, one field per category: %.2f%%"
+      % (100 * forbidden(plain)))
+print("forbidden contacts, category map: %.2f%%" % (100 * forbidden(mapped)))
+```
+
+The map realizes none, by construction rather than by fitting, and on this
+section it loses no accuracy for it (the design record has the numbers
+over five sections). Its predicted contacts are the category fields'
+zero levels as before, so chapter 12's contouring reads them unchanged.
+
+> **In the code.** `geoml.data.ContactGraph` is the graph: by hand, from
+> drillholes (`DrillholeData.contact_graph`) or from points
+> (`from_points`, along each hole where a hole id is given, between
+> nearest neighbours within a distance otherwise); `compare` sets two
+> graphs side by side, and `plot` draws one. `category_map()` builds the
+> map, a plain dictionary that can be written by hand.
+> `geoml.likelihood.CategoryMapIndicator` reads it (experimental), and
+> `Explorer.category_map()` draws it once a model is trained.
+
 ## Further reading
 
 The 2023 implicit-modelling paper for the boundary likelihood and the

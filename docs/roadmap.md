@@ -2285,7 +2285,7 @@ and PGS has no equivalent of: contacts as the zero level set of `ind_skew`,
 which the block refinement and the surface extraction both read. Reopens the
 shelved transition-counts diagnostic in §3, which shares the rule.
 *Built 2026-12-05 as category maps from a contact graph
-(`CategoryMapIndicator`, `ContactGraph`, experimental in 0.11.0):
+(`CategoryMapIndicator`, `ContactGraph`, experimental in 0.10.20):
 `docs/category-maps.md`, with the measurements. Open there: restarts of a
 simplex branch, trained thresholds, rings around a junction.*
 

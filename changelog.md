@@ -1,4 +1,4 @@
-## version 0.11.0
+## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record
 `docs/category-maps.md`). `data.ContactGraph` says which categories touch:
 by hand, from drillholes (`DrillholeData.contact_graph`), or from points

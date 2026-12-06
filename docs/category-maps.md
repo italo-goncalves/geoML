@@ -346,4 +346,4 @@ expected) and fell back to the plain graph; the scores are unaffected.
 ## Landing
 
 Branch `feat/contact-graph`, merged into `claude` once stage 5 is done, and
-released experimental with 0.11.0.
+released experimental with 0.10.20.
