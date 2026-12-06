@@ -3719,6 +3719,9 @@ class CensoredSimplex(Gaussian):
     # trains the links and the noise on the completed rows (stage 8 of
     # `docs/censoring-and-em.md`)
     _EM_COMPLETES = True
+    # the catalogue's `train_sem`: with links that mix the parts, nothing
+    # else trains it
+    _SEM_ONLY_WHEN_MIXING = True
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
                  max_hidden: int = 3):

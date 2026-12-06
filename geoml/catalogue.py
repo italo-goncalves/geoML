@@ -64,6 +64,7 @@ FUNCTIONS = {
     "geoml.models.VGPNetwork.train_full": "workflow",
     "geoml.models.VGPNetwork.train_svi": "workflow",
     "geoml.models.VGPNetwork.train_by_expert": "workflow",
+    "geoml.models.VGPNetwork.train_sem": "workflow",
     "geoml.models.VGPNetwork.predict": "workflow",
     "geoml.models.VGPNetwork.predict_by_expert": "workflow",
     "geoml.models.VGPNetwork.predict_measurements": "workflow",
@@ -95,7 +96,11 @@ WORKFLOW = {
         "seed": "geoml.stats.random.set_seed",
         "train": ["geoml.models.VGPNetwork.train_full",
                   "geoml.models.VGPNetwork.train_svi",
-                  "geoml.models.VGPNetwork.train_by_expert"],
+                  "geoml.models.VGPNetwork.train_by_expert",
+                  # censored entries and partial rows a likelihood cannot
+                  # score, completed; each likelihood's `train_sem` says
+                  # when it applies
+                  "geoml.models.VGPNetwork.train_sem"],
         # the folds `validate` reads, written into the data first
         "folds": "geoml.data.containers.PointData.spatial_k_fold",
         "validate": "geoml.models.cross_validate",
@@ -277,11 +282,27 @@ def class_entry(cls: type) -> "dict[str, _Any]":
     if hasattr(cls, "_GAUSSIAN"):
         # a latent node's, read off the class rather than declared twice
         entry["gaussian"] = getattr(cls, "_GAUSSIAN")
+    if entry.get("category") == "likelihood":
+        entry["train_sem"] = _train_sem(cls)
     entry["params"] = _parameters(getattr(cls, "__init__"), overrides,
                                   _parameter_docs(cls))
     if entry["stability"] != "internal":
         entry["trainable"] = _trainable(trainable, getattr(cls, "__init__"))
     return entry
+
+
+def _train_sem(cls):
+    """What `VGPNetwork.train_sem` does with a likelihood, read off the
+    class: ``"never"`` where it completes nothing; ``"when_mixing"`` where
+    it completes the censored entries and partial rows that a warping
+    mixing the columns keeps the other trainers from scoring (and, forced,
+    any); ``"only_when_mixing"`` where a warping that mixes leaves it the
+    only trainer."""
+    if not getattr(cls, "_EM_COMPLETES", False):
+        return "never"
+    if getattr(cls, "_SEM_ONLY_WHEN_MIXING", False):
+        return "only_when_mixing"
+    return "when_mixing"
 
 
 def _trainable(declared, function):
