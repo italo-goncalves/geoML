@@ -64,6 +64,26 @@ def test_the_log_cdf_is_the_cdf_and_stays_finite_in_the_tails(law):
     assert np.all(np.isfinite(tape.gradient(both, far).numpy()))
 
 
+@pytest.mark.parametrize("law", [
+    gp.EpsilonInsensitive(_t(0.3), _t(2.0), _t(0.5)),
+    gp.Huber(_t(0.3), _t(1.5), _t(1.2)),
+    gp.Huber(_t(-1.0), _t(0.2), _t(0.7))])
+def test_the_density_integrates_to_one_and_is_the_cdfs_derivative(law):
+    """Huber's density left out its scale's Jacobian until 0.11.0, and
+    integrated to the scale."""
+    def density(x):
+        return float(np.exp(law.log_prob(_t(x)).numpy()))
+    total = si.quad(density, -np.inf, np.inf, epsabs=1e-12)[0]
+    # to the `thr + 1e-6` guard in the normalizer
+    np.testing.assert_allclose(total, 1.0, rtol=1e-6)
+    x = _t(np.linspace(-3.0, 3.0, 13))
+    with tf.GradientTape() as tape:
+        tape.watch(x)
+        cdf = law.cdf(x)
+    np.testing.assert_allclose(tape.gradient(cdf, x).numpy(),
+                               np.exp(law.log_prob(x).numpy()), rtol=1e-5)
+
+
 def test_a_mixture_takes_the_probability_of_its_components():
     mixture = lk.Mixture(wp.Identity(1), n_components=2)
     weights = mixture.parameters["weights"].get_value().numpy()

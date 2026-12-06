@@ -48,6 +48,11 @@ the profile likelihood of log-normal-looking data puts it there -- could
 not move off it through the bound's value or its log-derivative. The
 branch now carries the first-order term, with the same value at zero.
 Models trained from such a start train differently.
+* **Fix: `Huber`'s density integrated to its scale.** The log-density was
+written for the standardized value and left out the scale's Jacobian
+(`-log(std)`), which its CDF, quantile and variance all carry; the bound
+rewarded a wider `std` than the data asked for. Models with `Huber` noise
+train differently.
 
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record

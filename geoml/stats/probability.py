@@ -233,7 +233,9 @@ class Huber(EpsilonInsensitive):
 
         norm = 2 * (_np.sqrt(_np.pi / 2) * _tf.math.erf(thr / _np.sqrt(2))
                     + _tf.math.exp(-0.5 * thr ** 2) / (thr + 1e-6))
-        log_density = log_density - _tf.math.log(norm)
+        # a density of the value, not of the standardized `z`: the scale's
+        # Jacobian, which the CDF, the quantile and the variance all carry
+        log_density = log_density - _tf.math.log(norm)             - _tf.math.log(self.scale)
 
         return log_density
 
