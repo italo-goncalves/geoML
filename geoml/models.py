@@ -4863,12 +4863,13 @@ def _whole_rows(name, likelihood, y, has_value):
     """`y` and `has_value` with every row `likelihood` cannot score left
     out.
 
-    Only a `MassFractionVariable` hands over a row holding some of its
-    columns and not others. A likelihood that weighs a row whole would score
-    the missing columns at their placeholder, and `CensoredSimplex` scores
-    a row only up to a number of missing parts, so a row it cannot score is
-    marked missing throughout -- its values too, a placeholder being
-    something every warping can transform -- and the count is reported.
+    A vector variable and a `MassFractionVariable` hand over rows holding
+    some of their components and not others. A likelihood that weighs a row
+    whole would score the missing ones at their placeholder, and
+    `CensoredSimplex` scores a row only up to a number of missing parts, so
+    a row it cannot score is marked missing throughout -- its values too, a
+    placeholder being something every warping can transform -- and the
+    count is reported.
     """
     held = _np.asarray(has_value) == 1.0
     left = _np.any(held, axis=1) & ~likelihood._scored_rows(has_value)

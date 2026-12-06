@@ -391,7 +391,7 @@ class _Likelihood(_gpr.Parametric):
 
     def _unscored(self):
         """Why the rows `_scored_rows` leaves out are left out."""
-        return "they hold some of their parts and not others"
+        return "they hold some of their components and not others"
 
     def __init__(self, size: int):
         super().__init__()

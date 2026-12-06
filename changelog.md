@@ -1,3 +1,35 @@
+## version 0.11.0
+Work in progress: training on censored and partly missing measurements
+(design record `docs/censoring-and-em.md`). What has landed:
+* **Censored measurements are data.** Every continuous variable and every
+component has a `censoring` column: -1 where the value lies below the
+number held in `measurements` (a laboratory's `<0.01`), +1 where it lies
+above it (`>10`), 0 or missing where the number is the measurement. Set
+by `censoring=` on `add_continuous_variable` and its vector,
+compositional and mass-fraction twins, or `set_censoring`; read by
+`get_censoring`. It rides subsetting, carrying, Zarr, the frames and the
+exports off the declarations, `clear_predictions` keeps it, and a store
+written before it opens with nothing censored. The models do not read it
+yet.
+* **Drillhole tables read limits.** A column of text such as `<0.01` and
+`> 10` becomes numbers with their codes; `detection_limits={column:
+limit}` (or `set_detection_limit`, on a table or a whole database)
+censors every value under the limit, which is how exports write a value
+reported below it (zero, half the limit, the limit negated). The codes
+follow renaming, subsetting and filling, print beside the column's role,
+and land on whatever variable the conversion builds. A composite takes a
+censored interval at its limit and is censored on that side; one holding
+limits on both sides bounds nothing and is left missing. `aggregate`
+follows the same rule onto a grid, and refuses a composition with
+censored parts.
+* **A vector variable hands its partial rows over.** It used to mark a row
+missing throughout when any component was missing; it now keeps the
+components it holds, and the model leaves out the rows a likelihood
+cannot score, with the warning a mass fraction's partial rows already
+gave. Training is unchanged -- the rows left out are the ones left out
+before -- while the PITs and cross-validation scores now include the
+measured components of a partial row.
+
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record
 `docs/category-maps.md`). `data.ContactGraph` says which categories touch:

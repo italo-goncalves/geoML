@@ -56,6 +56,59 @@ UNITS = _variables.UNITS
 
 _TOL = 1e-6
 
+# The censoring codes of a grade ride beside it in the table's data frame,
+# so every operation on rows -- sorting, subsetting, filtering, filling the
+# unlogged stretches -- carries them without being told; `value_columns`
+# leaves them out, so nothing reads them as a column of their own.
+_CENSORING = " (censoring)"
+
+# a number as a laboratory reports it below or above its range: `<0.01`,
+# `> 10`, `<1e-3`
+_REPORTED = r"^\s*([<>])?\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*$"
+
+
+def _censoring_column(column):
+    """The data-frame column holding `column`'s censoring codes."""
+    return f"{column}{_CENSORING}"
+
+
+def _parse_reported(values):
+    """`(numbers, codes)` for a column of text reporting limits as `<x` and
+    `>x`, or None where some entry is neither a number nor a limit or no
+    entry is a limit (the column is then left as it came)."""
+    text = _pd.Series(values, dtype=object)
+    blank = text.isna() | (text.astype(str).str.strip() == "")
+    kept = _cast(_pd.Series, text.loc[~blank]).astype(str)
+    found = kept.str.extract(_REPORTED)
+    if found[1].isna().any() or found[0].isna().all():
+        return None
+    numbers = _np.full(len(text), _np.nan)
+    codes = _np.full(len(text), _np.nan)
+    rows = _np.flatnonzero(~blank.to_numpy())
+    numbers[rows] = found[1].astype(float).to_numpy()
+    sign = found[0].map({"<": -1.0, ">": 1.0}).to_numpy(dtype=float)
+    codes[rows] = sign
+    return numbers, codes
+
+
+def _censored_composite(codes, values, target_index, source_index, weight,
+                        n_target):
+    """The codes of a composite taken with its censored contributors at
+    their limits: below where every censored contributor lies below its
+    limit, above where every one lies above, and neither -- the composite
+    left missing -- where it holds both. Returns `(codes, unbounded)`."""
+    code = _np.nan_to_num(_np.asarray(codes, dtype=float))[source_index]
+    held = _np.isfinite(_np.asarray(values, dtype=float)[source_index]) \
+        & (weight > 0)
+    below = _np.bincount(target_index, weights=held & (code == -1),
+                         minlength=n_target) > 0
+    above = _np.bincount(target_index, weights=held & (code == 1),
+                         minlength=n_target) > 0
+    out = _np.where(below, -1.0, _np.where(above, 1.0, _np.nan))
+    unbounded = below & above
+    out[unbounded] = _np.nan
+    return out, unbounded
+
 
 def _as_list(x):
     if x is None:
@@ -434,7 +487,8 @@ class IntervalTable(object):
 
     def __init__(self, data, hole="HOLEID", fr="FROM", to="TO",
                  grades=None, categorical=None, density=None, recovery=None,
-                 flags=None, ignore=None, units=None, name=None):
+                 flags=None, ignore=None, units=None, detection_limits=None,
+                 name=None):
         """
         Initializer for IntervalTable.
 
@@ -451,6 +505,11 @@ class IntervalTable(object):
         units : dict
             Column name to unit -- ``"%"``, ``"ppm"``, ``"g/t"``, or a number
             to divide by. Columns not named here are undeclared.
+        detection_limits : dict
+            Column name to its detection limit, in the column's unit: a
+            value under it -- zero, half the limit, or a negative number, as
+            exports write a value the laboratory reported as below it --
+            becomes the limit, censored below. See `set_detection_limit`.
         name : str
             A label for the table.
         """
@@ -464,6 +523,16 @@ class IntervalTable(object):
         data[HOLE] = data[HOLE].astype(str).str.strip()
         data[FROM] = _pd.to_numeric(data[FROM], errors="coerce")
         data[TO] = _pd.to_numeric(data[TO], errors="coerce")
+
+        # a column reporting limits as text, `<0.01` and `>10`, becomes
+        # numbers with their censoring codes beside them
+        for column in [c for c in data.columns if c not in (HOLE, FROM, TO)
+                       and not str(c).endswith(_CENSORING)
+                       and data[c].dtype == object]:
+            parsed = _parse_reported(data[column].values)
+            if parsed is not None:
+                data[column] = parsed[0]
+                data[_censoring_column(column)] = parsed[1]
 
         self.data = data.sort_values([HOLE, FROM]).reset_index(drop=True)
         self.name = name
@@ -481,6 +550,8 @@ class IntervalTable(object):
                 self.set_role(column, role)
         for column, unit in (units or {}).items():
             self.set_unit(column, unit)
+        for column, limit in (detection_limits or {}).items():
+            self.set_detection_limit(column, limit)
 
     @classmethod
     def _from_canonical(cls, data, roles, name=None, units=None):
@@ -507,6 +578,10 @@ class IntervalTable(object):
             s += f"  {column}: {self.roles[column]}"
             if column in self.units:
                 s += f" ({self.units[column]})"
+            codes = self.censoring(_cast(str, column))
+            if codes.any():
+                s += f", {int((codes == -1).sum())} below and " \
+                     f"{int((codes == 1).sum())} above a limit"
             s += "\n"
         return s
 
@@ -515,7 +590,63 @@ class IntervalTable(object):
 
     @property
     def value_columns(self):
-        return [c for c in self.data.columns if c not in (HOLE, FROM, TO)]
+        return [c for c in self.data.columns if c not in (HOLE, FROM, TO)
+                and not str(c).endswith(_CENSORING)]
+
+    def censoring(self, column: str) -> _np.ndarray:
+        """A column's censoring codes, one per interval: -1 where the value
+        lies below the number the table holds (a laboratory's ``<0.01``),
+        +1 where it lies above it, 0 where the number is the measurement.
+        """
+        if column not in self.value_columns:
+            raise ValueError(
+                f"column {column} is not in table {self.name}; found "
+                f"{self.value_columns}")
+        companion = _censoring_column(column)
+        if companion not in self.data.columns:
+            return _np.zeros(len(self.data), dtype=_np.int8)
+        return _np.nan_to_num(
+            self.data[companion].to_numpy(dtype=float)).astype(_np.int8)
+
+    def set_detection_limit(self, column: str,
+                            limit: float) -> "IntervalTable":
+        """Declares a grade column's detection limit.
+
+        Every value under it becomes the limit, censored below: exports
+        write a value the laboratory reported as below its limit in
+        several ways -- zero, half the limit, the limit negated -- and all
+        of them lie under it. A value at the limit or above is a
+        measurement. Text such as ``<0.01`` is read as censored when the
+        table is built, whether or not a limit is declared; this is for
+        the numbers that lost their ``<``.
+
+        Parameters
+        ----------
+        column
+            The grade column.
+        limit
+            The detection limit, in the column's unit.
+
+        Returns
+        -------
+        self, so that calls can be chained.
+        """
+        if column not in self.value_columns \
+                or not _pd.api.types.is_numeric_dtype(self.data[column]):
+            raise ValueError(
+                f"column {column} of table {self.name} is not a numeric "
+                f"column; found {self.value_columns}")
+        limit = float(limit)
+        values = self.data[column].to_numpy(dtype=float)
+        under = _np.isfinite(values) & (values < limit)
+        codes = _np.where(_np.isfinite(values), self.censoring(column),
+                          0).astype(float)
+        codes[under] = -1.0
+        values = _np.where(under, limit, values)
+        self.data[column] = values
+        self.data[_censoring_column(column)] = _np.where(
+            codes == 0, _np.nan, codes)
+        return self
 
     @property
     def holes(self):
@@ -547,7 +678,7 @@ class IntervalTable(object):
             raise ValueError(
                 f"column {column} is not in table {self.name}; found "
                 f"{self.value_columns}")
-        if column in (HOLE, FROM, TO):
+        if column in (HOLE, FROM, TO) or str(column).endswith(_CENSORING):
             raise ValueError(f"column {column} is reserved")
         self.roles[column] = role
         return self
@@ -617,7 +748,10 @@ class IntervalTable(object):
                 f"the new names would collide: {taken + repeated} would name "
                 f"more than one column")
 
-        self.data = self.data.rename(columns=columns)
+        companions = {_censoring_column(old): _censoring_column(new)
+                      for old, new in columns.items()
+                      if _censoring_column(old) in self.data.columns}
+        self.data = self.data.rename(columns={**columns, **companions})
         self.roles = {columns.get(str(name), name): role
                       for name, role in self.roles.items()}
         self.units = {columns.get(str(name), name): unit
@@ -900,6 +1034,16 @@ class IntervalTable(object):
             out[column] = _weighted_mean(
                 source[column].values, target_index, source_index,
                 grade_weight, n_target)
+            companion = _censoring_column(column)
+            if companion in source.columns:
+                # the composite of a censored interval is taken with it at
+                # its limit, and is censored on that side; one holding
+                # limits on both sides has no bound and is left missing
+                codes, unbounded = _censored_composite(
+                    source[companion].values, source[column].values,
+                    target_index, source_index, grade_weight, n_target)
+                out[companion] = codes
+                out.loc[unbounded, column] = _np.nan
         # the density and the recovery are only ever weighted by length: the
         # first is what the mass weighting is built from, and the second is a
         # fraction of a length, which is exactly what length-weighting
@@ -918,6 +1062,23 @@ class IntervalTable(object):
             out[column] = _longest_contributor(
                 source[column].values, target_index, source_index,
                 overlap, n_target)
+        # the codes of a column that is not a grade: a density or a
+        # recovery is a mean too, and anything else takes its value from one
+        # interval, which brings its code along
+        for column in self.value_columns:
+            companion = _censoring_column(column)
+            if companion not in source.columns or companion in out.columns:
+                continue
+            if self.roles[column] in ("density", "recovery"):
+                codes, unbounded = _censored_composite(
+                    source[companion].values, source[column].values,
+                    target_index, source_index, overlap, n_target)
+                out.loc[unbounded, column] = _np.nan
+            else:
+                codes = _longest_contributor(
+                    source[companion].values, target_index, source_index,
+                    overlap, n_target)
+            out[companion] = codes
 
         return self._from_canonical(out[self.data.columns], self.roles,
                                     self.name, self.units)
@@ -1284,6 +1445,36 @@ class DrillholeData(_data._SpatialData):
                 f"{list(self.intervals.keys())}")
         for column, unit in units.items():
             self.intervals[table].set_unit(column, unit)
+        return self
+
+    def set_detection_limit(self, table: str,
+                            limits: "dict[str, float]") -> "DrillholeData":
+        """
+        Declares the detection limits of one interval table's columns.
+
+        Several at a time; see `IntervalTable.set_detection_limit()` for
+        what a limit does to the values under it. Declare them before
+        compositing: the codes travel with the columns into whatever a
+        composite returns, but a declaration made afterwards on the
+        original does not reach the composite.
+
+        Parameters
+        ----------
+        table : str
+            Name of the interval table.
+        limits : dict
+            Maps each column to its detection limit, in the column's unit.
+
+        Returns
+        -------
+        self, so that calls can be chained.
+        """
+        if table not in self.intervals:
+            raise ValueError(
+                f"there is no table named {table}; found "
+                f"{list(self.intervals.keys())}")
+        for column, limit in limits.items():
+            self.intervals[table].set_detection_limit(column, limit)
         return self
 
     def rename_table(self, name: str, new_name: str) -> "DrillholeData":
@@ -1859,7 +2050,8 @@ class DrillholeData(_data._SpatialData):
 
         merged = _pd.concat(
             [support.reset_index(drop=True)]
-            + [t.data[t.value_columns].reset_index(drop=True) for t in tables],
+            + [t.data[[c for c in t.data.columns if c not in (HOLE, FROM, TO)]]
+               .reset_index(drop=True) for t in tables],
             axis=1)
 
         # what each column is measured in, as the tables declare it
@@ -1921,10 +2113,22 @@ class DrillholeData(_data._SpatialData):
                 point.add_metadata(column,
                                    frame[column].values.astype(float))
 
+        def censoring(columns):
+            # the codes the tables hold beside these columns, one column
+            # each, missing where a column holds none
+            out = _np.full((len(frame), len(columns)), _np.nan)
+            for i, column in enumerate(columns):
+                companion = _censoring_column(column)
+                if companion in frame.columns:
+                    out[:, i] = frame[companion].to_numpy(dtype=float)
+            return out if _np.nan_to_num(out).any() else None
+
         for column in numeric:
+            codes = censoring([column])
             point.add_continuous_variable(
                 column, frame[column].values.astype(float),
-                unit=column_units.get(column))
+                unit=column_units.get(column),
+                censoring=None if codes is None else codes[:, 0])
         for column in categorical:
             labels = _pd.unique(frame[column].dropna())
             if contacts:
@@ -1940,15 +2144,16 @@ class DrillholeData(_data._SpatialData):
             point.add_vector_variable(
                 name, columns, frame[columns].values.astype(float),
                 units={c: column_units[c] for c in columns
-                       if c in column_units})
+                       if c in column_units},
+                censoring=censoring(columns))
         for name, (columns, units, rest) in groups.items():
             point.add_compositional_variable(
                 name, columns, frame[columns].values.astype(float),
-                units=units, rest=rest)
+                units=units, rest=rest, censoring=censoring(columns))
         for name, (columns, units, rest) in fractions.items():
             point.add_mass_fraction_variable(
                 name, columns, frame[columns].values.astype(float),
-                units=units, rest=rest)
+                units=units, rest=rest, censoring=censoring(columns))
 
         return point
 

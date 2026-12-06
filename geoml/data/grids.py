@@ -103,6 +103,29 @@ def _cell_means(n_cells, cell, values):
     return out
 
 
+def _censored_means(n_cells, cell, part):
+    """A continuous part's cell means and their censoring codes.
+
+    A cell's mean takes a censored sample at its limit, so a cell holding
+    one is censored on that sample's side of its mean: below, if every
+    censored sample in it lies below its limit, above if every one lies
+    above. A cell holding both sides has no bound on either and is left
+    missing.
+    """
+    values = _np.asarray(part.measurements.values, dtype=float)
+    means = _cell_means(n_cells, cell, values)
+    codes = part.get_censoring().astype(float)
+    if not codes.any():
+        return means, None
+    codes = _np.where(_np.isfinite(values), codes, _np.nan)
+    below = _cell_means(n_cells, cell, codes == -1) > 0
+    above = _cell_means(n_cells, cell, codes == 1) > 0
+    out = _np.where(below, -1.0, _np.where(above, 1.0, 0.0))
+    means = _np.where(below & above, _np.nan, means)
+    out = _np.where(below & above, 0.0, out)
+    return means, out
+
+
 def _dominant_labels(n_cells, cell, values):
     """The label most often seen in each cell; blank where two tie.
 
@@ -148,6 +171,12 @@ def _aggregate_onto(target, data, variables=None, metadata=True):
                 % (name, ", ".join(sorted(data.variables)) or "none"))
         variable = data.variables[name]
 
+        if isinstance(variable, CompositionalVariable) and any(
+                part.get_censoring().any()
+                for part in variable.components.values()):
+            raise ValueError(
+                "%r holds censored parts, which aggregate cannot yet carry "
+                "through a composition's closure" % name)
         if isinstance(variable, MassFractionVariable):
             # the complete rows alone, zeros included: a mean of parts over
             # rows that each hold the whole holds the whole, and a part's
@@ -178,12 +207,15 @@ def _aggregate_onto(target, data, variables=None, metadata=True):
             target.variables[name] = CompositionalVariable(
                 name, target, list(variable.labels), parts)
         elif isinstance(variable, VectorVariable):
-            parts = _np.stack(
-                [_cell_means(n_cells, cell,
-                             part.measurements.values.to_numpy())
-                 for part in variable.components.values()], axis=1)
+            carried = [_censored_means(n_cells, cell, part)
+                       for part in variable.components.values()]
             target.variables[name] = VectorVariable(
-                name, target, list(variable.labels), parts)
+                name, target, list(variable.labels),
+                _np.stack([means for means, _ in carried], axis=1))
+            for label, (_, codes) in zip(variable.labels, carried):
+                if codes is not None:
+                    target.variables[name].components[label].set_censoring(
+                        codes)
         elif isinstance(variable, RockTypeVariable):
             # both sides of a contact vote, as they always have: a boundary
             # measurement names the category either side of it and neither
@@ -200,10 +232,9 @@ def _aggregate_onto(target, data, variables=None, metadata=True):
                 _dominant_labels(n_cells, cell,
                                  variable.measurements.to_numpy()))
         elif isinstance(variable, ContinuousVariable):
+            means, codes = _censored_means(n_cells, cell, variable)
             target.variables[name] = ContinuousVariable(
-                name, target,
-                _cell_means(n_cells, cell,
-                            variable.measurements.values.to_numpy()))
+                name, target, means, censoring=codes)
         else:
             raise TypeError(
                 "%r is a %s, which aggregate does not know how to carry"

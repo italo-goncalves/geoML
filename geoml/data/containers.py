@@ -286,6 +286,28 @@ def _prepare_mass_fractions(values, labels, units, rest, name):
         [written(changed), residual[:, None] * rest_divisor], axis=1)
 
 
+def _set_part_censoring(variable, censoring, rest=False):
+    """Give each part of a vector variable its column of `censoring`, in
+    label order, the matrix shaped like the measurements the door was
+    given; the `rest` part a door adds is left uncensored, and so is a row
+    the door marked missing."""
+    if censoring is None:
+        return
+    censoring = _np.asarray(censoring, dtype=float)
+    given = len(variable.labels) - int(rest)
+    if censoring.ndim != 2 or censoring.shape[1] != given:
+        raise ValueError(
+            "%r: censoring is shaped like the measurements, one column per "
+            "part given (%d), got shape %s"
+            % (variable.name, given, censoring.shape))
+    for i, label in enumerate(variable.labels[:given]):
+        part = variable.components[label]
+        # a row the door marked missing keeps no limit to censor
+        held = _np.isfinite(_np.asarray(part.measurements.values,
+                                        dtype=float))
+        part.set_censoring(_np.where(held, censoring[:, i], _np.nan))
+
+
 def _labels_and_units(labels, units, rest):
     """A composition's labels, the rest included, and a unit per label.
 
@@ -1145,7 +1167,8 @@ class _PointBased(_SpatialData):
     def add_continuous_variable(
             self, name: str,
             measurements: _types.ArrayLike | None = None,
-            unit: "_types.Unit | None" = None) -> None:
+            unit: "_types.Unit | None" = None,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a continuous variable to this point set.
 
@@ -1160,17 +1183,23 @@ class _PointBased(_SpatialData):
             a number. A label here: the model reads the values as they
             stand, and the unit travels so that a figure can say what an
             axis is in and an export can record it.
+        censoring
+            Which measurements are limits rather than values, one code per
+            location: -1 where the value lies below the number given (a
+            laboratory's ``<0.01``), +1 where it lies above it, 0 or missing
+            where the number is the measurement.
         """
         # self.variables[name] = ContinuousVariable(
         #     name, self, measurements, quantiles=quantiles,
         #     probabilities=probabilities)
         self.variables[name] = ContinuousVariable(
-            name, self, measurements, unit=unit)
+            name, self, measurements, unit=unit, censoring=censoring)
 
     def add_vector_variable(
             self, name: str, labels: _types.Labels | None = None,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None) -> None:
+            units: _types.Units = None,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a vector variable to this point set.
 
@@ -1186,9 +1215,14 @@ class _PointBased(_SpatialData):
             What the components are measured in: one per label, or a
             mapping naming some of them. Labels here, as for a continuous
             variable -- the components go to the model as they stand.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it.
         """
         self.variables[name] = VectorVariable(
             name, self, labels, measurements, units=units)
+        _set_part_censoring(self.variables[name], censoring)
 
     def add_categorical_variable(
             self, name: str, labels: _types.Labels | None = None,
@@ -1278,7 +1312,8 @@ class _PointBased(_SpatialData):
     def add_compositional_variable(
             self, name: str, labels: _types.Labels,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None, rest: bool = False) -> None:
+            units: _types.Units = None, rest: bool = False,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a compositional variable to this data set.
 
@@ -1322,6 +1357,11 @@ class _PointBased(_SpatialData):
             whole. Recommended wherever the parts are a few assayed metals:
             their own numbers then survive untouched, where closing without
             a rest turns them into shares of what was measured.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it. The `rest` part, made here, is never
+            censored.
         """
         labels, per_label = _labels_and_units(labels, units, rest)
 
@@ -1331,11 +1371,13 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = CompositionalVariable(
             name, self, labels, measurements, units=per_label)
+        _set_part_censoring(self.variables[name], censoring, rest)
 
     def add_mass_fraction_variable(
             self, name: str, labels: _types.Labels,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None, rest: bool = False) -> None:
+            units: _types.Units = None, rest: bool = False,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a mass-fraction variable to this data set.
 
@@ -1369,6 +1411,11 @@ class _PointBased(_SpatialData):
             Whether to add a further part holding whatever is left of the
             whole. Recommended wherever the parts are a few assayed
             elements, which then keep their own numbers.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it. The `rest` part, made here, is never
+            censored.
 
         See Also
         --------
@@ -1382,6 +1429,7 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = MassFractionVariable(
             name, self, labels, measurements, units=per_label)
+        _set_part_censoring(self.variables[name], censoring, rest)
 
     def get_batched_coordinates(self, index=None):
         if index is None:
