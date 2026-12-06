@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.19.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.20.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -352,6 +352,7 @@ The papers and the code name the same things differently.
 | PCA after CLR | `warping.PCA` / `warping.RobustPCA`, at most n − 1 components for n parts (more is refused) |
 | ε-insensitive likelihood | `likelihood.EpsilonInsensitive` |
 | Boundary / contact likelihood | `likelihood.CategoricalGaussianIndicator` and its hierarchical twin |
+| Forbidden contacts (which rocks may touch) | `data.ContactGraph` → `category_map()` → `likelihood.CategoryMapIndicator` (experimental) |
 | Structural / dip-strike field | `latent.GradientConstrainedInput` with directional data |
 | Warped GP | a warping chain on the likelihood (§1.4) |
 | Multivariate weight matrix $\mathbf{M}$ | `latent.LinearCombination` |
@@ -379,6 +380,18 @@ The papers and the code name the same things differently.
   ground away from the data. `bias=True` on a GP node trains a constant per
   expert and output, for a field whose level carries meaning. A model saved
   before keeps its trained bias.
+- **A category map is a geological statement, not a fit.** Build the
+  contact graph from the data (`ContactGraph.from_points(data, var,
+  hole="HOLEID")` or `DrillholeData.contact_graph`), show the user its
+  counts and `plot()`, and let them drop or add pairs before
+  `category_map()`; a complete graph forbids nothing, so the plain
+  indicator is the simpler choice there. Give each latent of the
+  experimental `CategoryMapIndicator` a GP of its own (their ranges differ
+  widely), and
+  read the fit with `Explorer.category_map()`. Threshold branches are the
+  robust kind; a simplex branch depends on its start (the record has the
+  spread), and compare models by held-out scores, not the bound, which
+  carries the share anchor's constant.
 - **`values()` for what you compute with, `get()` for what you draw.**
   Never `values()` a bare `simulations` path: it reads every realization
   into memory at once, fatal on a block model. Read one realization

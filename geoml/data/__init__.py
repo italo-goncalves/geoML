@@ -35,6 +35,7 @@ from geoml.data.meshes import *
 from geoml.data.blocks import *
 from geoml.data.io import *
 from geoml.data.meshsets import *
+from geoml.data.contacts import *
 # The private bases other modules and user code hold instances of.
 from geoml.data.base import _Attribute
 from geoml.data.variables import _Variable
@@ -44,5 +45,6 @@ from geoml.data.containers import _SpatialData
 # module here costs nothing -- and without it `geoml.data.geoh5.Workspace`
 # would only resolve after some `to_geoh5` call had imported it first.
 from geoml.data import (base, variables, containers, grids, meshes, blocks,
-                        io, meshsets, geoh5, drillhole, inducing)
+                        io, meshsets, geoh5, drillhole, inducing,
+                        contacts)
 from geoml.data.drillhole import DrillholeData, IntervalTable

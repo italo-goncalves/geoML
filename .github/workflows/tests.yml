@@ -78,7 +78,8 @@ jobs:
             test_manual.py test_plots.py test_interactive.py
             test_block_prediction.py test_gaussian_mixture.py
             test_skill_release.py test_batched_experts.py
-            test_expected_kernel.py test_full_variance.py"
+            test_expected_kernel.py test_full_variance.py
+            test_category_map.py"
           files=""
           for f in geoml/test/test_*.py; do
             case " $(echo $ignored) " in

@@ -1023,6 +1023,112 @@ class Interactive(_base.Selection):
             yaxis={"title": {"text": "measured"},
                    "autorange": "reversed"})
 
+    def category_map(self, extent=3.0, height=None,
+                     width=None) -> "_go.Figure":
+        """
+        A fitted category map, one panel per branch in its own latents.
+
+        A branch on one latent is drawn as its intervals, a branch on two
+        as the partition of the plane its rule draws (on more, the plane of
+        its first two latents with the others at zero), each region in its
+        category's colour -- grey where it holds a branch below -- and
+        labelled with its share of latent space under the prior. The dots
+        are the posterior latent means at the measured locations whose
+        category lies under the branch, coloured by what was measured
+        there; the dashed circles are the prior's one and two standard
+        deviations.
+
+        Needs the selection's model, whose likelihood for the categorical
+        variable is a `likelihood.CategoryMapIndicator`.
+        """
+        var = self._require_categorical("category_map")
+        model = self._require_model("category_map")
+        panels = _prep.category_map(model, var.name, self.data,
+                                    extent=extent)
+        labels = [str(x) for x in getattr(var, "labels")]
+        colors = [self._color(i, label) for i, label in enumerate(labels)]
+
+        def group_color(categories):
+            return colors[categories[0]] if len(categories) == 1 \
+                else _style.MISSING_COLOR
+
+        n = len(panels)
+        columns = min(n, 3)
+        rows = -(-n // columns)
+        figure = _subplots(rows=rows, cols=columns,
+                           subplot_titles=[p["title"] for p in panels])
+        shown = set()
+        for number, panel in enumerate(panels):
+            row, column = number // columns + 1, number % columns + 1
+            groups = panel["groups"]
+            points = panel["points"]
+            text = ["%s %.0f%%" % (g[0], 100 * share)
+                    for g, share in zip(groups, panel["shares"])]
+            if panel["latents"] == 1:
+                order = panel.get("order", range(len(groups)))
+                bounds = _np.clip(panel["bounds"], -extent, extent)
+                for g, low, high in zip(order, bounds[:-1], bounds[1:]):
+                    figure.add_vrect(x0=low, x1=high, line_width=0,
+                                     fillcolor=group_color(groups[g][1]),
+                                     opacity=0.3, row=row, col=column,
+                                     # drawn before the points, on a panel
+                                     # plotly still counts as empty
+                                     exclude_empty_subplots=False,
+                                     annotation_text=text[g],
+                                     annotation_position="top")
+                y = _np.random.default_rng(0).uniform(-0.4, 0.4,
+                                                      len(points))
+                x = points[:, 0]
+                figure.update_yaxes(range=[-1, 1], showticklabels=False,
+                                    row=row, col=column)
+            else:
+                scale = [[k / max(len(groups) - 1, 1),
+                          group_color(g[1])] for k, g in enumerate(groups)]
+                figure.add_trace(_go.Heatmap(
+                    x=panel["x"], y=panel["y"], z=panel["region"],
+                    colorscale=scale if len(groups) > 1
+                    else [[0, scale[0][1]], [1, scale[0][1]]],
+                    zmin=0, zmax=len(groups) - 1, opacity=0.3,
+                    showscale=False, hoverinfo="skip"), row=row, col=column)
+                for g in range(len(groups)):
+                    rows_, cols_ = _np.nonzero(panel["region"] == g)
+                    if len(rows_):
+                        figure.add_annotation(
+                            x=panel["x"][int(_np.median(cols_))],
+                            y=panel["y"][int(_np.median(rows_))],
+                            text=text[g], showarrow=False,
+                            bgcolor="rgba(255,255,255,0.6)",
+                            row=row, col=column)
+                circle = _np.linspace(0, 2 * _np.pi, 200)
+                for radius in (1, 2):
+                    figure.add_trace(_go.Scatter(
+                        x=radius * _np.cos(circle), y=radius * _np.sin(circle),
+                        mode="lines", showlegend=False, hoverinfo="skip",
+                        line={"color": "#555555", "width": 0.8,
+                              "dash": "dash"}), row=row, col=column)
+                x, y = points[:, 0], points[:, 1]
+                figure.update_yaxes(range=[-extent, extent],
+                                    title_text="latent 2",
+                                    scaleanchor="x" + self._axis(
+                                        row, column, columns),
+                                    row=row, col=column)
+            for c in _np.unique(panel["category"]):
+                own = panel["category"] == c
+                figure.add_trace(_go.Scatter(
+                    x=x[own], y=y[own], mode="markers",
+                    marker={"size": 4, "opacity": 0.6, "color": colors[c]},
+                    name=labels[c], legendgroup=labels[c],
+                    showlegend=labels[c] not in shown,
+                    hovertemplate="%{x:.3g}, %{y:.3g}<extra>" + labels[c]
+                                  + "</extra>"), row=row, col=column)
+                shown.add(labels[c])
+            figure.update_xaxes(range=[-extent, extent],
+                                title_text="latent 1" if panel["latents"] == 2
+                                else "latent", row=row, col=column)
+        return self._finish(figure, title="%s: category map" % var.name,
+                            height=height or 420 * rows,
+                            width=width or 420 * columns + 160)
+
     def swath(self, predicted, axis=0, bins=12, where=None, weights=None,
               quantiles=(0.05, 0.95), height=None,
               width=None) -> "_go.Figure":
@@ -2278,3 +2384,60 @@ class Interactive(_base.Selection):
         return self._finish(figure, title=label, height=height or 620,
                             width=width or 640, showlegend=False,
                             barmode="overlay")
+
+
+def contact_graph(graph: "_data.ContactGraph", min_count: int = 1,
+                  palette=None, height=None, width=None) -> "_go.Figure":
+    """
+    A contact graph: which categories touch, and how often.
+
+    Each category is a node sized by its proportion; each pair the graph
+    allows is a line as wide as its count, labelled with it. Pairs counted
+    but not allowed -- seen under `min_count` times, or left out by hand --
+    are dashed in grey. The layout orders the categories round a circle by
+    the graph's Fiedler vector.
+
+    Usually reached as `ContactGraph.plot(backend="plotly")`.
+    """
+    layout = _prep.contact_graph(graph, min_count)
+    labels, xy = layout["labels"], layout["xy"]
+    counts = [e[2] for e in layout["edges"] if e[3]] or [1]
+    widest = max(max(counts), 1)
+
+    def color(i):
+        if isinstance(palette, dict):
+            return palette.get(labels[i], _style.color(i))
+        if palette is not None:
+            return palette[i % len(palette)]
+        return _style.color(i)
+
+    figure = _go.Figure()
+    for i, j, count, kept in layout["edges"]:
+        (x0, y0), (x1, y1) = xy[i], xy[j]
+        figure.add_trace(_go.Scatter(
+            x=[x0, x1], y=[y0, y1], mode="lines", showlegend=False,
+            hoverinfo="skip",
+            line={"color": "#4d4d4d" if kept else _style.MISSING_COLOR,
+                  "dash": "solid" if kept else "dash",
+                  "width": 1.0 + 5.0 * count / widest if kept else 1.0}))
+        if count:
+            figure.add_annotation(x=0.5 * (x0 + x1), y=0.5 * (y0 + y1),
+                                  text=str(count), showarrow=False,
+                                  bgcolor="rgba(255,255,255,0.7)")
+    size = 18 + 40 * layout["size"] / max(layout["size"].max(), 1e-12)
+    figure.add_trace(_go.Scatter(
+        x=xy[:, 0], y=xy[:, 1], mode="markers+text", showlegend=False,
+        text=["%s %.0f%%" % (label, 100 * share)
+              for label, share in zip(labels, layout["size"])],
+        textposition="top center",
+        marker={"size": size, "color": [color(i) for i in range(len(labels))],
+                "line": {"color": "white", "width": 1}},
+        hovertemplate="%{text}<extra></extra>"))
+    figure.update_xaxes(visible=False, range=[-1.6, 1.6])
+    figure.update_yaxes(visible=False, range=[-1.6, 1.6], scaleanchor="x")
+    figure.update_layout(
+        template=_style.TEMPLATE, height=height or 520, width=width or 520,
+        title_text="contact graph: %d categories, %d contacts%s"
+                   % (len(labels), sum(e[3] for e in layout["edges"]),
+                      "" if graph.is_chordal() else " (not chordal)"))
+    return figure
