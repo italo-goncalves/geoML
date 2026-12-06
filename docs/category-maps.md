@@ -304,6 +304,33 @@ printed in this stage are the soft rule at the trained sharpness over 64
 draws, not the shares; they wandered 0.03 from the proportions while the
 hard shares did not.
 
+### Stage 5: Thalanga East
+
+29 257 rows in 599 holes (`docs/benchmarks/category_maps_thalanga.py`,
+internal use only). The contact graph from the points along each hole is
+**complete**: Other-HV 259, Other-FV 512, Other-OH 180, HV-FV 117, HV-OH
+320, FV-OH 593, so no edge was dropped and the data realize no forbidden
+contact. The builder made a nested threshold map,
+`Other | (HV | (FV | OH))`: three latents, each group meeting the whole of
+the next, which is every pair. This is a speed and accuracy check, not a
+contact check. Both models on the project's "Added trend" tree (1000
+inducing points in 10 experts, a GPWalk of five steps), `set_seed(1068701532)`,
+200 epochs `train_by_expert`, five hole-grouped folds of 50 epochs each,
+25 realizations, run side by side on the CPU.
+
+| likelihood | accuracy | log score | Brier | train s | grid s | CV s |
+|---|---|---|---|---|---|---|
+| `HierarchicalGaussianIndicator(bias=True)` | 0.551 | -1.162 | 0.564 | 12 035 | 1 120 | 11 909 |
+| `CategoryMapIndicator` (built) | 0.647 | -1.006 | 0.502 | 11 670 | 770 | 11 992 |
+
+Out-of-fold scores of the probabilities. The map is ahead on all three by a
+wide margin, on one start and one fold assignment; it reads three latents
+against the indicator's four, which is the grid's 31% shorter prediction.
+Forbidden contacts are zero for both, in the holes and on the grid, as a
+complete graph makes them. Both cross-validations logged that XLA could not
+compile the fold model's prediction (a realization axis of 5 where 25 was
+expected) and fell back to the plain graph; the scores are unaffected.
+
 ## Left out
 
 - Trained thresholds under a Dirichlet prior (the research's runs with it
