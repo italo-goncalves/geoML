@@ -2048,7 +2048,12 @@ class VGPNetwork(_GPModel):
                 + _np.array([where[r] for r in rows])
 
         seed = int(self.options.seed)
+        retrace = False
         try:
+            for i, _, _ in targets:
+                retrace = self.likelihoods[i].em_training(True) or retrace
+            if retrace:
+                self._forget_steps()
             weight = _np.ones(self.y.shape[0])
             weight[_np.concatenate([positions(completed, k)
                                     for k in range(n_imp)])] = 1.0 / n_imp
@@ -2084,10 +2089,21 @@ class VGPNetwork(_GPModel):
                 if callback is not None:
                     callback(cycle, self)
         finally:
+            for i, _, _ in targets:
+                self.likelihoods[i].em_training(False)
+            if retrace:
+                self._forget_steps()
             if n_imp > 1:
                 self._set_data(data)
             self.y, self.has_value, self.censoring = saved
             self.total_data.assign(float(_np.sum(self.has_value)))
+
+    def _forget_steps(self):
+        """Drops the traced training steps, which a likelihood that scores
+        its rows another way needs built again."""
+        self._step = None
+        self._by_expert = None
+        self.__dict__.pop("_expert_steps", None)
 
     def _reset_optimizer(self):
         """Zero the optimizer's memory in place -- its moment estimates and

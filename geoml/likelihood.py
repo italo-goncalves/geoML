@@ -426,6 +426,13 @@ class _Likelihood(_gpr.Parametric):
         draws `f` of the latent at them (`(len(state.rows), size)`)."""
         return state.complete(f, rng, sweeps=sweeps)
 
+    def em_training(self, completed):
+        """Told when the M-steps begin (True) and end (False). Returns
+        whether `log_lik` changes with it, so that the traced steps are
+        built again; most likelihoods score completed rows as they score
+        any."""
+        return False
+
     def __init__(self, size: int):
         super().__init__()
         self._size = size
@@ -3599,6 +3606,12 @@ def _simplex_and_links(warping):
             "or ScaledSimplex, which is what puts a zero at a threshold; "
             "it starts with %s" % type(first).__name__)
     for link in rest:
+        if not isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
+                and not link.elementwise and link.size_in is not None \
+                and link.size_in == link.size_out:
+            # a link that mixes the parts trains by stochastic EM, which
+            # needs it only to be invertible
+            continue
         if isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
                 or not link.elementwise \
                 or not getattr(link, "_WHOLE_LINE", False):
@@ -3607,8 +3620,9 @@ def _simplex_and_links(warping):
                 "increasing links that act on each part alone and are "
                 "defined on the whole line (ZScore, Center, Scale, "
                 "SinhArcsinh, YeoJohnson, Arcsinh, Spline): the integral "
-                "over the row's shift evaluates them at any latent value. "
-                "%s is not one" % type(link).__name__)
+                "over the row's shift evaluates them at any latent value -- "
+                "or links that mix every part into as many, which train by "
+                "train_sem. %s is neither" % type(link).__name__)
     return first, rest
 
 
@@ -3701,8 +3715,10 @@ class CensoredSimplex(Gaussian):
     _PARTIAL_ROWS = True
 
     # its zeros have no data-space value to stand for, so it completes at
-    # the latent row instead (stage 8 of `docs/censoring-and-em.md`)
-    _EM_COMPLETES = False
+    # the latent row after the simplex warping instead, and the M-step
+    # trains the links and the noise on the completed rows (stage 8 of
+    # `docs/censoring-and-em.md`)
+    _EM_COMPLETES = True
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
                  max_hidden: int = 3):
@@ -3710,9 +3726,42 @@ class CensoredSimplex(Gaussian):
         self._simplex, self._links = _simplex_and_links(warping)
         self.max_hidden = int(max_hidden)
         self._rule = _censored.Rule()
+        self._completed = False
+        self._chain = None
+
+    @property
+    def _mixes(self):
+        """Whether a link after the simplex warping mixes the parts, which
+        only stochastic EM trains."""
+        return not all(link.elementwise for link in self._links)
+
+    @property
+    def _links_chain(self):
+        """The links after the simplex warping as one warping: what the
+        completed rows are scored through."""
+        if self._chain is None:
+            self._chain = _warp.ChainedWarping(*self._links) if self._links \
+                else _warp.Identity(self.size)
+        return self._chain
+
+    def em_exact(self):
+        return not self._mixes
+
+    def em_start(self, y, has_value, censoring):
+        import geoml.stats.censored_sem as _sem
+        return _sem.SimplexCompletion(self, y, has_value)
+
+    def em_training(self, completed):
+        """Puts `log_lik` on the completed latent rows, or back on the
+        compositions. Returns True: the traced steps read the switch."""
+        self._completed = bool(completed)
+        return True
 
     def _scored_rows(self, has_value):
         held = _np.asarray(has_value) == 1.0
+        if self._mixes:
+            # stochastic EM completes every row holding a part
+            return _np.any(held, axis=1)
         return _np.any(held, axis=1) \
             & (_np.sum(~held, axis=1) <= self.max_hidden)
 
@@ -3761,6 +3810,21 @@ class CensoredSimplex(Gaussian):
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
                 latent_gaussian=True, **kwargs):
+        if self._completed:
+            # the M-step of stochastic EM: `y` holds completed latent rows,
+            # a Gaussian's measurements under the links alone
+            full = self.warping
+            self.warping = self._links_chain
+            try:
+                return Gaussian.log_lik(
+                    self, mu, var, y, has_value, samples,
+                    latent_gaussian=latent_gaussian)
+            finally:
+                self.warping = full
+        if self._mixes:
+            raise ValueError(
+                "CensoredSimplex with links that mix the parts trains only "
+                "by train_sem: its rows cannot be scored exactly")
         if samples is None or isinstance(samples, int):
             raise ValueError(
                 "CensoredSimplex trains on the latent realizations, which "

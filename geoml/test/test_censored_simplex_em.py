@@ -1,0 +1,224 @@
+# geoML - machine learning models for geospatial data
+# Copyright (C) 2026  Ítalo Gomes Gonçalves
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""`CensoredSimplex` trained by stochastic EM (stage 8 of
+`docs/censoring-and-em.md`).
+
+The completion is checked against brute force: latent rows drawn from the
+model, pushed through the warping, and kept where they reproduce the
+observed composition -- an exact zero exactly, a positive part within a
+narrow window. The completed rows must have their distribution, for a
+remainder shared by missing parts, for zeros, for both, for nothing left,
+and through links that mix the parts. Then the model: the links that mix
+are taken and refused by the exact route, the driver trains on completed
+rows and puts the compositions back, and an elementwise chain is left to
+the exact route unless forced.
+"""
+import warnings
+
+import numpy as np
+import pytest
+import tensorflow as tf
+
+import geoml
+import geoml.likelihood as lk
+import geoml.warping as wp
+from geoml.stats.censored_sem import SimplexCompletion
+
+D = 3
+SCALE = np.array([[0.5, 0.3, 0.2]])
+SD = np.array([0.5, 0.6, 0.7])
+
+ROWS = {
+    "missing": [0.4, np.nan, np.nan],
+    "zero": [0.6, 0.4, 0.0],
+    "zero_missing": [0.4, 0.0, np.nan],
+    "nothing_left": [1.0, np.nan, np.nan],
+}
+
+
+def _likelihood(alpha, mixing=False):
+    geoml.set_seed(3)
+    if alpha < 1:
+        simplex = wp.PowerSimplex(D, alpha=alpha)
+    else:
+        simplex = wp.ScaledSimplex(D)
+    simplex.scale = tf.constant(SCALE, tf.float64)
+    if mixing:
+        rotation = wp.Rotation(D, fixed=True)
+        rotation.initialize(
+            np.random.default_rng(0).standard_t(3, (300, D)))
+        warping = wp.ChainedWarping(
+            simplex, wp.SinhArcsinh(D, skewness=0.4, tailweight=1.3),
+            rotation)
+    else:
+        warping = simplex
+    likelihood = lk.CensoredSimplex(warping)
+    likelihood.parameters["noise"].set_value((SD ** 2)[None, :, None])
+    return likelihood
+
+
+def _brute_force(likelihood, row, f, n=1_500_000, window=0.01):
+    rng = np.random.default_rng(5)
+    z = f + SD * rng.standard_normal((n, D))
+    w = likelihood._links_chain.backward(tf.constant(z, tf.float64)).numpy()
+    x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
+    keep = np.ones(n, bool)
+    for k, v in enumerate(row):
+        if np.isnan(v):
+            continue
+        if v in (0.0, 1.0):
+            keep &= x[:, k] == v
+        else:
+            keep &= np.abs(x[:, k] - v) < window
+    return w[keep], x[keep]
+
+
+def _completed(likelihood, row, f, chains=3000, sweeps=300):
+    row = np.asarray(row)
+    state = SimplexCompletion(
+        likelihood, np.tile(np.nan_to_num(row), (chains, 1)),
+        np.tile(np.isfinite(row) * 1.0, (chains, 1)))
+    w = state.complete(np.tile(f, (chains, 1)), np.random.default_rng(1),
+                       sweeps=sweeps)
+    x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
+    return w, x
+
+
+@pytest.mark.parametrize("alpha, mixing, case, f", [
+    (1.0, False, "missing", [0.3, -0.1, -0.4]),
+    (1.0, False, "zero", [0.3, -0.1, -0.4]),
+    (1.0, False, "nothing_left", [0.3, -0.1, -0.4]),
+    (1.0, False, "zero_missing", [0.0, -1.0, 1.0]),
+    (0.5, False, "missing", [0.3, -0.1, -0.4]),
+    (0.5, False, "zero", [0.3, -0.1, -0.4]),
+    (0.5, True, "missing", [0.3, -0.1, -0.4]),
+])
+def test_the_completed_rows_are_the_brute_force_ones(alpha, mixing, case, f):
+    likelihood = _likelihood(alpha, mixing)
+    row = ROWS[case]
+    # zeros are rarer at a power of one half
+    w_ref, x_ref = _brute_force(likelihood, row, np.asarray(f),
+                                n=5_000_000 if alpha < 1 else 1_500_000)
+    assert len(w_ref) > 2000
+    w, x = _completed(likelihood, row, np.asarray(f))
+    error = np.sqrt(w_ref.var(0) / len(w_ref) + w.var(0) / len(w))
+    assert np.all(np.abs(w.mean(0) - w_ref.mean(0)) < 4 * error)
+    assert np.all(np.abs(w.std(0) / w_ref.std(0) - 1) < 0.1)
+    # what the parts not assayed come back as, to within the window the
+    # brute force keeps a positive part in
+    missing = np.isnan(row)
+    error = np.sqrt(x_ref.var(0) / len(x_ref) + x.var(0) / len(x)) + 2.5e-4
+    assert np.all(np.abs(x.mean(0) - x_ref.mean(0))[missing]
+                  < 4 * error[missing])
+
+
+def test_a_completed_row_reproduces_what_was_observed():
+    likelihood = _likelihood(0.5)
+    y = np.array([[0.4, 0.0, 0.6], [0.4, 0.0, 0.0], [0.5, 0.2, 0.0],
+                  [1.0, 0.0, 0.0]])
+    has_value = np.array([[1, 1, 1], [1, 1, 0], [1, 0, 0], [1, 0, 0]],
+                         dtype=float)
+    state = SimplexCompletion(likelihood, y, has_value)
+    w = state.complete(np.zeros((4, D)), np.random.default_rng(0),
+                       sweeps=20)
+    x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
+    held = has_value == 1
+    np.testing.assert_allclose(x[held], y[held], atol=1e-8)
+    # the parts not assayed take what the observed ones leave
+    np.testing.assert_allclose(x.sum(1), 1.0, atol=1e-8)
+    assert x[2, 1] + x[2, 2] == pytest.approx(0.5, abs=1e-8)
+    assert x[3, 1] == x[3, 2] == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# in a model
+# --------------------------------------------------------------------------- #
+def _fractions(n, seed):
+    rng = np.random.default_rng(seed)
+    coords = rng.uniform(0.0, 100.0, (n, 2))
+    d2 = ((coords[:, None] - coords[None]) ** 2).sum(-1)
+    chol = np.linalg.cholesky(np.exp(-d2 / (2 * 25.0 ** 2))
+                              + 1e-6 * np.eye(n))
+    latent = chol @ rng.standard_normal((n, D)) \
+        + 0.6 * rng.standard_normal((n, D))
+    warping = wp.PowerSimplex(D, alpha=0.5)
+    warping.scale = tf.constant(SCALE, tf.float64)
+    x = warping.backward(tf.constant(latent, tf.float64)).numpy()
+    x[x < 1e-12] = 0.0
+    x[:5, 1] = np.nan
+    x[5:8, 1:] = np.nan
+    return coords, x
+
+
+def _model(links):
+    coords, x = _fractions(60, 2)
+    point = geoml.data.PointData.from_array(coords, ["x", "y"])
+    point.add_mass_fraction_variable("m", list("abc"), x)
+    inducing = geoml.data.PointData.from_array(
+        np.random.default_rng(1).uniform(0.0, 100.0, (10, 2)), ["x", "y"])
+    geoml.set_seed(1234)
+    gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
+        inducing, transform=geoml.transform.Isotropic(30.0)), size=D)
+    likelihood = lk.CensoredSimplex(wp.ChainedWarping(
+        wp.PowerSimplex(D, alpha=0.5), *links))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = geoml.models.VGPNetwork(
+            point, "m", likelihood, gp,
+            options=geoml.models.GPOptions(verbose=False,
+                                           training_samples=8))
+    return model
+
+
+def test_links_that_mix_are_taken_and_the_exact_route_refuses_them():
+    model = _model([wp.ZScore(D), wp.RobustPCA(D)])
+    assert not model.likelihoods[0].em_exact()
+    # every row holding a part is kept, however many it misses
+    assert (model.has_value[5:8, 0] == 1).all()
+    with pytest.raises(ValueError, match="train_sem"):
+        model.train_full(2)
+
+
+def test_stochastic_em_trains_on_completed_rows_and_puts_them_back():
+    model = _model([wp.ZScore(D), wp.RobustPCA(D)])
+    y, has_value = model.y.copy(), model.has_value.copy()
+    seen = []
+
+    def callback(cycle, m):
+        seen.append((m.y.copy(), m.has_value.copy()))
+
+    model._stochastic_em(3, 10, callback=callback)
+    log = np.asarray(model.training_log)
+    assert len(log) == 30 and np.isfinite(log).all()
+    completed, weights = seen[-1]
+    assert np.isfinite(completed).all()
+    assert (weights[np.any(has_value > 0, axis=1)] == 1).all()
+    # the compositions are back, and with them the exact route's refusal
+    np.testing.assert_array_equal(model.y, y)
+    np.testing.assert_array_equal(model.has_value, has_value)
+    assert not model.likelihoods[0]._completed
+    with pytest.raises(ValueError, match="train_sem"):
+        model.train_full(1)
+
+
+def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():
+    model = _model([wp.ZScore(D)])
+    assert model.likelihoods[0].em_exact()
+    with pytest.raises(ValueError, match="no variable"):
+        model._stochastic_em(1, 2)
+    model._stochastic_em(2, 3, force=True)
+    model.train_full(2)
+    assert np.isfinite(model.training_log).all()
