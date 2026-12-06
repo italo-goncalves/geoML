@@ -1903,7 +1903,7 @@ class VGPNetwork(_GPModel):
                     f"entr{'y' if _np.sum(c_v != 0) == 1 else 'ies'} cannot "
                     f"be scored by {type(lik).__name__}, which needs a "
                     f"warping that keeps the components apart; the model "
-                    f"leaves them out")
+                    f"leaves them out{_completed_by_sem(lik)}")
                 h_v = _np.where(c_v != 0, 0.0, h_v)
                 c_v = _np.zeros_like(c_v)
             y_v, h_v = _whole_rows(v, lik, y_v, h_v)
@@ -5248,6 +5248,16 @@ def _censoring_codes(variable):
     return _np.zeros([variable.coordinates.n_data, variable.length])
 
 
+def _completed_by_sem(likelihood):
+    """What a leave-out warning adds where stochastic EM would keep the
+    rows."""
+    if not likelihood._EM_COMPLETES:
+        return ""
+    if likelihood.em_exact():
+        return " -- train_sem(force=True) completes them instead"
+    return " -- train_sem completes them instead"
+
+
 def _whole_rows(name, likelihood, y, has_value):
     """`y` and `has_value` with every row `likelihood` cannot score left
     out.
@@ -5267,7 +5277,7 @@ def _whole_rows(name, likelihood, y, has_value):
     warnings.warn(
         f"Variable {name!r}: {int(left.sum())} row(s) cannot be scored by "
         f"{type(likelihood).__name__}, as {likelihood._unscored()}; the "
-        f"model leaves them out")
+        f"model leaves them out{_completed_by_sem(likelihood)}")
     y = _np.where(left[:, None], 1.0, y)
     has_value = _np.where(left[:, None], 0.0, has_value)
     return y, has_value
