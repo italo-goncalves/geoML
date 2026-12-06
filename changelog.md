@@ -38,8 +38,17 @@ Every trainer carries the codes (`train_full`, `train_svi`,
 `train_by_expert`, `cross_validate`); a variable with nothing censored and
 no partial row trains as it did, bit for bit. A likelihood that mixes its
 columns, or any other kind, leaves the censored entries out with a
-warning, and the warpings start from the complete rows with no limit
-among them. `EpsilonInsensitive` and `Huber` noise gained log-space CDFs,
+warning. The parametric links' starts read the limits: `BoxCox`,
+`YeoJohnson`, `Arcsinh` and `SinhArcsinh` profile a Gaussian fit in which
+each censored entry scores its side of the transformed limit, and
+`ZScore` takes that fit's mean and spread; every other link starts from
+the rows with nothing censored, and past a link that mixes the columns no
+limit goes on. Started from its values alone, Walker's V censored at its
+median put the Box-Cox exponent on its bound at zero and training never
+left it (CRPS on the exhaustive grid 139 against 128 for substituting half
+the limit); read with its limits, the exponent starts at 0.97 (0.55 on the
+uncensored values) and the CRPS is 101.5, against 96 on the uncensored
+values. `EpsilonInsensitive` and `Huber` noise gained log-space CDFs,
 and a scalar `Mixture` its probabilities.
 * **A censored entry is scored as a limit, not a value.** The PITs,
 `cross_validate`'s and `score_measurements`' scores, `conformalize`,

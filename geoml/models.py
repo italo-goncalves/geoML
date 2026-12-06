@@ -42,6 +42,7 @@ import geoml
 import contextlib as _contextlib
 import dataclasses as _dataclasses
 import hashlib as _hashlib
+import inspect as _inspect
 import numpy as _np
 import pandas as _pd
 import scipy.spatial as _spatial
@@ -1230,14 +1231,21 @@ class VGPNetwork(_GPModel):
         for i, v in enumerate(self.variables):
             self.likelihoods[i]._bind(data.variables[v])
             y, has_value = data.variables[v].get_measurements()
-            # the complete rows, with no limit among them: a warping starts
-            # from values, and a limit is not one
-            has_value = _np.all(has_value == 1.0, axis=1) \
-                & ~_np.any(_censoring_codes(data.variables[v]) != 0, axis=1)
+            codes = _censoring_codes(data.variables[v])
+            # the complete rows; a limit is not a value, so it goes only to
+            # a likelihood whose start reads it with its side
+            has_value = _np.all(has_value == 1.0, axis=1)
+            reads = "censoring" in _inspect.signature(
+                self.likelihoods[i].initialize).parameters
+            if not reads:
+                has_value = has_value & ~_np.any(codes != 0, axis=1)
+            extra = {"censoring": codes[has_value]} \
+                if reads and _np.any(codes[has_value] != 0) else {}
             y = y[has_value, :]
             try:
                 self.likelihoods[i].initialize(
-                    y, weights=None if stored is None else stored[has_value])
+                    y, weights=None if stored is None else stored[has_value],
+                    **extra)
             except _warp.DomainError as error:
                 raise _warp.DomainError(
                     f"Variable {v!r}{_data_column(self.likelihoods[i], error, data.variables[v])}: {error}",

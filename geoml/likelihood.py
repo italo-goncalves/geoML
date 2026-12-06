@@ -910,8 +910,12 @@ class _ContinuousLikelihood(_Likelihood):
     def data_size(self) -> int:
         return self.warping.size_in
 
-    def initialize(self, y, weights=None):
-        self.warping.initialize(y, weights)
+    def initialize(self, y, weights=None, censoring=None):
+        # a censored entry's number is a limit: the links whose start can
+        # read one get the codes, the rest start from the uncensored rows
+        _warp._initialize_link(self.warping, y, weights, censoring)
+        if censoring is not None:
+            y = _np.asarray(y)[~_np.any(_np.asarray(censoring) != 0, axis=1)]
         _warn_log_tail(self, y)
 
     def _column_quadrature(self):

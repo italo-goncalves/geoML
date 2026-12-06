@@ -236,14 +236,87 @@ def test_the_model_scores_a_censored_variable_column_by_column():
     model = _model(point)
     assert model._per_column == [True]
     np.testing.assert_array_equal(model.censoring[:, 0], -(below * 1.0))
-    # the warping started from the values, not the limits
-    values = np.asarray(point.variables["V"].measurements.values)[~below]
-    shift = model.likelihoods[0].warping.warpings[0]
+    # the warping started from the whole column, each limit scored on its
+    # side: the ZScore's mean is the censored fit's, below the values'
+    held = np.asarray(point.variables["Vc"].measurements.values, float)
+    box = model.likelihoods[0].warping.warpings[0]
     z = model.likelihoods[0].warping.warpings[1]
-    start = shift.forward(_t(values[:, None]))[0].numpy().ravel()
-    np.testing.assert_allclose(
-        z.parameters["mean"].get_value().numpy().ravel(), start.mean(),
-        rtol=1e-10)
+    start = box.forward(_t(held[:, None]))[0].numpy().ravel()
+    w = np.full(len(held), 1.0 / len(held))
+    _, mean, _ = wp._censored_normal(start, w, -(below * 1.0))
+    started = z.parameters["mean"].get_value().numpy().ravel()[0]
+    np.testing.assert_allclose(started, mean, rtol=1e-6)
+    assert started < start[~below].mean()
+
+
+# --------------------------------------------------------------------------- #
+# the warping's start
+# --------------------------------------------------------------------------- #
+def _censored_box_cox(n=2000, exponent=0.5, fraction=0.5, seed=0):
+    """Values Gaussian in the Box-Cox space of `exponent` (shift 1),
+    every one under the `fraction` quantile reported as the quantile, and
+    the values themselves."""
+    z = np.random.default_rng(seed).normal(6.0, 2.0, n)
+    base = 1.0 + exponent * z
+    x = base[base > 0] ** (1.0 / exponent) - 1.0
+    limit = np.quantile(x, fraction)
+    below = x < limit
+    return (np.where(below, limit, x)[:, None], -(below * 1.0)[:, None],
+            x[:, None])
+
+
+def test_the_box_cox_start_reads_the_limits():
+    """Censored at its median, a skewed column's upper half alone puts the
+    exponent on its bound at zero; read with its limits, the start lands
+    near the one the values themselves give."""
+    held, codes, values = _censored_box_cox()
+
+    def start(**censoring):
+        box = wp.BoxCox(1, shift=1.0)
+        box.initialize(**censoring)
+        return box.parameters["exponent"].get_value().numpy()[0]
+    told = start(x=held, censoring=codes)
+    blind = start(x=held[codes[:, 0] == 0])
+    full = start(x=values)
+    assert blind == 0.0
+    assert abs(told - full) < 0.15
+
+
+def test_the_zscore_start_reads_the_limits():
+    x = np.random.default_rng(1).normal(3.0, 2.0, (4000, 1))
+    limit = np.quantile(x, 0.4)
+    codes = -1.0 * (x < limit)
+    z = wp.ZScore(1)
+    z.initialize(np.where(codes < 0, limit, x), censoring=codes)
+    np.testing.assert_allclose(z.parameters["mean"].get_value().numpy(),
+                               x.mean(), rtol=0.03)
+    np.testing.assert_allclose(z.parameters["std"].get_value().numpy(),
+                               x.std(), rtol=0.03)
+
+
+def test_a_start_with_nothing_censored_is_the_old_start():
+    held, _, _ = _censored_box_cox(fraction=0.0)
+    one, two = wp.BoxCox(1, shift=1.0), wp.BoxCox(1, shift=1.0)
+    one.initialize(held)
+    wp._initialize_link(two, held, censoring=np.zeros_like(held))
+    assert one.parameters["exponent"].get_value().numpy()[0] == \
+        two.parameters["exponent"].get_value().numpy()[0]
+
+
+def test_past_a_mixing_link_the_start_takes_the_uncensored_rows():
+    rng = np.random.default_rng(2)
+    x = np.exp(rng.multivariate_normal([1.0, 0.0], [[1, 0.5], [0.5, 1]], 300))
+    codes = np.zeros_like(x)
+    codes[:40, 0] = -1
+    chain = wp.ChainedWarping(wp.Log(2), wp.PCA(2), wp.ZScore(2))
+    chain.initialize(x, censoring=codes)
+    reference = wp.ChainedWarping(wp.Log(2), wp.PCA(2), wp.ZScore(2))
+    reference.initialize(x[40:])
+    for a, b in zip(chain.warpings[1:], reference.warpings[1:]):
+        for name in a.parameters:
+            np.testing.assert_allclose(
+                a.parameters[name].get_value().numpy(),
+                b.parameters[name].get_value().numpy(), atol=1e-10)
 
 
 def test_a_variable_with_nothing_censored_trains_as_it_did():

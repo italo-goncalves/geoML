@@ -46,7 +46,10 @@ import geoml.stats.random as _rnd
 import numpy as _np
 import tensorflow as _tf
 import tensorflow_probability as _tfp
+import inspect as _inspect
 import warnings as _warnings
+import scipy.optimize as _so
+import scipy.special as _sp
 
 from scipy.special import ndtri as _ndtri
 from sklearn.covariance import MinCovDet as _MCD
@@ -712,7 +715,7 @@ class ZScore(_Warping):
             lo, hi = _weighted_quantiles(x, self._ROBUST_QUANTILES, weights)
         return _np.clip(x, lo, hi)
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         fit = self._trusted(x, weights)
         if weights is None:
             mean = _np.mean(fit, axis=0)
@@ -723,6 +726,17 @@ class ZScore(_Warping):
             mean = (share * fit).sum(axis=0) / share.sum()
             std = _np.sqrt(
                 (share * (fit - mean) ** 2).sum(axis=0) / share.sum())
+        if censoring is not None:
+            # a censored entry is a limit: the moments of a normal fitted
+            # with each limit's side scored, column by column
+            w = _np.ones(len(fit)) if weights is None \
+                else _np.asarray(weights, dtype=float).ravel()
+            for i in range(fit.shape[1]):
+                side = _np.asarray(censoring, dtype=float)[:, i]
+                if _np.any(side != 0):
+                    _, mean[i], std[i] = _censored_normal(
+                        _np.asarray(fit, dtype=float)[:, i], w / w.sum(),
+                        side)
 
         if not self.parameters["mean"].fixed:
             self.parameters["mean"].set_value(mean)
@@ -936,7 +950,35 @@ class Scale(ZScore):
         return x * std
 
 
-def _profile_start(x, weights, candidates, transform, log_jacobian):
+def _censored_normal(z, w, side):
+    """The weighted Gaussian fit of a column some of whose entries are
+    censored: `(log-likelihood, mean, sd)`.
+
+    An entry with `side` 0 is a value; -1 says the value lies below the
+    number held, +1 above it, and scores the probability of that side.
+    Maximized over the mean and the log of the sd from the values' moments.
+    """
+    values = side == 0
+    sign = _np.where(side < 0, 1.0, -1.0)
+
+    def nll(p):
+        mean, sd = p[0], _np.exp(p[1])
+        r = (z - mean) / sd
+        dens = _np.where(values, -0.5 * r ** 2 - p[1],
+                         _sp.log_ndtr(sign * r))
+        return -(w * dens).sum()
+
+    centre = (w[values] * z[values]).sum() / w[values].sum()
+    spread = _np.sqrt((w[values] * (z[values] - centre) ** 2).sum()
+                      / w[values].sum())
+    fit = _so.minimize(nll, [centre, _np.log(spread or 1.0)],
+                       method="Nelder-Mead",
+                       options={"xatol": 1e-8, "fatol": 1e-10})
+    return -fit.fun, fit.x[0], float(_np.exp(fit.x[1]))
+
+
+def _profile_start(x, weights, candidates, transform, log_jacobian,
+                   side=None):
     """The candidate that makes a transformed column most Gaussian.
 
     Box and Cox's criterion: the Gaussian log-likelihood of the transformed
@@ -944,11 +986,22 @@ def _profile_start(x, weights, candidates, transform, log_jacobian):
     of the transform -- on declustering weights where given. Every
     parametric link below takes its data-dependent start from it; training
     refines the value from there.
+
+    With `side` (a censoring code per value: -1 below the number held, +1
+    above it) the censored entries score the probability of their side of
+    the transformed limit and carry no Jacobian, so the start reads the
+    whole column; started on the values alone, a column censored at its
+    median looks like its upper half and the start lands on a bound
+    training does not leave (`docs/censoring-and-em.md`, E1). The
+    transform must keep the order.
     """
     x = _np.asarray(x, dtype=float).ravel()
     w = _np.ones_like(x) if weights is None \
         else _np.asarray(weights, dtype=float).ravel()
     w = w / w.sum()
+    censored = side is not None and _np.any(_np.asarray(side) != 0)
+    if censored:
+        side = _np.asarray(side, dtype=float).ravel()
     best, best_value = candidates[0], -_np.inf
     for candidate in candidates:
         with _np.errstate(all="ignore"):
@@ -956,14 +1009,45 @@ def _profile_start(x, weights, candidates, transform, log_jacobian):
             jac = log_jacobian(x, candidate)
         if not (_np.all(_np.isfinite(z)) and _np.all(_np.isfinite(jac))):
             continue
-        mean = (w * z).sum()
-        var = (w * (z - mean) ** 2).sum()
-        if not var > 0:
-            continue
-        value = -0.5 * _np.log(var) + (w * jac).sum()
+        if censored:
+            value = _censored_normal(z, w, side)[0] \
+                + (w * _np.where(side == 0, jac, 0.0)).sum()
+            if not _np.isfinite(value):
+                continue
+        else:
+            mean = (w * z).sum()
+            var = (w * (z - mean) ** 2).sum()
+            if not var > 0:
+                continue
+            value = -0.5 * _np.log(var) + (w * jac).sum()
         if value > best_value:
             best, best_value = candidate, value
     return best
+
+
+def _initialize_link(link, x, weights=None, censoring=None):
+    """`link.initialize` on rows some of whose entries may be censored.
+
+    A link whose start reads censoring codes (`censoring` in its
+    `initialize`) gets them; any other starts from the rows with nothing
+    censored, as it always did. Returns every row transformed, a censored
+    entry's limit with it, which is what the next link of a chain starts
+    from: an elementwise link keeps the order, so a limit stays a limit
+    on the same side. Past a link that mixes the columns it does not, and
+    only the uncensored rows go on, with no codes.
+    """
+    x = _np.asarray(x, dtype=float)
+    if censoring is None or not _np.any(_np.asarray(censoring) != 0):
+        return link.initialize(x, weights)
+    censoring = _np.asarray(censoring, dtype=float)
+    if "censoring" in _inspect.signature(link.initialize).parameters:
+        out = link.initialize(x, weights, censoring=censoring)
+    else:
+        clean = ~_np.any(censoring != 0, axis=1)
+        link.initialize(x[clean],
+                        None if weights is None else weights[clean])
+        out = link.forward(x)[0]
+    return _np.asarray(out, dtype=float)
 
 
 def _power_np(u, lam):
@@ -1128,7 +1212,7 @@ class BoxCox(_Warping):
         upper, at, slope = tangent
         return _tf.where(x > at, upper + (x - at) / slope, back)
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         x = _np.asarray(x, dtype=float)
         if self.shift is None:
             shifts = []
@@ -1145,7 +1229,8 @@ class BoxCox(_Warping):
             _profile_start(
                 x[:, i], weights, self._GRID,
                 lambda v, c, s=shift: _power_np(_np.log(v + s), c),
-                lambda v, c, s=shift: (c - 1.0) * _np.log(v + s))
+                lambda v, c, s=shift: (c - 1.0) * _np.log(v + s),
+                side=None if censoring is None else censoring[:, i])
             for i, shift in enumerate(shifts)]
         if not self.parameters["exponent"].fixed:
             self.parameters["exponent"].set_value(_np.array(starts))
@@ -1233,11 +1318,13 @@ class YeoJohnson(_Warping):
         return _np.where(v >= 0, (c - 1.0) * _np.log1p(_np.maximum(v, 0)),
                          (1.0 - c) * _np.log1p(_np.maximum(-v, 0)))
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         x = _np.asarray(x, dtype=float)
         starts = [
             _profile_start(x[:, i], weights, self._GRID,
-                           self._forward_np, self._log_jacobian_np)
+                           self._forward_np, self._log_jacobian_np,
+                           side=None if censoring is None
+                           else censoring[:, i])
             for i in range(self.size_in)]
         if not self.parameters["exponent"].fixed:
             self.parameters["exponent"].set_value(_np.array(starts))
@@ -1291,7 +1378,7 @@ class Arcsinh(_Warping):
         scale = self.parameters["scale"].get_value()[None, :]
         return scale * _tf.sinh(x)
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         x = _np.asarray(x, dtype=float)
         starts = []
         for i in range(self.size_in):
@@ -1299,7 +1386,8 @@ class Arcsinh(_Warping):
             starts.append(_profile_start(
                 x[:, i], weights, spread * _np.logspace(-2.0, 2.0, 81),
                 lambda v, c: _np.arcsinh(v / c),
-                lambda v, c: -0.5 * _np.log(v ** 2 + c ** 2)))
+                lambda v, c: -0.5 * _np.log(v ** 2 + c ** 2),
+                side=None if censoring is None else censoring[:, i]))
         if not self.parameters["scale"].fixed:
             self.parameters["scale"].set_value(_np.array(starts))
         return super().initialize(x, weights)
@@ -1375,12 +1463,14 @@ class SinhArcsinh(_Warping):
         return (_np.log(tail) + inner - _np.log(2.0) + _np.log1p(_np.exp(-2.0 * inner))
                 - 0.5 * _np.log1p(v ** 2))
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         x = _np.asarray(x, dtype=float)
         candidates = [(e, d) for e in self._SKEW_GRID for d in self._TAIL_GRID]
         starts = [
             _profile_start(x[:, i], weights, candidates,
-                           self._forward_np, self._log_jacobian_np)
+                           self._forward_np, self._log_jacobian_np,
+                           side=None if censoring is None
+                           else censoring[:, i])
             for i in range(self.size_in)]
         if not self.parameters["skewness"].fixed:
             self.parameters["skewness"].set_value(
@@ -1453,9 +1543,15 @@ class ChainedWarping(_Warping):
             x = wp.backward(x)
         return x
 
-    def initialize(self, x, weights=None):
+    def initialize(self, x, weights=None, censoring=None):
         for wp in self.warpings:
-            x = wp.initialize(x, weights)
+            x = _initialize_link(wp, x, weights, censoring)
+            if censoring is not None and not wp.elementwise:
+                # a limit means nothing past a link that mixes the columns
+                clean = ~_np.any(_np.asarray(censoring) != 0, axis=1)
+                x, censoring = x[clean], None
+                weights = None if weights is None \
+                    else _np.asarray(weights)[clean]
         return x
 
 
