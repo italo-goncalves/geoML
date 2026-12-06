@@ -2036,7 +2036,8 @@ class VGPNetwork(_GPModel):
         def positions(rows, copy):
             if copy == 0:
                 return rows
-            return n + (copy - 1) * completed.size                 + _np.array([where[r] for r in rows])
+            return n + (copy - 1) * completed.size \
+                + _np.array([where[r] for r in rows])
 
         seed = int(self.options.seed)
         try:
@@ -2055,7 +2056,8 @@ class VGPNetwork(_GPModel):
                     for k, state in enumerate(states):
                         pos = positions(state.rows, k)
                         at = [index[r] for r in pos]
-                        f = means[i][at] + _np.sqrt(variances[i][at])                             * rng.standard_normal(means[i][at].shape)
+                        f = means[i][at] + _np.sqrt(variances[i][at]) \
+                            * rng.standard_normal(means[i][at].shape)
                         values = self.likelihoods[i].em_complete(
                             state, f, rng, sweeps=sweeps)
                         self.y[pos, cols] = values
