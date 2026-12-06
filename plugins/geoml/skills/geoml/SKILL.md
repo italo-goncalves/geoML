@@ -454,7 +454,18 @@ The papers and the code name the same things differently.
   complete rows and says how many it left out. Compare such models by
   held-out scores: the censored bound is on a different measure. To look at such
   data, `pairs(power=...)` and `pca(power=...)` open it up by the same map
-  at a power above zero.
+  at a power above zero. Links after the simplex warping that mix the parts
+  (`RobustPCA`) are allowed, but then the model trains only by
+  `train_sem`.
+- **A value below detection is a limit, never a number to substitute.**
+  Give the variable its `censoring` codes (-1 below the number held, +1
+  above; drillhole tables parse `<0.01` and take `detection_limits=`), and
+  an elementwise chain scores them exactly with the usual trainers: on
+  Walker Lake, half the samples censored, half-the-limit substitution cost
+  a tenth of the CRPS and dropping them double. Under a warping that mixes
+  the columns the usual trainers leave censored entries and partial rows
+  out, and `model.train_sem` completes them by stochastic EM instead; the
+  catalogue's `train_sem` field on each likelihood says when it applies.
 - **A held-out score measured at sampled locations cannot speak for the
   ground between them.** A regular backbone of inducing points is there for
   the map, and a validation set from the same campaign cannot notice it.
