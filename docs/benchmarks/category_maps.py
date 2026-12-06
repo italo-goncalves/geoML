@@ -6,7 +6,8 @@ Fits the synthetic section of `geoml.datasets.contact_section` with
 and scores each on the 2 m grid: accuracy of the most probable category,
 mean log probability of the true one (lpd), the share of forbidden contacts
 between 4-neighbours in the realizations, and each category's share of
-latent space against the proportions.
+latent space under the prior, through the hard rule, against the
+proportions.
 
 Usage:
     python docs/benchmarks/category_maps.py MODEL [--seed S] [--iter N]
@@ -118,9 +119,12 @@ def main():
     if args.model != "categorical":
         out["map"] = geoml.data.describe_map(likelihood.category_map)
         prior = model.likelihoods[0]
-        p = np.exp(prior._category_log_probabilities(
-            np.zeros((1, prior.size)), np.ones((1, prior.size))).numpy())[0]
-        out["prior_shares"] = np.round(p, 4).tolist()
+        # each category's share of latent space under N(0, I), read
+        # through the hard rule the realizations use
+        f = np.random.default_rng(0).normal(size=(200_000, prior.size, 1))
+        won = prior._category_draws(f).numpy()[:, :, 0].argmax(1)
+        out["shares"] = np.round(np.bincount(won, minlength=4) / len(won),
+                                 4).tolist()
         out["proportions"] = np.round(prior.proportions, 4).tolist()
         out["sharpness"] = [
             float(np.exp(p.get_value().numpy()))

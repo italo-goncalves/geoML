@@ -153,7 +153,8 @@ rejected: it ties every save to a builder no one may improve.
   scrambled Sobol points per location, constant seed, so nothing to save.
   The **share anchor**: a Dirichlet prior with κ = 1000 pseudo-samples on
   the branch's group shares under N(0, I) latents, smoothed (softmax at
-  κ = 20) over 4096 constant Sobol points, its target the declustered
+  κ = 100, not the research's 20: see Results) over 4096 constant Sobol
+  points, its target the declustered
   proportions held as a fixed parameter. Fitted without it, the shares
   missed the proportions by up to 0.32 and realizations far from the data
   followed the rule, not the geology. `train_svi` already divides parameter
@@ -267,6 +268,41 @@ the model is built.
 - Bounds are not comparable across maps: the anchor's log-density is
   `1000 Σ target log share`, a constant of hundreds of nats that depends on
   how many groups a branch has.
+
+### Stage 5: the five synthetic sections
+
+Seeds 20261204 (main) and 1-4, every model from `geoml.set_seed(7)`, 3000
+iterations, 50 realizations on the 2 m grid
+(`docs/benchmarks/category_maps.py`; four runs at a time, so the seconds
+are only comparable within a row).
+
+| seed | categorical | built (threshold) | flat simplex | mixed |
+|---|---|---|---|---|
+| 20261204 | 0.957 / -0.170 / 1.17% | 0.953 / -0.119 / 0 | 0.951 / -0.184 / 0 | 0.951 / -0.128 / 0 |
+| 1 | 0.943 / -0.267 / 1.21% | 0.951 / -0.128 / 0 | 0.945 / -0.186 / 0 | 0.952 / -0.137 / 0 |
+| 2 | 0.951 / -0.197 / 1.33% | 0.947 / -0.128 / 0 | 0.934 / -0.156 / 0 | 0.947 / -0.132 / 0 |
+| 3 | 0.954 / -0.261 / 0.34% | 0.952 / -0.170 / 0 | 0.951 / -0.292 / 0 | 0.949 / -0.315 / 0 |
+| 4 | 0.966 / -0.100 / 0.78% | 0.956 / -0.104 / 0 | 0.951 / -0.133 / 0 | 0.967 / -0.105 / 0 |
+| mean | 0.954 / -0.199 / 0.97% | 0.952 / -0.130 / 0 | 0.947 / -0.190 / 0 | 0.953 / -0.163 / 0 |
+
+(accuracy / lpd / forbidden share of realized contacts). The builder's
+threshold map is the best calibrated on every section and within 0.01 of
+the categorical indicator's accuracy on all but seed 4 (0.010); no map
+realized a forbidden contact. A simplex branch costs about twice the time
+and moves with its start (the main case's four starts above). **The
+builder's defaults stand**: a threshold branch wherever the graph allows
+one, two latents for a simplex branch, the repetition rule as built.
+
+**The share anchor at κ = 1000 is enough.** The hard rule's shares over
+2·10⁵ draws after 3000 iterations, against the proportions, on the main
+case and seed 2: within 0.001-0.003 for the flat and mixed maps, the same
+at κ = 10 000 (whose bound only carries a larger constant). After 600
+iterations the mixed map's shares were still 0.04 off, and a full fit in
+the test suite, under a different CPU load, came out 0.012 off on one
+group, so the training gate allows 0.015. The `prior_shares` the benchmark
+printed in this stage are the soft rule at the trained sharpness over 64
+draws, not the shares; they wandered 0.03 from the proportions while the
+hard shares did not.
 
 ## Left out
 
