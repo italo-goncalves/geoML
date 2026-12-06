@@ -1071,10 +1071,15 @@ class BoxCox(_Warping):
     @staticmethod
     def _power(u, lam):
         """`(exp(λ u) - 1) / λ`, and `u` at `λ = 0`; every branch finite,
-        so the `where` differentiates cleanly."""
+        so the `where` differentiates cleanly. Near zero the series to
+        first order in `λ`, whose value is `u` at zero and whose derivative
+        in `λ` is the power's own (`u² / 2`): a branch without `λ` in it
+        left an exponent started at zero with no gradient, and the slope
+        `exp(λ u)` with none in `λ` either."""
         small = _tf.abs(lam) < 1e-8
         safe = _tf.where(small, _tf.ones_like(lam), lam)
-        return _tf.where(small, u, _tf.math.expm1(safe * u) / safe)
+        return _tf.where(small, u + 0.5 * lam * u ** 2,
+                         _tf.math.expm1(safe * u) / safe)
 
     @staticmethod
     def _root(y, lam):

@@ -341,7 +341,7 @@ def test_a_vector_variable_hands_over_its_partial_rows():
     assert np.all(y[~held] == 1.0)
 
 
-def test_a_likelihood_that_weighs_rows_whole_sees_the_rows_it_saw():
+def test_a_likelihood_that_keeps_its_columns_apart_scores_partial_rows():
     point, values = _vector_points()
     inducing = geoml.data.PointData.from_array(
         np.random.default_rng(1).uniform(0.0, 100.0, (8, 2)), ["x", "y"])
@@ -353,6 +353,24 @@ def test_a_likelihood_that_weighs_rows_whole_sees_the_rows_it_saw():
         model = geoml.models.VGPNetwork(
             point, "V", lk.Gaussian(wp.ChainedWarping(
                 wp.Log(2), wp.ZScore(2))), gp,
+            options=geoml.models.GPOptions(verbose=False))
+    assert not any("cannot be scored" in str(w.message) for w in caught)
+    assert model._per_column == [True]
+    np.testing.assert_array_equal(model.has_value, np.isfinite(values) * 1.0)
+
+
+def test_a_likelihood_that_weighs_rows_whole_sees_the_rows_it_saw():
+    point, values = _vector_points()
+    inducing = geoml.data.PointData.from_array(
+        np.random.default_rng(1).uniform(0.0, 100.0, (8, 2)), ["x", "y"])
+    geoml.set_seed(1234)
+    gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
+        inducing, transform=geoml.transform.Isotropic(30.0)), size=2)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model = geoml.models.VGPNetwork(
+            point, "V", lk.Gaussian(wp.ChainedWarping(
+                wp.Log(2), wp.PCA(2))), gp,
             options=geoml.models.GPOptions(verbose=False))
     assert any("3 row(s) cannot be scored" in str(w.message)
                for w in caught)

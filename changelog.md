@@ -9,8 +9,7 @@ by `censoring=` on `add_continuous_variable` and its vector,
 compositional and mass-fraction twins, or `set_censoring`; read by
 `get_censoring`. It rides subsetting, carrying, Zarr, the frames and the
 exports off the declarations, `clear_predictions` keeps it, and a store
-written before it opens with nothing censored. The models do not read it
-yet.
+written before it opens with nothing censored.
 * **Drillhole tables read limits.** A column of text such as `<0.01` and
 `> 10` becomes numbers with their codes; `detection_limits={column:
 limit}` (or `set_detection_limit`, on a table or a whole database)
@@ -29,6 +28,26 @@ cannot score, with the warning a mass fraction's partial rows already
 gave. Training is unchanged -- the rows left out are the ones left out
 before -- while the PITs and cross-validation scores now include the
 measured components of a partial row.
+* **Training on censored and partial rows, where the warping keeps the
+columns apart.** A continuous likelihood whose warping is elementwise
+(`BoxCox`, `ZScore`, `YeoJohnson`, ... and chains of them) scores a row
+column by column: a partial row holds what it holds, and a censored entry
+scores the probability of its side of the warped limit under the same
+latent expectation as a value (the Tobit term), with no log-derivative.
+Every trainer carries the codes (`train_full`, `train_svi`,
+`train_by_expert`, `cross_validate`); a variable with nothing censored and
+no partial row trains as it did, bit for bit. A likelihood that mixes its
+columns, or any other kind, leaves the censored entries out with a
+warning, and the warpings start from the complete rows with no limit
+among them. `EpsilonInsensitive` and `Huber` noise gained log-space CDFs,
+and a scalar `Mixture` its probabilities.
+* **Fix: a Box-Cox or Yeo-Johnson exponent at zero had no gradient.** The
+branch `BoxCox._power` takes within 1e-8 of zero did not depend on the
+exponent, so an exponent whose start was clipped onto its lower bound --
+the profile likelihood of log-normal-looking data puts it there -- could
+not move off it through the bound's value or its log-derivative. The
+branch now carries the first-order term, with the same value at zero.
+Models trained from such a start train differently.
 
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record

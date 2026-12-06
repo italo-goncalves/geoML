@@ -1206,7 +1206,8 @@ class VGPNetwork(_GPModel):
 
         self.var_lengths = [data.variables[v].length for v in self.variables]
 
-        self.y, self.has_value = self._stacked_measurements(data)
+        self.y, self.has_value, self.censoring, self._per_column = \
+            self._stacked_measurements(data)
         # a variable rather than a number: the traced bound scales a batch
         # by it, and `_set_data` changes it in place so the trace stays valid
         self.total_data = _tf.Variable(
@@ -1229,7 +1230,10 @@ class VGPNetwork(_GPModel):
         for i, v in enumerate(self.variables):
             self.likelihoods[i]._bind(data.variables[v])
             y, has_value = data.variables[v].get_measurements()
-            has_value = _np.all(has_value == 1.0, axis=1)
+            # the complete rows, with no limit among them: a warping starts
+            # from values, and a limit is not one
+            has_value = _np.all(has_value == 1.0, axis=1) \
+                & ~_np.any(_censoring_codes(data.variables[v]) != 0, axis=1)
             y = y[has_value, :]
             try:
                 self.likelihoods[i].initialize(
@@ -1749,12 +1753,13 @@ class VGPNetwork(_GPModel):
     def _training_elbo(self, x, y, has_value, training_inputs,
                        x_dir=None, directions=None, y_dir=None,
                        has_value_directions=None, x_var=None,
-                       samples=20, seed=0, jitter=1e-6):
+                       samples=20, seed=0, jitter=1e-6, censoring=None):
         self._refresh(jitter)
 
         # ELBO
         elbo = self._log_lik(x, y, has_value, training_inputs,
-                             x_var=x_var, samples=samples, seed=seed)
+                             x_var=x_var, samples=samples, seed=seed,
+                             censoring=censoring)
 
         # ELBO for directions
         if x_dir is not None:
@@ -1776,10 +1781,11 @@ class VGPNetwork(_GPModel):
         return elbo - kl + log_prior
 
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0):
+                 samples=20, seed=0, censoring=None):
         with _tf.name_scope("batched_elbo"):
             elbo = self._data_log_lik(x, y, has_value, training_inputs,
-                                      x_var=x_var, samples=samples, seed=seed)
+                                      x_var=x_var, samples=samples, seed=seed,
+                                      censoring=censoring)
 
             # batch weight
             batch_size = _tf.reduce_sum(has_value)
@@ -1788,10 +1794,12 @@ class VGPNetwork(_GPModel):
             return elbo
 
     def _data_log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                      samples=20, seed=0):
+                      samples=20, seed=0, censoring=None):
         """The expected log-likelihood summed over the rows given, unscaled;
         `_log_lik` scales it to the whole data set. Not traced on its own,
-        so a caller tracing it under an expert subset gets that subset."""
+        so a caller tracing it under an expert subset gets that subset.
+        `censoring` holds the rows' codes beside `y` (`_censoring_codes`),
+        read by the likelihoods scored column by column."""
         with _tf.name_scope("data_log_lik"):
             # prediction, one leaf at a time, then handed to the likelihoods
             # each leaf serves
@@ -1815,13 +1823,18 @@ class VGPNetwork(_GPModel):
             var = self._by_likelihood(vars_)
             hv = _tf.split(has_value, self.var_lengths, axis=1)
             sims = self._by_likelihood(simss)
+            codes = [None] * len(self.variables) if censoring is None \
+                else _tf.split(censoring, self.var_lengths, axis=1)
 
             elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, gaussian \
-                    in zip(self.likelihoods, mu, var, y_s, hv, sims,
-                           training_inputs, self._latent_gaussian):
+            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, gaussian, \
+                    c_i in zip(self.likelihoods, mu, var, y_s, hv, sims,
+                               training_inputs, self._latent_gaussian,
+                               codes):
                 if not gaussian and likelihood._MONTE_CARLO:
                     inp = dict(inp, latent_gaussian=False)
+                if inp.get("per_column") and c_i is not None:
+                    inp = dict(inp, censoring=c_i)
                 elbo = elbo + likelihood.log_lik(
                     mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
 
@@ -1858,15 +1871,57 @@ class VGPNetwork(_GPModel):
             return elbo
 
     def _stacked_measurements(self, data):
-        """The measurements of every modelled variable side by side, and
-        the mask of which cells hold one."""
-        y, has_value = [], []
+        """The measurements of every modelled variable side by side, the
+        mask of which cells hold one, their censoring codes, and which
+        variables the likelihoods score column by column.
+
+        A variable is scored column by column (`per_column`) where its
+        likelihood can (`_scores_censoring`) and its rows need it: a
+        partial row, or a censored entry. Censored entries a likelihood
+        cannot score are left out, and said so, before `_whole_rows`
+        leaves out the rows it cannot score.
+        """
+        y, has_value, censoring, per_column = [], [], [], []
         for v, lik in zip(self.variables, self.likelihoods):
             y_v, h_v = data.variables[v].get_measurements()
+            c_v = _censoring_codes(data.variables[v]) * (h_v == 1.0)
+            if _np.any(c_v != 0) and not lik._scores_censoring():
+                warnings.warn(
+                    f"Variable {v!r}: {int(_np.sum(c_v != 0))} censored "
+                    f"entr{'y' if _np.sum(c_v != 0) == 1 else 'ies'} cannot "
+                    f"be scored by {type(lik).__name__}, which needs a "
+                    f"warping that keeps the components apart; the model "
+                    f"leaves them out")
+                h_v = _np.where(c_v != 0, 0.0, h_v)
+                c_v = _np.zeros_like(c_v)
             y_v, h_v = _whole_rows(v, lik, y_v, h_v)
+            held = h_v == 1.0
+            partial = _np.any(held, axis=1) & ~_np.all(held, axis=1)
+            columns = lik._scores_censoring() \
+                and bool(partial.any() or _np.any(c_v != 0))
+            if columns:
+                # an entry the row does not hold is read through the
+                # warping all the same, and left out by its weight; a value
+                # the column holds keeps a log or a power finite there
+                for j in range(y_v.shape[1]):
+                    if held[:, j].any():
+                        y_v[~held[:, j], j] = _np.median(y_v[held[:, j], j])
             y.append(y_v)
             has_value.append(h_v)
-        return _np.concatenate(y, axis=1), _np.concatenate(has_value, axis=1)
+            censoring.append(c_v)
+            per_column.append(columns)
+        return (_np.concatenate(y, axis=1), _np.concatenate(has_value, axis=1),
+                _np.concatenate(censoring, axis=1).astype(float), per_column)
+
+    def _training_inputs(self, data_inputs=True):
+        """What each likelihood's `log_lik` is given beside the moments:
+        the variable's own `training_input()` (or nothing, `data_inputs`
+        False, as the minibatch trainers give), and `per_column` where
+        the likelihood scores the variable column by column."""
+        inputs = [dict(self.data.variables[v].training_input())
+                  if data_inputs else {} for v in self.variables]
+        return [dict(inp, per_column=True) if columns else inp
+                for inp, columns in zip(inputs, self._per_column)]
 
     def _set_data(self, data):
         """Point the model at another container of the same variables.
@@ -1890,7 +1945,16 @@ class VGPNetwork(_GPModel):
                 "the new data's variables have lengths %s where the model's "
                 "have %s" % (lengths, self.var_lengths))
         self.data = data
-        self.y, self.has_value = self._stacked_measurements(data)
+        self.y, self.has_value, self.censoring, per_column = \
+            self._stacked_measurements(data)
+        # once scored column by column, always: a fold without a partial
+        # row is scored the same either way, and the traced steps need not
+        # be built again
+        per_column = [a or b for a, b in zip(self._per_column, per_column)]
+        if per_column != self._per_column:
+            self._per_column = per_column
+            self._step = None
+            self.__dict__.pop("_expert_steps", None)
         self.total_data.assign(float(_np.sum(self.has_value)))
         # its active sets were formed on the old rows
         self._by_expert = None
@@ -1938,8 +2002,9 @@ class VGPNetwork(_GPModel):
             if not isinstance(likelihood, _lk._ContinuousLikelihood):
                 continue
             y, has_value = self.data.variables[v].get_measurements()
-            _lk._warn_tail_reach(
-                likelihood, y[_np.all(has_value == 1.0, axis=1)], v)
+            values = _np.all(has_value == 1.0, axis=1) & ~_np.any(
+                _censoring_codes(self.data.variables[v]) != 0, axis=1)
+            _lk._warn_tail_reach(likelihood, y[values], v)
 
     def _training_phase(self, variables, kind):
         """The stopping rule and the minibatch order a training call goes on
@@ -2043,10 +2108,11 @@ class VGPNetwork(_GPModel):
         objective = _tf.function(self._training_elbo)
 
         @_tf.function(reduce_retracing=True)
-        def step(x, y, has_value, x_var):
+        def step(x, y, has_value, censoring, x_var):
             with _tf.GradientTape() as tape:
                 loss = - objective(
                     x, y, has_value, training_inputs, x_var=x_var,
+                    censoring=censoring,
                     samples=self.options.training_samples,
                     jitter=self.options.jitter,
                     seed=self._training_seed(),
@@ -2083,8 +2149,7 @@ class VGPNetwork(_GPModel):
         train_svi : minibatch training, for larger data sets.
         """
         self._check_tails()
-        training_inputs = [self.data.variables[v].training_input()
-                           for v in self.variables]
+        training_inputs = self._training_inputs()
 
         model_variables = self.get_unfixed_variables()
         step = self._training_step(model_variables, training_inputs)
@@ -2098,6 +2163,7 @@ class VGPNetwork(_GPModel):
         x = _tf.constant(self.data.coordinates, _tf.float64)
         y = _tf.constant(self.y, _tf.float64)
         has_value = _tf.constant(self.has_value, _tf.float64)
+        censoring = _tf.constant(self.censoring, _tf.float64)
         x_var = _tf.constant(self.data.get_batched_variance()[0], _tf.float64)
 
         # the propagation rule is read when the step traces (and re-traces),
@@ -2108,7 +2174,7 @@ class VGPNetwork(_GPModel):
                 self._propagation(rows=self.data.n_data), \
                 _progress.reporting("train", max_iter, "iteration") as report:
             for i in range(max_iter):
-                step(x, y, has_value, x_var)
+                step(x, y, has_value, censoring, x_var)
 
                 for pr in self._all_parameters:
                     pr.refresh()
@@ -2165,7 +2231,7 @@ class VGPNetwork(_GPModel):
         model_variables = self.get_unfixed_variables()
 
         step = self._training_step(
-            model_variables, [{} for _ in self.variables])
+            model_variables, self._training_inputs(data_inputs=False))
 
         # judged once an epoch, on the mean over its batches: a single
         # batch's bound is an estimate with noise of its own, and smoothing
@@ -2201,6 +2267,7 @@ class VGPNetwork(_GPModel):
                     step(_tf.constant(self.data.coordinates[idx], _tf.float64),
                          _tf.constant(self.y[idx], _tf.float64),
                          _tf.constant(self.has_value[idx], _tf.float64),
+                         _tf.constant(self.censoring[idx], _tf.float64),
                          _tf.constant(self.data.get_batched_variance(idx)[0],
                                       _tf.float64))
 
@@ -3588,12 +3655,13 @@ class VGPNetwork(_GPModel):
         per_epoch = n_experts * visits
         n_inputs = len(roots)
 
-        def objective(x, y, has_value, x_var, scale, shares, n_batches):
+        def objective(x, y, has_value, censoring, x_var, scale, shares,
+                      n_batches):
             self._refresh(self.options.jitter)
             data = self._data_log_lik(
-                x, y, has_value, [{} for _ in self.variables],
+                x, y, has_value, self._training_inputs(data_inputs=False),
                 x_var=x_var, samples=self.options.training_samples,
-                seed=self._training_seed())
+                seed=self._training_seed(), censoring=censoring)
             kl = _tf.constant(0.0, _tf.float64)
             for root, share in zip(roots, shares):
                 for node in per_expert[id(root)]:
@@ -3620,8 +3688,8 @@ class VGPNetwork(_GPModel):
                       for k in ("alpha", "delta", "bias")]
 
             @_tf.function(reduce_retracing=True)
-            def step(ids, mask, moving, x, y, has_value, x_var, scale,
-                     shares, n_batches, clock):
+            def step(ids, mask, moving, x, y, has_value, censoring, x_var,
+                     scale, shares, n_batches, clock):
                 context = {root: network._Slots(size, i, m, stacks)
                            for root, size, i, m in zip(roots, sizes, ids,
                                                        mask)}
@@ -3629,8 +3697,8 @@ class VGPNetwork(_GPModel):
                     with _tf.GradientTape() as tape:
                         # negated inside the tape, which records only what
                         # is computed under it
-                        loss = - objective(x, y, has_value, x_var, scale,
-                                           shares, n_batches)
+                        loss = - objective(x, y, has_value, censoring,
+                                           x_var, scale, shares, n_batches)
                     grads = tape.gradient(loss, copies + shared)
                 start = 0
                 # the slots that step: every active expert, or the batch's
@@ -3664,10 +3732,11 @@ class VGPNetwork(_GPModel):
             optimizers = state["optimizers"]
 
             @_tf.function(reduce_retracing=True)
-            def step(x, y, has_value, x_var, scale, shares, n_batches):
+            def step(x, y, has_value, censoring, x_var, scale, shares,
+                     n_batches):
                 with _tf.GradientTape() as tape:
-                    loss = - objective(x, y, has_value, x_var, scale, shares,
-                                       n_batches)
+                    loss = - objective(x, y, has_value, censoring, x_var,
+                                       scale, shares, n_batches)
                 grads = tape.gradient(loss, variables + shared)
                 grads = [_tf.zeros_like(v) if g is None else g
                          for g, v in zip(grads, variables + shared)]
@@ -3826,6 +3895,7 @@ class VGPNetwork(_GPModel):
                                          _tf.float64),
                             _tf.constant(self.y[idx], _tf.float64),
                             _tf.constant(self.has_value[idx], _tf.float64),
+                            _tf.constant(self.censoring[idx], _tf.float64),
                             _tf.constant(
                                 self.data.get_batched_variance(idx)[0],
                                 _tf.float64))
@@ -4857,6 +4927,20 @@ class VGPNetwork(_GPModel):
                     variable.set_responsibilities(answer)
             out[v] = answer
         return out
+
+
+def _censoring_codes(variable):
+    """The censoring codes of a variable's measurements, laid out as
+    `get_measurements` lays out its values: -1 below the limit held there,
+    +1 above it, 0 at a measurement and for every kind that holds no
+    codes."""
+    labels = getattr(variable, "labels", None)
+    if isinstance(variable, _data.VectorVariable) and labels is not None:
+        return _np.stack([variable.components[label].get_censoring()
+                          for label in labels], axis=1).astype(float)
+    if isinstance(variable, _data.ContinuousVariable):
+        return variable.get_censoring()[:, None].astype(float)
+    return _np.zeros([variable.coordinates.n_data, variable.length])
 
 
 def _whole_rows(name, likelihood, y, has_value):
@@ -6514,7 +6598,7 @@ class Normalizer(_GPModel):
 
 class ProjectedVGP(VGPNetwork):
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0):
+                 samples=20, seed=0, censoring=None):
         with _tf.name_scope("batched_elbo"):
             # prediction, per leaf
             per_leaf = [leaf.predict(x, n_sim=samples, seed=[seed, 0])
@@ -6526,11 +6610,15 @@ class ProjectedVGP(VGPNetwork):
             # likelihood
             y_s = _tf.split(y, self.var_lengths, axis=1)
             hv = _tf.split(has_value, self.var_lengths, axis=1)
+            codes = [None] * len(self.variables) if censoring is None \
+                else _tf.split(censoring, self.var_lengths, axis=1)
 
             elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp in zip(
+            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, c_i in zip(
                     self.likelihoods, mu, var, y_s,
-                    hv, sims, training_inputs):
+                    hv, sims, training_inputs, codes):
+                if inp.get("per_column") and c_i is not None:
+                    inp = dict(inp, censoring=c_i)
                 elbo = elbo + likelihood.log_lik(
                     mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
 

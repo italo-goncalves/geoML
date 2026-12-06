@@ -379,8 +379,10 @@ class _Likelihood(_gpr.Parametric):
     _SINGLE_WARPING = False
 
     # Whether `log_lik` scores a row that holds some of its columns and not
-    # others. Only `CensoredSimplex` does: the others weigh a row whole, so
-    # the model hands them complete rows only
+    # others, whatever its warping. Only `CensoredSimplex` does; a
+    # continuous likelihood does where its warping keeps the columns apart
+    # (`_ContinuousLikelihood._scored_rows`), and the others weigh a row
+    # whole, so the model hands them complete rows only
     # (`VGPNetwork._stacked_measurements`).
     _PARTIAL_ROWS = False
 
@@ -392,6 +394,12 @@ class _Likelihood(_gpr.Parametric):
     def _unscored(self):
         """Why the rows `_scored_rows` leaves out are left out."""
         return "they hold some of their components and not others"
+
+    def _scores_censoring(self):
+        """Whether `log_lik` scores a measurement known only to lie below
+        or above a limit (`censoring=`). Where it does not, the model
+        leaves those entries out of training and says how many."""
+        return False
 
     def __init__(self, size: int):
         super().__init__()
@@ -892,9 +900,31 @@ class _ContinuousLikelihood(_Likelihood):
         """
         return self.warping.elementwise
 
+    def _scored_rows(self, has_value):
+        # where the density factorizes over the columns, a row is scored
+        # column by column, and a partial row holds what it holds
+        if self._column_quadrature():
+            return _np.any(_np.asarray(has_value) == 1.0, axis=1)
+        return super()._scored_rows(has_value)
+
+    def _unscored(self):
+        if self.size > 1 and not self.warping.elementwise:
+            return ("they hold some of their components and not others, "
+                    "and the warping mixes the components")
+        return super()._unscored()
+
+    def _scores_censoring(self):
+        # a limit is a probability of one column, which needs the density
+        # to factorize over the columns
+        return self._column_quadrature()
+
     def log_lik(self, mu, var, y, has_value, samples=None,
-                *args, latent_gaussian=True, **kwargs):
+                *args, latent_gaussian=True, censoring=None,
+                per_column=False, **kwargs):
         self.warping.refresh()
+        if per_column:
+            return self._column_log_lik(
+                mu, var, y, has_value, samples, latent_gaussian, censoring)
         y_warped, log_derivative = self.warping.forward(y)
 
         if self.size > 1:
@@ -972,6 +1002,61 @@ class _ContinuousLikelihood(_Likelihood):
             out["divided"] = _divided(
                 values, cutoffs, n_splits=n_splits)
         return out
+
+    def _column_log_lik(self, mu, var, y, has_value, samples,
+                        latent_gaussian, censoring):
+        """`log_lik` one column at a time: partial rows and censored
+        entries.
+
+        For a warping that keeps the columns apart (`elementwise`), the
+        density of a row is the product of its columns', so a row scores
+        the columns it holds. A censored entry -- -1 below the limit held
+        in `y`, +1 above it -- scores the probability of its side of the
+        warped limit instead of a density (the Tobit term), under the same
+        latent expectation, and adds no log-derivative: a probability has
+        no change of variables. The log-derivative per column is the
+        diagonal of the warping's Jacobian, read off one gradient, which
+        for an elementwise map is exactly that diagonal; its sign says on
+        which side of the warped limit a censored entry lies.
+        """
+        with _tf.GradientTape(watch_accessed_variables=False) as tape:
+            tape.watch(y)
+            y_warped, _ = self.warping.forward(y)
+        slope = tape.gradient(y_warped, y)
+        exact = has_value
+        side = _tf.zeros_like(y)
+        if censoring is not None:
+            censored = _tf.cast(_tf.not_equal(censoring, 0.0), y.dtype)                 * has_value
+            exact = has_value - censored
+            # a decreasing warping puts the data's lower side above
+            side = censoring * _tf.sign(slope) * censored
+        log_derivative = _tf.math.log(_tf.abs(slope))
+
+        if latent_gaussian and self._column_quadrature():
+            vals = _ROOTS_64[None, None, :]
+            vals = _tf.sqrt(2 * var[:, :, None]) * vals + mu[:, :, None]
+            w = _WEIGHTS_64[None, None, :]
+        else:
+            vals = samples
+            w = 1.0 / _tf.cast(_tf.shape(samples)[2], y.dtype)
+        distribution = self._make_distribution(vals)
+        point = y_warped[:, :, None]
+
+        def expected(log_term):
+            return _tf.reduce_sum(log_term * w, axis=2)
+
+        # each term read where it applies; elsewhere the warped value is
+        # harmless and the weight zero, and `where` keeps a NaN from the
+        # terms not taken out of the gradient
+        def where(mask, term):
+            return _tf.reduce_sum(_tf.where(mask, term, _tf.zeros_like(term)))
+
+        log_density = expected(distribution.log_prob(point))
+        lik = where(exact > 0, log_density) + where(exact > 0, log_derivative)
+        if censoring is not None:
+            lik = lik                 + where(side < 0, expected(distribution.log_cdf(point)))                 + where(side > 0, expected(
+                    distribution.log_survival_function(point)))
+        return lik * self.sharpness
 
     def _make_distribution(self, *args, **kwargs):
         raise NotImplementedError
@@ -1394,9 +1479,21 @@ class _MixtureDensity:
         self.weights = weights
 
     def log_prob(self, x):
+        return self._mixed([d.log_prob(x) for d in self.distributions])
+
+    # a probability of one column: scored only where the mixture has one
+    # (`Mixture._column_quadrature`), where the row is that column
+    def log_cdf(self, x):
+        return self._mixed([d.log_cdf(x) for d in self.distributions])
+
+    def log_survival_function(self, x):
+        return self._mixed(
+            [d.log_survival_function(x) for d in self.distributions])
+
+    def _mixed(self, parts):
         log_w = _tf.math.log(self.weights)
-        parts = _tf.stack([d.log_prob(x) for d in self.distributions], axis=0)
-        parts = _tf.reduce_sum(parts, axis=2, keepdims=True)
+        parts = _tf.reduce_sum(_tf.stack(parts, axis=0), axis=2,
+                               keepdims=True)
         return _tf.reduce_logsumexp(
             parts + log_w[:, None, None, None], axis=0)
 
