@@ -347,6 +347,47 @@ stage 8)
 - **Passes if** the parameters and held-out scores lie within E2's seed
   spread of one another.
 
+## Results
+
+### E1 (6 December 2026): the Tobit term earns its place
+
+`docs/benchmarks/censored_e1.py`, Walker's V declustered, five seeds per
+arm, scored on a quarter of the exhaustive grid (and on its 85% within 10 m
+of a sample, which says the same). Arms as planned, plus `tobit_start`: the
+model built on the substituted data, so its warpings start there, then
+trained by the Tobit term on the censored data.
+
+| limit | arm | mean (truth 278) | CRPS | 90% coverage |
+|---|---|---|---|---|
+| 30th pct (233.9) | substitution | 325.3 | 102.98 ± 0.51 | 0.531 |
+| | drop | 468.8 | 194.75 ± 2.18 | 0.304 |
+| | **tobit** | **300.0** | **94.37 ± 0.80** | **0.656** |
+| | tobit_start | 334.8 | 105.58 ± 0.93 | 0.507 |
+| 50th pct (424.0) | substitution | 347.1 | 126.51 ± 0.84 | 0.428 |
+| | drop | 607.0 | 309.59 ± 1.57 | 0.152 |
+| | **tobit** | **343.4** | **114.34 ± 1.42** | **0.520** |
+| | tobit_start | 380.4 | 133.05 ± 0.74 | 0.415 |
+
+**The stop rule passes:** the Tobit term beats substitution by 8% and 10%
+of CRPS, ten seed spreads, at the same cost (about 70 s a fit); dropping
+the censored rows is worst by far, as expected of throwing away the low
+tail. Under-coverage is every arm's, the coarse Exponential model's rather
+than the censoring's.
+
+**The first run found a bug, and the start is half the result.** In the
+first E1 the Tobit term lost to substitution (CRPS 139 against 128): the
+links' starts read only the uncensored values, so with half the samples
+censored the Box-Cox exponent's profile likelihood saw a truncated
+distribution and pinned the exponent at its bound. The starts now profile
+a Gaussian in which each censored entry scores the probability of its
+side (`warping._censored_normal`, `_profile_start(side=)`); links that
+read no codes start on the uncensored rows, and past a mixing link only
+the clean rows go on. On the diagnostic fit the exponent went from 0.55 to
+0.97 (the full data's start) and CRPS from 139 to 101.5, against 96 for a
+model given the uncensored values. `tobit_start` shows the same from the
+other side: the Tobit term trained from a substitution start stays behind
+substitution itself within E1's budget.
+
 ## Stages
 
 Each stage gets a commit. The branch is `feat/censored-sem` in its own
