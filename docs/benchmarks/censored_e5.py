@@ -113,8 +113,8 @@ def run_arm(arm, coords, x, test, hidden, seed, args):
         options=geoml.models.GPOptions(verbose=False))
     started = time.perf_counter()
     if arm.startswith("sem"):
-        model._stochastic_em(args.total // args.iterations, args.iterations,
-                             n_imp=args.n_imp, force=True)
+        model.train_sem(args.total // args.iterations, args.iterations,
+                        force=True)
     else:
         model.train_full(max_iter=args.total)
     spent = time.perf_counter() - started
@@ -187,11 +187,10 @@ if __name__ == "__main__":
     parser.add_argument("--arms", nargs="+", default=list(ARMS))
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--total", type=int, default=1000)
-    parser.add_argument("--iterations", type=int, default=50,
+    parser.add_argument("--iterations", type=int, default=100,
                         help="M-step iterations a cycle")
-    parser.add_argument("--n_imp", type=int, default=1)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     if args.smoke:
-        args.total, args.iterations, args.seeds = 40, 20, [0]
+        args.total, args.iterations, args.seeds = 40, 10, [0]
     (run if args.command == "run" else report)(args)

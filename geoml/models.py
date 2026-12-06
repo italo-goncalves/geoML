@@ -2018,9 +2018,9 @@ class VGPNetwork(_GPModel):
                 [_np.concatenate([b[i] for b in variances])
                  for i in range(len(self.likelihoods))])
 
-    def train_sem(self, cycles: int = 20, iterations: int = 50,
+    def train_sem(self, cycles: int = 10, iterations: int = 100,
                   method: str = "full", n_imp: int = 1, sweeps: int = 1,
-                  average: int = 0, reset_optimizer: bool = False,
+                  average: int = 5, reset_optimizer: bool = False,
                   force: bool = False, callback=None) -> None:
         """Train by stochastic EM, completing what the data do not show.
 
@@ -2054,7 +2054,8 @@ class VGPNetwork(_GPModel):
             The M-step's trainer: ``"full"``, ``"svi"`` or ``"expert"``.
         n_imp
             Completions of each row a cycle, each counted ``1 / n_imp``;
-            not with ``method="expert"``.
+            not with ``method="expert"``. Measured no better than
+            averaging, at more time and memory.
         sweeps
             Sampler sweeps per cycle over each row's hidden entries.
         average
@@ -2064,6 +2065,7 @@ class VGPNetwork(_GPModel):
         reset_optimizer
             Start each M-step with a fresh optimizer state, its learning
             rate's decay included, instead of carrying it over the cycles.
+            Measured worse: the noise trains to several times its value.
         force
             Complete every likelihood that can, including those the exact
             route scores.
@@ -2256,7 +2258,8 @@ class VGPNetwork(_GPModel):
         afresh."""
         self._sem = None
         self.train_sem(cycles, iterations, method=method, n_imp=n_imp,
-                       sweeps=sweeps, force=force, callback=callback)
+                       sweeps=sweeps, average=0, force=force,
+                       callback=callback)
         self._sem = None
 
     def _forget_steps(self):
