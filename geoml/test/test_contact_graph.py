@@ -593,3 +593,43 @@ def test_mixed_maps_sum_to_one_and_keep_their_contacts(spec):
             for a, b in zip(first[moved], second[moved])}
     assert seen <= allowed
     assert len(seen) == len(allowed)
+
+
+# ----------------------------------------------------------------------
+# the figure
+# ----------------------------------------------------------------------
+def test_the_layout_keeps_nodes_apart_and_marks_dropped_pairs():
+    import geoml.plots.prepare as prep
+
+    counts = np.array([[0, 8, 0, 0], [8, 0, 6, 2], [0, 6, 0, 5],
+                       [0, 2, 5, 0]])
+    g = gc.ContactGraph(list("ABCD"), [("A", "B"), ("B", "C"), ("C", "D")],
+                        counts=counts, proportions=[0.4, 0.3, 0.2, 0.1])
+    layout = prep.contact_graph(g, min_count=3)
+    xy = layout["xy"]
+    gaps = np.linalg.norm(xy[:, None] - xy[None], axis=2)
+    assert gaps[~np.eye(4, dtype=bool)].min() > 1.0
+    edges = {(i, j): (count, kept) for i, j, count, kept in layout["edges"]}
+    assert edges == {(0, 1): (8, True), (1, 2): (6, True),
+                     (2, 3): (5, True), (1, 3): (2, False)}
+    np.testing.assert_allclose(layout["size"], [0.4, 0.3, 0.2, 0.1])
+    # a path is laid out in its order round the circle: neighbours adjacent
+    order = np.argsort(np.arctan2(xy[:, 1], xy[:, 0]))
+    position = np.empty(4, int)
+    position[order] = np.arange(4)
+    steps = {abs(position[i] - position[j]) % 4 for i, j in
+             [(0, 1), (1, 2), (2, 3)]}
+    assert steps <= {1, 3}
+
+
+def test_the_graph_draws_on_both_backends():
+    import matplotlib
+    matplotlib.use("Agg")
+
+    g = graph(*NAMED["paw"])
+    figure = g.plot()
+    assert figure.axes[0].get_title("left").startswith("contact graph: 4")
+    plotly = g.plot(backend="plotly")
+    assert sum(len(t.x) == 2 for t in plotly.data) == len(g.contacts)
+    with pytest.raises(ValueError, match="backend"):
+        g.plot(backend="bokeh")

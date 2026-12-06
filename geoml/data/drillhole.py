@@ -2044,18 +2044,19 @@ class DrillholeData(_data._SpatialData):
         """
         table, column = self._resolve_domain(domain)
         runs = _merge_runs(table.data, column)
-        value = runs[column].values
+        value = _np.asarray(runs[column])
         logged = ~_pd.isna(value)
         labels = [str(x) for x in _pd.unique(value[logged])]
 
-        hole = runs[HOLE].values
+        hole = _np.asarray(runs[HOLE])
+        start = _np.asarray(runs[FROM], dtype=float)
+        end = _np.asarray(runs[TO], dtype=float)
         touching = (hole[1:] == hole[:-1]) \
-                   & (_np.abs(runs[FROM].values[1:]
-                              - runs[TO].values[:-1]) <= _TOL) \
-                   & (value[1:] != value[:-1])
+            & (_np.abs(start[1:] - end[:-1]) <= _TOL) \
+            & (value[1:] != value[:-1])
         above = _np.where(touching)[0]
 
-        length = (runs[TO].values - runs[FROM].values)[logged]
+        length = (end - start)[logged]
         text = value[logged].astype(str)
         proportions = _np.array([length[text == label].sum()
                                  for label in labels])

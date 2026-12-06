@@ -3004,3 +3004,159 @@ def section_image(container, var, index: int, value: float,
                             values[nearest], _np.nan)
     return {"values": sampled.reshape(grid_u.shape),
             "extent": (u[0], u[-1], v[0], v[-1]), "label": var.name}
+
+
+# ---------------------------------------------------------------------- #
+# contact graphs and category maps
+# ---------------------------------------------------------------------- #
+def contact_graph(graph: "_data.ContactGraph", min_count: int = 1) -> dict:
+    """
+    A contact graph laid out to be drawn.
+
+    The categories sit on a circle in the order of the graph Laplacian's
+    Fiedler vector -- the coordinate that puts strongly connected categories
+    next to each other -- so that no two nodes overlap whatever the graph,
+    which spectral coordinates alone do not promise (a complete graph has
+    no preferred direction). The Laplacian is weighted by the counts.
+
+    Returns
+    -------
+    dict
+        `labels`; `xy`, `(k, 2)` positions; `size`, each category's
+        proportion (equal shares where the graph has none); and `edges`,
+        one `(i, j, count, kept)` per pair the graph allows or counted,
+        `kept` False where it is not allowed or its count falls under
+        `min_count`.
+    """
+    labels = list(graph.labels)
+    k = len(labels)
+    counts = (_np.asarray(graph.counts, float) if graph.counts is not None
+              else _np.zeros((k, k)))
+    weights = _np.zeros((k, k))
+    edges = []
+    for i in range(k):
+        for j in range(i + 1, k):
+            allowed = bool(graph.adjacency[i, j])
+            count = int(counts[i, j])
+            if not allowed and count == 0:
+                continue
+            kept = allowed and (graph.counts is None or count >= min_count)
+            if kept:
+                weights[i, j] = weights[j, i] = max(count, 1)
+            edges.append((i, j, count, kept))
+    laplacian = _np.diag(weights.sum(1)) - weights
+    if k > 2:
+        fiedler = _np.linalg.eigh(laplacian)[1][:, 1]
+        order = _np.argsort(fiedler, kind="stable")
+    else:
+        order = _np.arange(k)
+    angle = _np.empty(k)
+    angle[order] = _np.pi / 2 - 2 * _np.pi * _np.arange(k) / k
+    proportions = (_np.asarray(graph.proportions, float)
+                   if graph.proportions is not None
+                   else _np.full(k, 1.0 / k))
+    return {"labels": labels,
+            "xy": _np.stack([_np.cos(angle), _np.sin(angle)], 1),
+            "size": proportions, "edges": edges}
+
+
+def _latent_means(model, likelihood, data) -> "_np.ndarray":
+    """The posterior latent means of one likelihood's columns at the data,
+    read through `predict_node` into a fresh container so that nothing
+    reaches the user's."""
+    index = model.likelihoods.index(likelihood)
+    for leaf, group in zip(model.leaves, model._leaf_groups):
+        if index in group:
+            offset = sum(model.lik_sizes[g] for g in group
+                         if g < index)
+            break
+    fresh = _data.PointData.from_array(_np.asarray(data.coordinates))
+    latent = model.predict_node(leaf, fresh, n_sim=1, name="latent")
+    columns = [_np.asarray(latent.components[str(offset + c)]
+                           .latent_mean.values, float)
+               for c in range(likelihood.size)]
+    return _np.stack(columns, 1)
+
+
+def category_map(model, variable: str, data, resolution: int = 201,
+                 extent: float = 3.0) -> "list[dict]":
+    """
+    Each branch of a fitted category map in its own latent space.
+
+    One panel per branch, in the map's preorder. A branch on one latent is
+    its intervals; on two, the partition of the plane its rule draws, on a
+    `resolution` square grid over `[-extent, extent]`; on more, the same
+    through its first two latents with the others held at zero. Every panel
+    carries the posterior latent means at the measured locations whose
+    category lies under the branch, and each group's share of latent space
+    under the prior N(0, I).
+
+    Returns
+    -------
+    list of dict
+        `title`; `latents` (1 or 2); `groups`, each group's text and the
+        category indices under it; `shares`, one per group; for one latent
+        `bounds`, the interval edges; for two `x`, `y` and `region` (the
+        group index at each grid node); and `points`, the latent means, with
+        `category` the measured category index of each.
+    """
+    import geoml.data.contacts as _contacts
+    import tensorflow as _tf
+
+    position = list(model.variables).index(variable)
+    likelihood = model.likelihoods[position]
+    if not isinstance(likelihood, _lk.CategoryMapIndicator):
+        raise TypeError("category_map needs a CategoryMapIndicator; %r is "
+                        "modelled by a %s"
+                        % (variable, type(likelihood).__name__))
+    labels = list(likelihood.labels)
+    names, keep = _measured_categories(data.variables[variable], variable)
+    measured = _np.array([labels.index(x) if ok and x in labels else -1
+                          for x, ok in zip(names, keep)])
+    means = _latent_means(model, likelihood, data)
+    panels = []
+    for number, (branch, start) in enumerate(
+            _contacts.map_branches(likelihood.category_map)):
+        info = likelihood._branches[number]
+        groups = [(_contacts.describe_map(g) if isinstance(g, dict) else g,
+                   [labels.index(c) for c in _contacts.map_labels(g)])
+                  for g in branch["groups"]]
+        under = sorted({c for _, cs in groups for c in cs})
+        keep = _np.isin(measured, under)
+        panel = {"title": _contacts.describe_map(branch), "groups": groups}
+        if branch["kind"] == "threshold":
+            shares = _np.asarray(likelihood.parameters[
+                f"branch_{number}_shares"].get_value(), float)
+            inner = _np.asarray(likelihood._thresholds(number), float)
+            panel.update(latents=1, shares=shares,
+                         bounds=_np.concatenate([[-_np.inf], inner,
+                                                 [_np.inf]]),
+                         points=means[keep, start:start + 1])
+        else:
+            n_lat = info["latents"]
+            axis = _np.linspace(-extent, extent, resolution)
+            x, y = _np.meshgrid(axis, axis)
+            f = _np.zeros((x.size, n_lat))
+            f[:, 0] = x.ravel()
+            if n_lat > 1:
+                f[:, 1] = y.ravel()
+            region = _np.argmax(_np.asarray(likelihood._units(
+                number, _tf.constant(f))), axis=1)
+            shares_distinct = _np.asarray(likelihood._far_shares(number))
+            shares = info["to_distinct"] @ shares_distinct
+            # a repeated group shows its whole share once per repetition
+            panel.update(latents=min(n_lat, 2), shares=shares,
+                         points=means[keep, start:start + min(n_lat, 2)])
+            if n_lat == 1:
+                edges = _np.flatnonzero(_np.diff(region[:resolution]))
+                panel["bounds"] = _np.concatenate(
+                    [[-_np.inf], axis[edges] + 0.5 * (axis[1] - axis[0]),
+                     [_np.inf]])
+                panel["order"] = [int(region[0])] + [
+                    int(region[e + 1]) for e in edges]
+            else:
+                panel.update(x=axis, y=axis,
+                             region=region.reshape(resolution, resolution))
+        panel["category"] = measured[keep]
+        panels.append(panel)
+    return panels

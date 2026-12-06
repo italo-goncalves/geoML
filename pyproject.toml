@@ -107,6 +107,7 @@ include = [
     "geoml/data/meshsets.py",
     "geoml/data/geoh5.py",
     "geoml/data/drillhole.py",
+    "geoml/data/contacts.py",
     "geoml/plots/base.py",
     "geoml/plots/prepare.py",
     "geoml/plots/explorer.py",

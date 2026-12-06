@@ -3711,6 +3711,20 @@ for _likelihood, _rule in ((CategoricalGaussianIndicator, "largest"),
         "size": {"rule": "from_variable", "property": "n_classes"},
         "accepts": ["rock_type", "categorical"], "contour_rule": _rule,
         "params": {"n_components": _CLASSES}}
+# experimental until its training gates pass (docs/category-maps.md); a
+# realization takes the category whose leaf margin is largest, so the mesh
+# sets' "largest" rule reads it
+CategoryMapIndicator._catalogue = {
+    "category": "likelihood",
+    "size": {"rule": "custom",
+             "note": "one latent per threshold branch of the category "
+                     "map, plus each simplex branch's latents"},
+    "accepts": ["rock_type", "categorical"], "contour_rule": "largest",
+    "stability": "experimental",
+    "params": {"category_map": {"type": "json"},
+               "anchor_strength": {"constraints": {"min": 0}},
+               "n_draws": {"type": "int", "constraints": {"min": 1}},
+               "n_far": {"type": "int", "constraints": {"min": 1}}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
     "accepts": ["ordered_rock_type"],
@@ -3744,6 +3758,12 @@ for _class, _trained in (
         (BernoulliMaximumMargin, ["c_rate"]),
         (CategoricalGaussianIndicator, [_SHIFTS]),
         (HierarchicalGaussianIndicator, [_SHIFTS]),
+        # one of each per simplex branch, `{i}` the branch's number in the
+        # map's preorder; a threshold branch's shares never train
+        (CategoryMapIndicator, [
+            {"name": f"branch_{{i}}_{name}", "start": None,
+             "exists_when": {"branch_kind": "simplex"}}
+            for name in ("weights", "offsets", "log_sharpness")]),
         (OrderedGaussianIndicator, [
             {"name": "thresholds",
              "exists_when": {"argument": "levels", "at_least": 2}}])):

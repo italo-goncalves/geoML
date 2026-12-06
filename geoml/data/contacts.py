@@ -214,7 +214,7 @@ class ContactGraph:
         ValueError
             If `hole` is not given and neither is `max_distance`.
         """
-        from scipy.spatial import cKDTree as _KDTree
+        from scipy.spatial import KDTree as _KDTree
 
         if hole is None and max_distance is None:
             raise ValueError(
@@ -402,6 +402,39 @@ class ContactGraph:
         """The share of another graph's contacts this graph forbids."""
         table = self.compare(other)
         return float(table.loc[~table["allowed"], "share"].sum())
+
+    def plot(self, backend: str = "matplotlib", min_count: int = 1,
+             palette=None, **size):
+        """
+        Draws the graph: nodes sized by proportion, contacts as wide as
+        their count.
+
+        Parameters
+        ----------
+        backend
+            `"matplotlib"` for a figure to print, `"plotly"` for one to look
+            at on a screen.
+        min_count
+            Counted pairs seen fewer times are drawn dashed in grey, as are
+            counted pairs the graph does not allow.
+        palette
+            One colour per category, a list in the labels' order or a
+            mapping from label to colour.
+        **size
+            `figsize` for matplotlib, `height` and `width` for plotly.
+
+        Returns
+        -------
+        matplotlib.figure.Figure or plotly.graph_objects.Figure
+        """
+        if backend == "matplotlib":
+            import geoml.plots.explorer as _figures
+        elif backend == "plotly":
+            import geoml.plots.interactive as _figures
+        else:
+            raise ValueError("backend must be 'matplotlib' or 'plotly'; got "
+                             f"{backend!r}")
+        return _figures.contact_graph(self, min_count, palette, **size)
 
     def __repr__(self):
         lines = [f"ContactGraph: {self.n_categories} categories, "

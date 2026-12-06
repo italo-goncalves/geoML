@@ -838,6 +838,110 @@ class Explorer(_base.Selection):
             figure.tight_layout()
         return figure
 
+    def category_map(self, extent=3.0, figsize=None) -> "_plt.Figure":
+        """
+        A fitted category map, one panel per branch in its own latents.
+
+        A branch on one latent is drawn as its intervals, a branch on two
+        as the partition of the plane its rule draws (on more, the plane of
+        its first two latents with the others at zero), each region in its
+        category's colour -- grey where it holds a branch below -- and
+        labelled with its share of latent space under the prior. The dots
+        are the posterior latent means at the measured locations whose
+        category lies under the branch, coloured by what was measured
+        there; the dashed circles are the prior's one and two standard
+        deviations. Measured categories sitting in other categories'
+        regions are what the map could not separate.
+
+        Needs the selection's model, whose likelihood for the categorical
+        variable is a `likelihood.CategoryMapIndicator`.
+        """
+        var = self._require_categorical("category_map")
+        model = self._require_model("category_map")
+        panels = _prep.category_map(model, var.name, self.data,
+                                    extent=extent)
+        labels = [str(x) for x in getattr(var, "labels")]
+        colors = [self._color(i, label) for i, label in enumerate(labels)]
+
+        def group_color(categories):
+            return colors[categories[0]] if len(categories) == 1 \
+                else _style.MISSING_COLOR
+
+        with _style.context():
+            n = len(panels)
+            columns = min(n, 3)
+            rows = -(-n // columns)
+            figure, axes = _plt.subplots(
+                rows, columns, squeeze=False,
+                figsize=figsize or (4.2 * columns + 1.6, 4.0 * rows))
+            for panel, ax in zip(panels, axes.ravel()):
+                groups = panel["groups"]
+                text = ["%s\n%.0f%%" % (g[0], 100 * share)
+                        for g, share in zip(groups, panel["shares"])]
+                points = panel["points"]
+                if panel["latents"] == 1:
+                    order = panel.get("order", range(len(groups)))
+                    bounds = _np.clip(panel["bounds"], -extent, extent)
+                    for g, low, high in zip(order, bounds[:-1], bounds[1:]):
+                        ax.axvspan(low, high, alpha=0.3, linewidth=0,
+                                   color=group_color(groups[g][1]))
+                        ax.text(0.5 * (low + high), 1.02, text[g],
+                                ha="center", va="bottom", fontsize=8,
+                                transform=ax.get_xaxis_transform())
+                    jitter = _np.random.default_rng(0).uniform(
+                        -0.4, 0.4, len(points))
+                    for c in _np.unique(panel["category"]):
+                        own = panel["category"] == c
+                        ax.scatter(points[own, 0], jitter[own], s=6,
+                                   linewidths=0, alpha=0.6, color=colors[c],
+                                   label=labels[c])
+                    for sd in (-2, -1, 1, 2):
+                        ax.axvline(sd, color="#555555", linewidth=0.6,
+                                   linestyle="--")
+                    ax.set_ylim(-1, 1)
+                    ax.set_yticks([])
+                else:
+                    region = panel["region"]
+                    palette = _mcolors.ListedColormap(
+                        [group_color(g[1]) for g in groups])
+                    ax.imshow(region, origin="lower", cmap=palette,
+                              vmin=-0.5, vmax=len(groups) - 0.5, alpha=0.3,
+                              extent=(-extent, extent, -extent, extent),
+                              interpolation="nearest")
+                    for g in range(len(groups)):
+                        rows_, cols_ = _np.nonzero(region == g)
+                        if len(rows_):
+                            ax.text(panel["x"][int(_np.median(cols_))],
+                                    panel["y"][int(_np.median(rows_))],
+                                    text[g], ha="center", va="center",
+                                    fontsize=8, bbox=_style.LABEL_BOX)
+                    for c in _np.unique(panel["category"]):
+                        own = panel["category"] == c
+                        ax.scatter(points[own, 0], points[own, 1], s=6,
+                                   linewidths=0, alpha=0.6, color=colors[c],
+                                   label=labels[c])
+                    circle = _np.linspace(0, 2 * _np.pi, 200)
+                    for radius in (1, 2):
+                        ax.plot(radius * _np.cos(circle),
+                                radius * _np.sin(circle), color="#555555",
+                                linewidth=0.6, linestyle="--")
+                    ax.set_ylim(-extent, extent)
+                    ax.set_aspect("equal")
+                    ax.set_ylabel("latent 2")
+                ax.set_xlim(-extent, extent)
+                ax.set_xlabel("latent 1" if panel["latents"] == 2
+                              else "latent")
+                ax.set_title(panel["title"], pad=22 if
+                             panel["latents"] == 1 else 6)
+                ax.grid(False)
+            for ax in axes.ravel()[n:]:
+                ax.set_visible(False)
+            figure.suptitle("%s: category map" % var.name)
+            self._legend(figure, axes.ravel()[0])
+            figure.tight_layout(rect=(0, 0, self._legend_fraction(figure),
+                                      1))
+        return figure
+
     def swath(self, predicted, axis=0, bins=12, where=None, weights=None,
               quantiles=(0.05, 0.95), figsize=None) -> "_plt.Figure":
         """
@@ -2058,3 +2162,60 @@ class Explorer(_base.Selection):
                 # keeps its own number and takes the end colour
                 options["vmin"], options["vmax"] = limits
         return axes.scatter(*position, **options)
+
+
+def contact_graph(graph: "_data.ContactGraph", min_count: int = 1,
+                  palette=None, figsize=None) -> "_plt.Figure":
+    """
+    A contact graph: which categories touch, and how often.
+
+    Each category is a node sized by its proportion; each pair the graph
+    allows is a line as wide as its count, written beside it. Pairs counted
+    but not allowed -- seen under `min_count` times, or left out by hand --
+    are dashed in grey, so what the map will forbid stays in view. The
+    layout orders the categories round a circle by the graph's Fiedler
+    vector, which keeps strongly connected categories together.
+
+    Usually reached as `ContactGraph.plot()`.
+    """
+    layout = _prep.contact_graph(graph, min_count)
+    labels, xy = layout["labels"], layout["xy"]
+    counts = [e[2] for e in layout["edges"] if e[3]] or [1]
+    widest = max(max(counts), 1)
+
+    def color(i):
+        if isinstance(palette, dict):
+            return palette.get(labels[i], _style.color(i))
+        if palette is not None:
+            return palette[i % len(palette)]
+        return _style.color(i)
+
+    with _style.context():
+        figure, axes = _plt.subplots(figsize=figsize or (5.2, 5.2))
+        for i, j, count, kept in layout["edges"]:
+            (x0, y0), (x1, y1) = xy[i], xy[j]
+            axes.plot([x0, x1], [y0, y1],
+                      color="#4d4d4d" if kept else _style.MISSING_COLOR,
+                      linestyle="-" if kept else "--", zorder=1,
+                      linewidth=1.0 + 5.0 * count / widest if kept else 1.0)
+            if count:
+                axes.text(0.5 * (x0 + x1), 0.5 * (y0 + y1), str(count),
+                          ha="center", va="center", fontsize=8, zorder=3,
+                          bbox=_style.LABEL_BOX)
+        size = 300 + 2500 * layout["size"] / max(layout["size"].max(), 1e-12)
+        axes.scatter(xy[:, 0], xy[:, 1], s=size, zorder=2, linewidths=0.8,
+                     edgecolors="white",
+                     color=[color(i) for i in range(len(labels))])
+        for i, label in enumerate(labels):
+            axes.annotate("%s\n%.0f%%" % (label, 100 * layout["size"][i]),
+                          xy[i], xytext=(1.32 * xy[i, 0], 1.32 * xy[i, 1]),
+                          ha="center", va="center", fontsize=9)
+        axes.set_xlim(-1.6, 1.6)
+        axes.set_ylim(-1.6, 1.6)
+        axes.set_aspect("equal")
+        axes.axis("off")
+        axes.set_title("contact graph: %d categories, %d contacts%s"
+                       % (len(labels), sum(e[3] for e in layout["edges"]),
+                          "" if graph.is_chordal() else " (not chordal)"))
+        figure.tight_layout()
+    return figure
