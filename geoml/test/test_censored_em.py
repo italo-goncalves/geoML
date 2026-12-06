@@ -258,7 +258,7 @@ def test_calls_in_chunks_take_the_steps_of_one_call():
 def test_new_data_start_the_chains_afresh():
     model = _mixing()
     model.train_sem(1, 2)
-    assert model._sem["cycle"] == 1
+    assert model._sem.cycle == 1
     model._set_data(model.data)
     assert model._sem is None
 

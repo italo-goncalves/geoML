@@ -1045,6 +1045,20 @@ class GP(_GPModel):
             print("\n")
 
 
+@_dataclasses.dataclass
+class _SemState:
+    """What a call of `VGPNetwork.train_sem` leaves for the next: the
+    arguments that shape the chains, the likelihoods completed with a chain
+    state per copy, the cycles taken, the parameters of the last cycles
+    when they are averaged, and the last cycle's own while the average is
+    in place."""
+    key: tuple
+    targets: list
+    cycle: int = 0
+    kept: list = _dataclasses.field(default_factory=list)
+    last: "list | None" = None
+
+
 class VGPNetwork(_GPModel):
     """Variational Gaussian process network.
 
@@ -2096,19 +2110,18 @@ class VGPNetwork(_GPModel):
                              "each of n_imp copies once: use n_imp=1")
         state = self._sem
         key = (n_imp, bool(force))
-        if state is None or state["key"] != key:
-            state = self._sem = dict(key=key, cycle=0,
-                                     targets=self._sem_targets(n_imp, force),
-                                     kept=[], last=None)
-        targets = state["targets"]
+        if state is None or state.key != key:
+            state = self._sem = _SemState(
+                key, self._sem_targets(n_imp, force))
+        targets = state.targets
         if not targets:
             self._sem = None
             raise ValueError("no variable has entries to complete")
-        if state["last"] is not None:
+        if state.last is not None:
             # the previous call left the average in place; the chain goes on
             # from the last cycle
-            self._set_parameter_values(state["last"])
-            state["last"] = None
+            self._set_parameter_values(state.last)
+            state.last = None
 
         data = self.data
         n = data.n_data
@@ -2141,7 +2154,7 @@ class VGPNetwork(_GPModel):
                                     for k in range(n_imp)])] = 1.0 / n_imp
             with _progress.reporting("sem", cycles, "cycle") as report:
                 for c in range(cycles):
-                    cycle = state["cycle"]
+                    cycle = state.cycle
                     self._sem_e_step(targets, positions, n_imp, sweeps,
                                      _np.random.default_rng([seed, cycle]))
                     self.has_value = self.has_value * _np.where(
@@ -2161,9 +2174,9 @@ class VGPNetwork(_GPModel):
                         self.train_svi(iterations)
                     else:
                         self.train_by_expert(iterations)
-                    state["cycle"] = cycle + 1
+                    state.cycle = cycle + 1
                     if average > 0:
-                        state["kept"] = (state["kept"] + [
+                        state.kept = (state.kept + [
                             self._parameter_values()])[-average:]
                     if callback is not None:
                         callback(cycle, self)
@@ -2183,9 +2196,9 @@ class VGPNetwork(_GPModel):
             if not finished:
                 # a cancelled chain is not resumed
                 self._sem = None
-        if average > 0 and state["kept"]:
-            state["last"] = self._parameter_values()
-            kept = state["kept"]
+        if average > 0 and state.kept:
+            state.last = self._parameter_values()
+            kept = state.kept
             self._set_parameter_values(
                 [_np.mean([k[j] for k in kept], axis=0)
                  for j in range(len(kept[0]))])
