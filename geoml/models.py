@@ -4486,12 +4486,15 @@ class VGPNetwork(_GPModel):
             else where
         truths = {v: _measured_truth(newdata.variables[v])
                   for v, _ in self._measured_variables()}
+        codes = {v: _censoring_codes(newdata.variables[v]).reshape(
+                     truths[v][0].shape) for v in truths}
         rows = visit & _np.any(
-            [has.any(axis=1) for _, has, _ in truths.values()] or
+            [has.any(axis=1) | (codes[v] != 0).any(axis=1)
+             for v, (_, has, _) in truths.items()] or
             [_np.zeros(newdata.n_data, dtype=bool)], axis=0)
         if not rows.any():
             return None
-        return _MeasurementCheck(self, newdata, truths, rows)
+        return _MeasurementCheck(self, newdata, truths, rows, codes)
 
     def _write_warped(self, newdata, rows, column):
         """The `warped_*` columns at `rows` (see `predict`), `column(name)`
@@ -4508,8 +4511,11 @@ class VGPNetwork(_GPModel):
                 # a mixture of likelihoods has a warped space per component
                 # and no one to store
                 continue
-            # the whole row or nothing: a warping may mix the columns
-            full = rows & _np.all(has_value == 1.0, axis=1)
+            # the whole row or nothing: a warping may mix the columns, and
+            # a censored entry's number is a limit, not a value
+            full = rows & _np.all(has_value == 1.0, axis=1) & _np.all(
+                _censoring_codes(newdata.variables[v]).reshape(
+                    values.shape) == 0, axis=1)
             if not full.any():
                 continue
             warped, _ = lik.warping.forward(values[full])
@@ -4707,6 +4713,11 @@ class VGPNetwork(_GPModel):
         equally likely readings per location -- the distribution to compare
         against measured data, as an accuracy plot or a cross-validation
         does.
+
+        A reading is a number wherever it falls, a detection limit
+        included: the model describes what a laboratory measures before it
+        censors, and how a reading below a limit would be reported is the
+        laboratory's rule, not the model's.
 
         Nothing is stored: `newdata` is not modified.
 
@@ -5864,6 +5875,12 @@ def _measured_truth(variable):
     over as fractions of the whole; compared with samples in the parts'
     own units, a composition declared in percent was scored against numbers
     a hundred times too small.
+
+    A censored entry is not a value: its number is a limit, and scoring
+    samples against it as if it were measured would reward a model for
+    putting the ground at the limit. It counts as unmeasured here, for every
+    score, PIT and calibration this feeds; `predict` writes it a
+    `plimit_*` column instead (`_MeasurementCheck`).
     """
     values, has_value = variable.get_measurements()
     values = _np.asarray(variable.from_model_units(
@@ -5873,7 +5890,8 @@ def _measured_truth(variable):
         values = values[:, None]
     if has_value.ndim == 1:
         has_value = has_value[:, None]
-    has_value = _np.broadcast_to(has_value == 1, values.shape)
+    has_value = _np.broadcast_to(has_value == 1, values.shape) \
+        & (_censoring_codes(variable).reshape(values.shape) == 0)
     parts = getattr(variable, "labels", None)
     return values, has_value, [variable.name] if parts is None \
         else list(parts)
@@ -5890,11 +5908,12 @@ class _MeasurementCheck:
     """The PITs and the warped values of a prediction's measured rows,
     written batch by batch (`VGPNetwork._measurement_check`)."""
 
-    def __init__(self, model, newdata, truths, rows):
+    def __init__(self, model, newdata, truths, rows, codes):
         self.model = model
         self.newdata = newdata
         self.truths = truths
         self.rows = rows
+        self.codes = codes
         self.pit = {}
 
     def column(self, name):
@@ -5906,7 +5925,8 @@ class _MeasurementCheck:
 
     def add(self, batch, samples):
         """Writes the PITs of `batch`'s measured rows, from its samples,
-        and their warped values."""
+        their warped values, and for a censored entry the probability the
+        samples give the side of its limit the report names."""
         for (v, _), values in zip(self.model._measured_variables(), samples):
             sample = self.model.data.variables[v].from_model_units(
                 _np.asarray(values))
@@ -5920,6 +5940,20 @@ class _MeasurementCheck:
                     self.pit[key] = self.column(key)
                 self.pit[key][batch[measured]] = _pit(
                     sample[measured, c, :], truth[batch, c][measured])
+                self.newdata.add_metadata(key, self.pit[key])
+            for c, component in enumerate(components):
+                side = self.codes[v][batch, c] * self.rows[batch]
+                censored = side != 0
+                if not censored.any():
+                    continue
+                key = _pit_column(v, component).replace("pit_", "plimit_", 1)
+                if key not in self.pit:
+                    self.pit[key] = self.column(key)
+                draws = sample[censored, c, :]
+                limit = truth[batch, c][censored][:, None]
+                below = _np.mean(draws < limit, axis=1)
+                self.pit[key][batch[censored]] = _np.where(
+                    side[censored] < 0, below, 1.0 - below)
                 self.newdata.add_metadata(key, self.pit[key])
         here = _np.zeros(self.newdata.n_data, dtype=bool)
         here[batch] = True

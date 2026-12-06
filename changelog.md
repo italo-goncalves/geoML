@@ -41,6 +41,15 @@ columns, or any other kind, leaves the censored entries out with a
 warning, and the warpings start from the complete rows with no limit
 among them. `EpsilonInsensitive` and `Huber` noise gained log-space CDFs,
 and a scalar `Mixture` its probabilities.
+* **A censored entry is scored as a limit, not a value.** The PITs,
+`cross_validate`'s and `score_measurements`' scores, `conformalize`,
+`accuracy` and `spread_check` leave it out; a prediction into a container
+holding one writes `plimit_<variable>[_<component>]` instead, the share of
+the measurement samples on the side of the limit the report names, and no
+`warped_*` value for its row. `histogram` draws censored entries apart, as
+a hatched bar in the bin of their limit, and leaves them out of the
+statistics. `predict_measurements` still draws plain numbers below a
+limit: how a laboratory would report one is its rule, not the model's.
 * **Fix: a Box-Cox or Yeo-Johnson exponent at zero had no gradient.** The
 branch `BoxCox._power` takes within 1e-8 of zero did not depend on the
 exponent, so an exponent whose start was clipped onto its lower bound --

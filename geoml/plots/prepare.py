@@ -812,6 +812,30 @@ def statistics_top(counts: _types.ArrayLike, edges: _types.ArrayLike,
                1.02 * tallest / max(1.0 - height, 0.1))
 
 
+def uncensored(part) -> _np.ndarray:
+    """A continuous part's measurements, a censored one missing.
+
+    The number held at a censored entry is a detection limit, not a value,
+    so a figure comparing values with what the model says leaves it out.
+    """
+    values = part.measurements.values.to_numpy().astype(float)
+    codes = censoring_codes(part)[:, 0]
+    return _np.where(codes != 0, _np.nan, values)
+
+
+def censoring_codes(var) -> _np.ndarray:
+    """`(n_data, n_columns)` censoring codes of a continuous or vector
+    variable, a column per component: -1 below the limit held there, +1
+    above it, 0 at a value. A part that holds no codes reads 0."""
+    components = getattr(var, "components", None)
+    parts = [var] if components is None \
+        else [components[label] for label in var.labels]
+    return _np.stack(
+        [part.get_censoring() if hasattr(part, "get_censoring")
+         else _np.zeros(part.coordinates.n_data, dtype=_np.int8)
+         for part in parts], axis=1)
+
+
 def continuous_parts(var) -> "list[_data.ContinuousVariable]":
     """The continuous columns a figure draws, one per component.
 
@@ -1247,7 +1271,7 @@ def spread_check(container: "_data._SpatialData", name: str,
                 "the residuals against; predict with `include_noise=True`, "
                 "which is the default" % str(part.name))
 
-        measured = part.measurements.values.to_numpy().astype(float)
+        measured = uncensored(part)
         predicted = part.prediction.values.to_numpy().astype(float)
         noise = part.noise_variance.values.to_numpy().astype(float)
 
