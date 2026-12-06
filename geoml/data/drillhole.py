@@ -27,6 +27,7 @@ import pyvista as _pv
 
 import geoml._types as _types
 import geoml.data.containers as _data
+import geoml.data.contacts as _contacts
 import geoml.data.variables as _variables
 import geoml.viz.plotly as _py
 
@@ -2014,6 +2015,55 @@ class DrillholeData(_data._SpatialData):
             measurements_a=value[above][keep],
             measurements_b=value[below][keep])
         return point
+
+    def contact_graph(self, domain: "str | tuple[str, str]",
+                      min_count: int = 1) -> "_contacts.ContactGraph":
+        """
+        Which categories touch down the holes, as a contact graph.
+
+        Counts the category above and below every contact `get_contacts`
+        finds, in either order, and allows the pairs seen at least
+        `min_count` times. The counts stay with the graph for review, and
+        each category's proportion is its share of the logged length.
+
+        Parameters
+        ----------
+        domain : str or tuple
+            The categorical column, as in `composite()`.
+        min_count : int
+            How often a pair must be seen to be allowed.
+
+        Returns
+        -------
+        graph : geoml.data.ContactGraph
+
+        See Also
+        --------
+        geoml.data.ContactGraph.category_map : the category map a model
+            reads through.
+        """
+        table, column = self._resolve_domain(domain)
+        runs = _merge_runs(table.data, column)
+        value = _np.asarray(runs[column])
+        logged = ~_pd.isna(value)
+        labels = [str(x) for x in _pd.unique(value[logged])]
+
+        hole = _np.asarray(runs[HOLE])
+        start = _np.asarray(runs[FROM], dtype=float)
+        end = _np.asarray(runs[TO], dtype=float)
+        touching = (hole[1:] == hole[:-1]) \
+            & (_np.abs(start[1:] - end[:-1]) <= _TOL) \
+            & (value[1:] != value[:-1])
+        above = _np.where(touching)[0]
+
+        length = (end - start)[logged]
+        text = value[logged].astype(str)
+        proportions = _np.array([length[text == label].sum()
+                                 for label in labels])
+        proportions = proportions / max(proportions.sum(), 1e-300)
+        return _contacts.ContactGraph.from_contacts(
+            labels, value[above], value[above + 1], min_count=min_count,
+            proportions=proportions)
 
     def as_classification_input(self, domain: "str | tuple[str, str]",
                                 length: float = 5.0,

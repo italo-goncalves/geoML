@@ -359,3 +359,96 @@ def arctic_lake():
         units={'Sand': '%', 'Silt': '%', 'Clay': '%'})
 
     return arctic_lake_data
+
+
+def contact_section(seed: int = 20261204, clustered: bool = False):
+    """
+    A synthetic vertical section of four categories with known contacts.
+
+    Four categories made by a known rule from two latent fields: A at the
+    bottom, B above it, and C and D side by side on top, so the contacts
+    are A-B, B-C, B-D and C-D, and A never touches C or D. Eight vertical
+    holes 25 m apart sample it every 2 m; a contact point sits midway
+    between consecutive samples of a hole whose categories differ, as a
+    drillhole conversion places them.
+
+    Parameters
+    ----------
+    seed : int
+        Draws the two fields; the main case is the default, and the
+        research note's replicates are seeds 1 to 4.
+    clustered : bool
+        Adds ten holes 3 m apart at 70-97 m, so that the samples'
+        proportions are biased while the section is not.
+
+    Returns
+    -------
+    data : geoml.data.PointData
+        The samples and contact points, coordinates `X` and `Z` (metres),
+        a rock type variable `rock` and the metadata `HOLEID` and `DEPTH`.
+    grid : geoml.data.Grid2D
+        The section on a 2 m grid, holding the true category as `rock`.
+
+    Notes
+    -----
+    The fields are `f1 = 0.04 (z - 50) + g1` and `f2 = g2`, with `g1` and
+    `g2` Gaussian-kernel GPs (sills 0.2 and 1, ranges 150 x 40 m and
+    60 x 60 m) drawn by 4000 random Fourier features each; the rule is
+    A below `f1 = -0.4`, B below `f1 = 0.35`, then C where `f2 < 0` and D
+    elsewhere. It is the synthetic section of the category-map design
+    record (`docs/category-maps.md`).
+    """
+    rng = _np.random.default_rng(seed)
+    labels = _np.array(["A", "B", "C", "D"])
+
+    def field(sill, ranges):
+        ranges = _np.asarray(ranges, float)
+        omega = rng.normal(size=(4000, 2)) * _np.sqrt(6.0) / ranges
+        phase = rng.uniform(0, 2 * _np.pi, 4000)
+        weight = rng.normal(size=4000)
+        return lambda x: _np.sqrt(sill * 2.0 / 4000) \
+            * _np.cos(x @ omega.T + phase) @ weight
+
+    g1 = field(0.2, (150.0, 40.0))
+    g2 = field(1.0, (60.0, 60.0))
+
+    def rock(x):
+        f1 = 0.04 * (x[:, 1] - 50.0) + g1(x)
+        f2 = g2(x)
+        return _np.where(f1 < -0.4, 0, _np.where(
+            f1 < 0.35, 1, _np.where(f2 < 0, 2, 3)))
+
+    hole_x = _np.arange(12.5, 200.0, 25.0)
+    if clustered:
+        hole_x = _np.r_[hole_x, _np.arange(70.0, 100.0, 3.0)]
+    depth = _np.arange(1.0, 100.0, 2.0)
+    x, z, hole, down, above, below = [], [], [], [], [], []
+    for h, hx in enumerate(hole_x):
+        points = _np.stack([_np.full(len(depth), hx), 100.0 - depth], 1)
+        cats = labels[rock(points)]
+        x.append(points[:, 0])
+        z.append(points[:, 1])
+        hole.append(_np.full(len(depth), f"H{h + 1:02d}"))
+        down.append(depth)
+        above.append(cats)
+        below.append(cats)
+        change = _np.where(cats[1:] != cats[:-1])[0]
+        x.append(_np.full(len(change), hx))
+        z.append(100.0 - depth[change] - 1.0)
+        hole.append(_np.full(len(change), f"H{h + 1:02d}"))
+        down.append(depth[change] + 1.0)
+        above.append(cats[change])
+        below.append(cats[change + 1])
+    frame = _pd.DataFrame({"X": _np.concatenate(x), "Z": _np.concatenate(z)})
+    data = _data.PointData(frame, ["X", "Z"])
+    data.add_rock_type_variable("rock", labels=list(labels),
+                                measurements_a=_np.concatenate(above),
+                                measurements_b=_np.concatenate(below))
+    data.add_metadata("HOLEID", _np.concatenate(hole))
+    data.add_metadata("DEPTH", _np.concatenate(down))
+
+    grid = _data.Grid2D(start=[0.0, 0.0], n=[101, 51], step=[2.0, 2.0])
+    truth = labels[rock(_np.asarray(grid.coordinates, dtype=float))]
+    grid.add_rock_type_variable("rock", labels=list(labels),
+                                measurements_a=truth)
+    return data, grid

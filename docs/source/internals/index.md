@@ -10,6 +10,7 @@ author six months later — rather than for its users.
 roadmap
 variable-block-models
 mesh-sets
+category-maps
 catalogue
 variable-paths
 cross-validation

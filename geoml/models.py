@@ -1227,6 +1227,7 @@ class VGPNetwork(_GPModel):
         stored = None if stored is None \
             else _np.asarray(stored.values, dtype=float).ravel()
         for i, v in enumerate(self.variables):
+            self.likelihoods[i]._bind(data.variables[v])
             y, has_value = data.variables[v].get_measurements()
             has_value = _np.all(has_value == 1.0, axis=1)
             y = y[has_value, :]

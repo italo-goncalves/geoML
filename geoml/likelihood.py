@@ -15,6 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from scipy.linalg import helmert as _helmert
+from scipy.special import ndtri as _scipy_ndtri
 import copy as _copy
 import warnings as _warnings
 from collections.abc import Sequence
@@ -808,6 +809,11 @@ class _Likelihood(_gpr.Parametric):
         if _network._realization_xla() and not _tf.executing_eagerly():
             fold = _tf.function(fold, jit_compile=True)
         return fold(grouped)
+
+    def _bind(self, variable):
+        """Told the variable it models, when the model is built; nothing to
+        do for most likelihoods."""
+        pass
 
     def initialize(self, y, weights=None):
         pass
@@ -2879,6 +2885,528 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         return output
 
 
+def _log_interval(mu, sd, low, high):
+    """log P(low <= f < high) for f ~ N(mu, sd**2), without losing the
+    tails; `low`/`high` None for minus/plus infinity. Of the two equal
+    differences of Phi, the one taken on the side of the interval away
+    from the mean keeps its precision."""
+    normal = _tfd.Normal(_tf.constant(0.0, _tf.float64),
+                         _tf.constant(1.0, _tf.float64))
+    if low is None and high is None:
+        return _tf.zeros_like(mu)
+    if low is None:
+        return normal.log_cdf((high - mu) / sd)
+    if high is None:
+        return normal.log_cdf((mu - low) / sd)
+
+    def difference(first, second):
+        # second <= first; the guard keeps the logarithm finite where the
+        # two meet in rounding, the unused branch of the `where` included
+        return _tfp.math.log_sub_exp(
+            first, _tf.minimum(second, first - 1e-12 * (1.0 + _tf.abs(first))))
+
+    below = difference(normal.log_cdf((high - mu) / sd),
+                       normal.log_cdf((low - mu) / sd))
+    above = difference(normal.log_cdf((mu - low) / sd),
+                       normal.log_cdf((mu - high) / sd))
+    return _tf.where(mu < 0.5 * (low + high), above, below)
+
+
+def _repair_function(adjacency):
+    """The repair of a simplex branch: a continuous map of the simplex onto
+    the compositions whose parts all touch (the clique complex of the
+    groups' chordal graph `adjacency`), as a function `(..., n) -> (...,
+    n)`.
+
+    At a clique separator, the heaviest of the components it leaves keeps
+    the difference between its mass and the second heaviest's, the others
+    drop to zero, and the separator takes what was removed in equal parts;
+    then the same on the heaviest component with the separator. At a tie
+    between the two heaviest both are already zero, which is what makes the
+    switch continuous. The recursion is unrolled over the graph once: every
+    branch is computed for every row and the heaviest component's kept by a
+    mask, so the function has no data-dependent control flow.
+    """
+    import geoml.data.contacts as _contacts
+
+    n = len(adjacency)
+
+    def build(nodes):
+        cut = _contacts.separator(adjacency, nodes)
+        if cut is None:
+            return lambda p: p
+        separator, parts = cut
+        masks = [_tf.constant(_np.isin(_np.arange(n), part).astype(float),
+                              _tf.float64) for part in parts]
+        on_separator = _tf.constant(
+            _np.isin(_np.arange(n), separator).astype(float), _tf.float64)
+        inner = [build(sorted(part + separator)) for part in parts]
+
+        def step(p):
+            mass = _tf.stack([_tf.reduce_sum(p * mask, -1) for mask in masks],
+                             -1)
+            best = _tf.reduce_max(mass, -1)
+            winner = _tf.one_hot(_tf.argmax(mass, -1), len(parts),
+                                 dtype=_tf.float64)
+            second = _tf.reduce_max(
+                _tf.where(winner > 0, _tf.constant(-1.0, _tf.float64), mass),
+                -1)
+            keep = best - second
+            removed = _tf.reduce_sum(mass, -1) - keep
+            ratio = _tf.math.divide_no_nan(keep, best)[..., None]
+            scale = _tf.add_n([winner[..., i:i + 1] * mask
+                               for i, mask in enumerate(masks)])
+            q = p * (1.0 - on_separator) * scale * ratio                 + p * on_separator                 + on_separator * (removed / len(separator))[..., None]
+            return _tf.add_n([winner[..., i:i + 1] * sub(q)
+                              for i, sub in enumerate(inner)])
+        return step
+
+    return build(list(range(n)))
+
+
+def _describe_branch(category_map, number):
+    import geoml.data.contacts as _contacts
+
+    return _contacts.describe_map(
+        _contacts.map_branches(category_map)[number][0])
+
+
+class _ShareAnchor:
+    """The Dirichlet log-density of a simplex branch's group shares under
+    N(0, I) latents, as the prior of the branch's offsets (a parameter
+    prior joins the objective as a MAP term). Rebuilt by the likelihood's
+    constructor, so a save never holds it."""
+
+    def __init__(self, likelihood, branch):
+        self.likelihood = likelihood
+        self.branch = branch
+
+    def log_prob(self, offsets):
+        lik = self.likelihood
+        shares = lik._far_shares(self.branch, offsets)
+        target = lik.parameters[f"branch_{self.branch}_target"].get_value()
+        return _tf.reduce_sum(lik.anchor_strength * target
+                              * _tf.math.log(shares + 1e-12))
+
+
+class CategoryMapIndicator(_CategoricalLikelihood):
+    """
+    Categories read off latent GPs through a category map.
+
+    The category map divides latent space into one region per category, so
+    the category a realization puts at a location is the region its latent
+    values fall in. Built from a contact graph
+    (`geoml.data.ContactGraph.category_map`), it lets two categories touch
+    only where the graph allows: a realization cannot put two categories
+    in contact unless their regions share a boundary.
+
+    The map is nested category branches, each dividing a set of categories
+    into groups by latents of its own:
+
+    - a **threshold branch** cuts one latent into intervals, one per group,
+      in order; its probabilities are exact, and its thresholds are set by
+      `initialize` from the declustered proportions, so that far from the
+      data each group takes its share;
+    - a **simplex branch** maps its latents linearly onto one score per
+      group, projects them onto the simplex (sparsemax) and repairs the
+      result onto the compositions its contacts allow, so that the hard
+      rule cannot cross between groups that do not touch. Its probabilities
+      relax the hard rule by a softmax of trained sharpness, averaged over
+      fixed scrambled Sobol points; a Dirichlet prior holds the groups'
+      shares of latent space to the proportions.
+
+    A category's probability is the product of its groups' probabilities
+    along its path through the map, summed over its repetitions.
+
+    Parameters
+    ----------
+    category_map : dict
+        The category map, as `ContactGraph.category_map` builds it or as
+        written by hand (see `geoml.data.contacts`).
+    sharpness : int
+        Data augmentation: the weight of the data is multiplied by this.
+    anchor_strength : float
+        Pseudo-samples of the Dirichlet prior on each simplex branch's
+        shares; 0 switches it off.
+    n_draws : int
+        Sobol points per location for a simplex branch's probabilities.
+    n_far : int
+        Sobol points for a simplex branch's shares of latent space.
+
+    Notes
+    -----
+    The likelihood reads `size` latent columns, the branches' latents in
+    depth-first order (`latent_labels`). Give each its own GP: the ranges a
+    category map's latents want differ widely. A map whose root is one
+    threshold branch is `OrderedGaussianIndicator`'s model.
+
+    See Also
+    --------
+    geoml.data.ContactGraph : which categories may touch, and the builder
+        of category maps.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        graph = geoml.data.ContactGraph.from_points(data, "rock",
+                                                    hole="HOLEID")
+        likelihood = geoml.likelihood.CategoryMapIndicator(
+            graph.category_map())
+    """
+
+    def __init__(self, category_map: dict, sharpness: int = 1,
+                 anchor_strength: float = 1000.0, n_draws: int = 64,
+                 n_far: int = 4096):
+        import geoml.data.contacts as _contacts
+
+        _contacts.check_map(category_map)
+        self.category_map = _copy.deepcopy(category_map)
+        self.sharpness = sharpness
+        self.anchor_strength = anchor_strength
+        self._branches = []
+        for number, (branch, start) in enumerate(
+                _contacts.map_branches(self.category_map)):
+            info = {"kind": branch["kind"], "start": start,
+                    "n": len(branch["groups"])}
+            if branch["kind"] == "simplex":
+                info.update(self._simplex_constants(branch, number, n_draws,
+                                                    n_far))
+            self._branches.append(info)
+        super().__init__(_contacts.map_latents(self.category_map))
+
+        # every leaf: its label and its path, (branch, group) from the root,
+        # the branches numbered in the order `map_branches` gives them
+        self._leaves = []
+        counter = [0]
+
+        def walk(branch, path):
+            number = counter[0]
+            counter[0] += 1
+            for g, group in enumerate(branch["groups"]):
+                step = path + [(number, g)]
+                if isinstance(group, str):
+                    self._leaves.append((group, step))
+                else:
+                    walk(group, step)
+
+        walk(self.category_map, [])
+        self.labels = _contacts.map_labels(self.category_map)
+        self.proportions = _np.ones(len(self.labels)) / len(self.labels)
+
+        rng = _rnd.rng()
+        for number, info in enumerate(self._branches):
+            n = info["n"]
+            if info["kind"] == "threshold":
+                self._add_parameter(
+                    f"branch_{number}_shares",
+                    _gpr.CompositionalParameter(_np.ones(n) / n, fixed=True))
+                continue
+            latents = info["latents"]
+            self._add_parameter(
+                f"branch_{number}_weights",
+                _gpr.RealParameter(rng.normal(size=(latents, n)),
+                                   _np.full((latents, n), -20.0),
+                                   _np.full((latents, n), 20.0)))
+            self._add_parameter(
+                f"branch_{number}_offsets",
+                _gpr.RealParameter(
+                    _np.zeros(n), _np.full(n, -20.0), _np.full(n, 20.0),
+                    prior=_ShareAnchor(self, number)
+                    if anchor_strength > 0 else None))
+            self._add_parameter(
+                f"branch_{number}_log_sharpness",
+                _gpr.RealParameter(_np.log(10.0), 0.0, 9.0))
+            distinct = info["to_distinct"].shape[1]
+            self._add_parameter(
+                f"branch_{number}_target",
+                _gpr.CompositionalParameter(_np.ones(distinct) / distinct,
+                                            fixed=True))
+
+    # the sharpness of the soft rule the far-field shares are read through:
+    # soft enough for a gradient, hard enough to be the rule's shares within
+    # a hundredth (measured in the research note on 200 random rules)
+    _FAR_SHARPNESS = 100.0
+
+    @staticmethod
+    def _simplex_constants(branch, number, n_draws, n_far):
+        """What a simplex branch computes with that never trains: its
+        groups' graph and repair, which groups repeat which, and the fixed
+        Sobol points its probabilities and shares average over."""
+        import json as _json
+        import geoml.data.contacts as _contacts
+
+        n = len(branch["groups"])
+        adjacency = _np.zeros((n, n), dtype=bool)
+        for i, j in branch["contacts"]:
+            adjacency[i, j] = adjacency[j, i] = True
+        keys = [_json.dumps(g, sort_keys=True) for g in branch["groups"]]
+        distinct = list(dict.fromkeys(keys))
+        to_distinct = _np.zeros((n, len(distinct)))
+        for g, key in enumerate(keys):
+            to_distinct[g, distinct.index(key)] = 1.0
+        latents = int(branch["latents"])
+
+        def normals(count, seed):
+            points = _rnd.sobol_engine(latents, seed).random(count)
+            return _scipy_ndtri(_np.clip(points, 1e-12, 1 - 1e-12))
+
+        return {"latents": latents, "adjacency": adjacency,
+                "to_distinct": to_distinct,
+                "repair": _repair_function(adjacency),
+                "draws": normals(n_draws, 1000 + number),
+                "far": normals(n_far, 2000 + number),
+                "contacts": [tuple(pair) for pair in branch["contacts"]]}
+
+    @property
+    def data_size(self):
+        return len(self.labels)
+
+    def _bind(self, variable):
+        """Puts the categories in the variable's order, after checking that
+        the map holds exactly the variable's categories."""
+        import geoml.data.contacts as _contacts
+
+        labels = [str(label) for label in variable.labels]
+        _contacts.check_map(self.category_map, labels)
+        self.labels = labels
+
+    def latent_labels(self) -> "list[str]":
+        """One name per latent column: its branch, and the latent's number
+        inside it where the branch has several."""
+        import geoml.data.contacts as _contacts
+
+        out = []
+        for branch, _ in _contacts.map_branches(self.category_map):
+            text = _contacts.describe_map(branch)
+            n = 1 if branch["kind"] == "threshold" else branch["latents"]
+            out += [text] if n == 1 else [f"{text} :{i}" for i in range(n)]
+        return out
+
+    # ------------------------------------------------------------------
+    # proportions
+    # ------------------------------------------------------------------
+    def initialize(self, y, weights=None):
+        """Sets the thresholds from the proportions of the (declustered)
+        indicators: far from the data, with each latent N(0, 1), every
+        group takes its share. A category held more than once is shared
+        equally among its repetitions."""
+        y = _np.asarray(y, dtype=float)
+        w = _np.ones(len(y)) if weights is None \
+            else _np.asarray(weights, dtype=float)
+        proportions = (w[:, None] * y).sum(axis=0) / max(w.sum(), 1e-300)
+        proportions = _np.clip(proportions, 1e-6, None)
+        proportions = proportions / proportions.sum()
+        self.proportions = proportions
+        masses = self._group_masses(proportions)
+        for number, info in enumerate(self._branches):
+            shares = masses[number] / masses[number].sum()
+            if info["kind"] == "threshold":
+                self.parameters[f"branch_{number}_shares"].set_value(shares)
+                continue
+            target = shares @ info["to_distinct"]
+            self.parameters[f"branch_{number}_target"].set_value(target)
+            self._start(number, target)
+
+    def _start(self, number, target, n_try=2000, n_points=4000):
+        """A starting rule for a simplex branch: weights and offsets drawn
+        from the package's generator until the hard rule realises every
+        contact of the branch and gives every group a share of latent space
+        (5%, or half its target where that is less). Only the search is
+        random; training moves the rule from there."""
+        info = self._branches[number]
+        rng = _rnd.rng()
+        latents, n = info["latents"], info["n"]
+        f = rng.normal(size=(n_points, latents))
+        nearby = f + 0.01 * rng.normal(size=f.shape)
+        wanted = {frozenset(pair) for pair in info["contacts"]}
+        floor = _np.minimum(0.05, 0.5 * target)
+        for _ in range(n_try):
+            weights = rng.normal(size=(latents, n))
+            offsets = rng.normal(scale=0.5, size=n)
+            first = _np.argmax(self._units(number, _tf.constant(f),
+                                           weights, offsets), axis=1)
+            second = _np.argmax(self._units(number, _tf.constant(nearby),
+                                            weights, offsets), axis=1)
+            moved = first != second
+            seen = {frozenset(pair) for pair in
+                    zip(first[moved].tolist(), second[moved].tolist())}
+            shares = _np.bincount(first, minlength=n) / n_points
+            if wanted <= seen and _np.all(
+                    shares @ info["to_distinct"] >= floor):
+                self.parameters[f"branch_{number}_weights"].set_value(
+                    weights)
+                self.parameters[f"branch_{number}_offsets"].set_value(
+                    offsets)
+                return
+        raise ValueError(
+            f"no starting rule for the simplex branch "
+            f"{_describe_branch(self.category_map, number)} realises all its "
+            f"contacts in {n_try} draws; give it more latents")
+
+    def _group_masses(self, proportions):
+        """Each branch's groups' masses: the proportions of the categories
+        under each group, a repeated category's split among its leaves."""
+        index = {label: i for i, label in enumerate(self.labels)}
+        repeats = _np.zeros(len(self.labels))
+        for label, _ in self._leaves:
+            repeats[index[label]] += 1
+        masses = [_np.zeros(info["n"]) for info in self._branches]
+        for label, path in self._leaves:
+            mass = proportions[index[label]] / repeats[index[label]]
+            for number, g in path:
+                masses[number][g] += mass
+        return masses
+
+    # ------------------------------------------------------------------
+    # probabilities
+    # ------------------------------------------------------------------
+    def _thresholds(self, number):
+        shares = self.parameters[f"branch_{number}_shares"].get_value()
+        cumulative = _tf.clip_by_value(_tf.cumsum(shares)[:-1],
+                                       1e-12, 1.0 - 1e-12)
+        return _tfd.Normal(_tf.constant(0.0, _tf.float64),
+                           _tf.constant(1.0, _tf.float64)).quantile(
+            cumulative)
+
+    def _units(self, number, f, weights=None, offsets=None):
+        """A simplex branch's hard composition: `(rows, latents)` latent
+        values to `(rows, groups)` points of the compositions its contacts
+        allow -- sparsemax of the scores, then the repair."""
+        info = self._branches[number]
+        if weights is None:
+            weights = self.parameters[f"branch_{number}_weights"].get_value()
+        if offsets is None:
+            offsets = self.parameters[f"branch_{number}_offsets"].get_value()
+        scores = _tf.matmul(f, _tf.cast(weights, _tf.float64)) \
+            + _tf.cast(offsets, _tf.float64)[None, :]
+        return info["repair"](_warp._weighted_sparsemax(scores, 1.0))
+
+    def _soft(self, number, q, sharpness):
+        return _tf.nn.softmax(sharpness * q, axis=-1)
+
+    def _far_shares(self, number, offsets=None):
+        """Each distinct group's share of latent space under N(0, I), read
+        through a soft rule so that it has a gradient."""
+        info = self._branches[number]
+        q = self._units(number, _tf.constant(info["far"]), offsets=offsets)
+        shares = _tf.reduce_mean(self._soft(number, q, self._FAR_SHARPNESS),
+                                 axis=0)
+        return _tf.linalg.matvec(_tf.constant(info["to_distinct"]), shares,
+                                 transpose_a=True)
+
+    def _branch_log_probabilities(self, number, mu, var):
+        """(n, groups) log-probabilities of a branch's groups."""
+        info = self._branches[number]
+        if info["kind"] == "simplex":
+            columns = slice(info["start"], info["start"] + info["latents"])
+            m = mu[:, columns]
+            sd = _tf.sqrt(var[:, columns] + 1e-12)
+            draws = _tf.constant(info["draws"])
+            f = m[:, None, :] + sd[:, None, :] * draws[None, :, :]
+            rows = _tf.shape(m)[0]
+            q = self._units(number, _tf.reshape(f, [-1, info["latents"]]))
+            sharpness = _tf.exp(
+                self.parameters[f"branch_{number}_log_sharpness"].get_value())
+            p = _tf.reshape(self._soft(number, q, sharpness),
+                            [rows, -1, info["n"]])
+            return _tf.math.log(_tf.reduce_mean(p, axis=1) + 1e-300)
+        column = info["start"]
+        m = mu[:, column]
+        sd = _tf.sqrt(var[:, column] + 1e-12)
+        bounds = self._thresholds(number)
+        out = []
+        for g in range(info["n"]):
+            low = None if g == 0 else bounds[g - 1]
+            high = None if g == info["n"] - 1 else bounds[g]
+            out.append(_log_interval(m, sd, low, high))
+        return _tf.stack(out, axis=1)
+
+    def _category_log_probabilities(self, mu, var):
+        """(n, categories) log-probabilities, in the variable's order."""
+        factors = [self._branch_log_probabilities(number, mu, var)
+                   for number in range(len(self._branches))]
+        index = {label: i for i, label in enumerate(self.labels)}
+        per_category = [[] for _ in self.labels]
+        for label, path in self._leaves:
+            per_category[index[label]].append(
+                _tf.add_n([factors[number][:, g] for number, g in path]))
+        return _tf.stack([
+            terms[0] if len(terms) == 1
+            else _tf.reduce_logsumexp(_tf.stack(terms, axis=1), axis=1)
+            for terms in per_category], axis=1)
+
+    def log_lik(self, mu, var, y, has_value, samples=None, *args, **kwargs):
+        log_prob = self._category_log_probabilities(mu, var)
+        has_value = _tf.reduce_mean(has_value, axis=1)
+        data = _tf.reduce_sum(y * log_prob, axis=1)
+        return _tf.reduce_sum(data * has_value) * self.sharpness
+
+    # ------------------------------------------------------------------
+    # realizations
+    # ------------------------------------------------------------------
+    def _branch_margins(self, number, sims):
+        """(n, groups, n_sim): how far inside each group a realization is,
+        positive in the group it falls in and negative in every other."""
+        info = self._branches[number]
+        if info["kind"] == "simplex":
+            f = sims[:, info["start"]:info["start"] + info["latents"], :]
+            f = _tf.transpose(f, [0, 2, 1])
+            shape = _tf.shape(f)
+            q = self._units(number, _tf.reshape(f, [-1, info["latents"]]))
+            q = _tf.reshape(q, [shape[0], shape[1], info["n"]])
+            margins = []
+            for g in range(info["n"]):
+                others = _tf.reduce_max(_tf.concat(
+                    [q[:, :, :g], q[:, :, g + 1:]], axis=2), axis=2)
+                margins.append(q[:, :, g] - others)
+            return _tf.stack(margins, axis=1)
+        f = sims[:, info["start"], :]
+        bounds = self._thresholds(number)
+        out = []
+        for g in range(info["n"]):
+            margin = _tf.fill(_tf.shape(f), _tf.constant(_np.inf, f.dtype))
+            if g > 0:
+                margin = _tf.minimum(margin, f - bounds[g - 1])
+            if g < info["n"] - 1:
+                margin = _tf.minimum(margin, bounds[g] - f)
+            out.append(margin)
+        return _tf.stack(out, axis=1)
+
+    def _category_draws(self, sims):
+        """Each category's field in every realization, `(rows, categories,
+        n_sim)`: positive exactly where the realization puts the category
+        (its best leaf's smallest margin along the leaf's path), so the
+        "largest" rule reads the realization right."""
+        margins = [self._branch_margins(number, sims)
+                   for number in range(len(self._branches))]
+        index = {label: i for i, label in enumerate(self.labels)}
+        per_category = [[] for _ in self.labels]
+        for label, path in self._leaves:
+            leaf = margins[path[0][0]][:, path[0][1], :]
+            for number, g in path[1:]:
+                leaf = _tf.minimum(leaf, margins[number][:, g, :])
+            per_category[index[label]].append(leaf)
+        return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
+                          for terms in per_category], axis=1)
+
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                **kwargs):
+        prob = _tf.exp(self._category_log_probabilities(mu, var))
+        prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
+        draws = self._category_draws(sims)
+        draws_mean = _tf.reduce_mean(draws, axis=2)
+        draws_var = _tf.math.reduce_variance(draws, axis=2) + 1e-12
+        indicators = self._resolve(prob, draws_var, explained_var, n_splits,
+                                   draws)
+        output = {"mean": _aggregate(draws_mean, n_splits),
+                  "variance": _aggregate(draws_var, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
+        output.update(indicators)
+        return output
+
+
 class GradientIndicator(_Likelihood):
     def __init__(self, tol=1e-3):
         super().__init__(1)
@@ -3183,6 +3711,20 @@ for _likelihood, _rule in ((CategoricalGaussianIndicator, "largest"),
         "size": {"rule": "from_variable", "property": "n_classes"},
         "accepts": ["rock_type", "categorical"], "contour_rule": _rule,
         "params": {"n_components": _CLASSES}}
+# experimental until its training gates pass (docs/category-maps.md); a
+# realization takes the category whose leaf margin is largest, so the mesh
+# sets' "largest" rule reads it
+CategoryMapIndicator._catalogue = {
+    "category": "likelihood",
+    "size": {"rule": "custom",
+             "note": "one latent per threshold branch of the category "
+                     "map, plus each simplex branch's latents"},
+    "accepts": ["rock_type", "categorical"], "contour_rule": "largest",
+    "stability": "experimental",
+    "params": {"category_map": {"type": "json"},
+               "anchor_strength": {"constraints": {"min": 0}},
+               "n_draws": {"type": "int", "constraints": {"min": 1}},
+               "n_far": {"type": "int", "constraints": {"min": 1}}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
     "accepts": ["ordered_rock_type"],
@@ -3216,6 +3758,12 @@ for _class, _trained in (
         (BernoulliMaximumMargin, ["c_rate"]),
         (CategoricalGaussianIndicator, [_SHIFTS]),
         (HierarchicalGaussianIndicator, [_SHIFTS]),
+        # one of each per simplex branch, `{i}` the branch's number in the
+        # map's preorder; a threshold branch's shares never train
+        (CategoryMapIndicator, [
+            {"name": f"branch_{{i}}_{name}", "start": None,
+             "exists_when": {"branch_kind": "simplex"}}
+            for name in ("weights", "offsets", "log_sharpness")]),
         (OrderedGaussianIndicator, [
             {"name": "thresholds",
              "exists_when": {"argument": "levels", "at_least": 2}}])):

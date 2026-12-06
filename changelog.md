@@ -1,3 +1,29 @@
+## version 0.11.0
+* **Contact graphs and category maps** (experimental; design record
+`docs/category-maps.md`). `data.ContactGraph` says which categories touch:
+by hand, from drillholes (`DrillholeData.contact_graph`), or from points
+(`ContactGraph.from_points`, along each hole where a hole id is given, by
+depth or by distance, and between nearest neighbours within a required
+distance otherwise), with the counts kept for review, `min_count` to drop
+rare pairs, `compare` to set two graphs side by side and `plot()` on both
+backends. `category_map()` builds the rule that reads categories off latent
+fields so that only the graph's contacts can occur: threshold branches (one
+latent, intervals) where the graph is a line of groups, simplex branches
+(several latents, a sparsemax repaired onto the graph's cliques) where it is
+not, nested, repeating a category where the graph needs it and saying so.
+`likelihood.CategoryMapIndicator` reads the map: exact interval
+probabilities on a threshold branch, a learned-sharpness relaxation over
+fixed Sobol points on a simplex one, each simplex branch's shares of latent
+space anchored to the declustered proportions by a Dirichlet prior on its
+offsets, and realizations by the hard rule, a field per category positive
+where it wins, so `MeshSet(rule="largest")` contours them.
+`Explorer.category_map()` and `Interactive.category_map()` draw a fitted
+map, one panel per branch. On five synthetic sections the built map
+realized no forbidden contact (one field per category: 0.97% of contacts)
+at an accuracy within 0.003 and a log score of -0.130 against -0.199.
+* **The catalogue's conditions take `branch_kind`**: a parameter that
+exists once per simplex branch of the category map.
+
 ## version 0.10.19
 * **Faster predictions where the noise is integrated through a mixing
 warping.** The fold over the noise nodes in `integrated_backward` is now

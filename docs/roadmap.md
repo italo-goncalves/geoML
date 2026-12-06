@@ -2284,6 +2284,10 @@ not the integral. Weigh against what the indicator formulation already buys
 and PGS has no equivalent of: contacts as the zero level set of `ind_skew`,
 which the block refinement and the surface extraction both read. Reopens the
 shelved transition-counts diagnostic in §3, which shares the rule.
+*Built 2026-12-05 as category maps from a contact graph
+(`CategoryMapIndicator`, `ContactGraph`, experimental in 0.11.0):
+`docs/category-maps.md`, with the measurements. Open there: restarts of a
+simplex branch, trained thresholds, rings around a junction.*
 
 **L — Mixtures of GP nodes for multimodal distributions.** Nothing can say
 "this field is drawn from one of K regimes": every composition stays
@@ -2943,7 +2947,10 @@ both tables come from the same point sequence, ordered by the `HOLEID` and
 holes can still break the rules away from data, a second reading through the
 volume is owed. Report three tables — data, model at the holes, model in the
 volume — as row-normalized frequencies, with raw counts kept for the
-forbidden cells.
+forbidden cells. *Built with the category maps (2026-12-05):
+`ContactGraph.from_points` on the data, on a realization at the holes and on
+a realization of a grid, and `compare`, give the three tables; a figure
+of its own is still owed. `docs/category-maps.md`.*
 
 **M — *[geostat]* Resource classification from the ensemble.** Shelved
 until there is a way to define mining volumes. The criterion practitioners

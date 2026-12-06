@@ -606,6 +606,12 @@ def every_variable():
     return point
 
 
+# the fixture's two categories, on one branch of each kind
+_SIMPLEX_MAP = {"kind": "simplex", "latents": 1,
+                "groups": ["granite", "basalt"], "contacts": [[0, 1]]}
+_THRESHOLD_MAP = {"kind": "threshold", "groups": ["granite", "basalt"]}
+
+
 def _likelihood(cls, length):
     """`cls` sized for a variable of `length` columns; Gamma warped by the
     identity, its data being positive and its density zero below zero."""
@@ -627,6 +633,8 @@ def _likelihood(cls, length):
         return cls(2)
     if cls is lk.OrderedGaussianIndicator:
         return cls(1)
+    if cls is lk.CategoryMapIndicator:
+        return cls(_SIMPLEX_MAP)
     if cls in (lk.Bernoulli, lk.BernoulliMaximumMargin):
         return cls()
     return cls(wp.ZScore(length))
@@ -776,6 +784,9 @@ def _conditioned_builds():
             builds.append((cls, (2,), {"bias": bias}, {}))
     for levels in (1, 3):
         builds.append((lk.OrderedGaussianIndicator, (levels,), {}, {}))
+    for spec in (_SIMPLEX_MAP, _THRESHOLD_MAP):
+        builds.append((lk.CategoryMapIndicator, (spec,), {},
+                       {"branch_kind": {spec["kind"]}}))
     return builds
 
 
@@ -786,6 +797,8 @@ def _holds(condition, arguments, facts):
         if clause in ("parent_size", "input_dimension"):
             if facts[clause] != wanted:
                 return False
+        if clause == "branch_kind" and wanted not in facts[clause]:
+            return False
     if "argument" not in condition:
         return True
     value = arguments[condition["argument"]]

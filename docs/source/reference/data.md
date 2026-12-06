@@ -61,6 +61,20 @@ Design record: {doc}`../internals/mesh-sets`.
    :show-inheritance:
 ```
 
+## Contact graphs
+
+Which categories touch which: measured from drillholes
+(`DrillholeData.contact_graph`) or from points (`ContactGraph.from_points`,
+along each hole where the points carry a hole id), reviewed by the user,
+and turned into the category map `likelihood.CategoryMapIndicator` reads.
+Design record: {doc}`../internals/category-maps`.
+
+```{eval-rst}
+.. automodule:: geoml.data.contacts
+   :members: ContactGraph, check_map, describe_map, map_contacts,
+             map_labels
+```
+
 ## Variables
 
 What a container holds at each location: measurements, and everything a

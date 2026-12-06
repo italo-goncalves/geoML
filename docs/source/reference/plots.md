@@ -13,7 +13,7 @@ interpolates its own measurement.
 
 ```{eval-rst}
 .. automodule:: geoml.plots.explorer
-   :members: Explorer
+   :members: Explorer, contact_graph
    :show-inheritance:
 ```
 
@@ -21,7 +21,7 @@ interpolates its own measurement.
 
 ```{eval-rst}
 .. automodule:: geoml.plots.interactive
-   :members: Interactive
+   :members: Interactive, contact_graph
    :show-inheritance:
 .. automodule:: geoml.plots.dashboard
    :members: Dashboard
@@ -41,7 +41,7 @@ how they are tested.
              swath, categorical_swath, proportions, contact,
              grade_tonnage, training_curve, moving_average, realizations,
              realization_store, volume_dispersion, connectivity,
-             mesh_section
+             mesh_section, contact_graph, category_map
 ```
 
 ## Style

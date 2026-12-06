@@ -84,7 +84,10 @@ it is declared where the names differ (`Isotropic`'s `r`) and switched off
 where they only coincide (an indicator's `bias`, a flag). `fixed_when` and
 `exists_when` are conditions on the constructor call. All a condition's
 clauses must hold: `argument` with `equals`, `differs` or `at_least`, and
-`parent_size` and `input_dimension`, the two facts no argument says. An input
+`parent_size` and `input_dimension`, the two facts no argument says, and
+`branch_kind` (since 0.11.0, for `CategoryMapIndicator`), which holds where
+the category map has a branch of that kind -- `{i}` then numbers the map's
+branches in preorder, and only those of that kind have the parameter. An input
 also has `fixes`, an argument holding fixed everything the object in `param`
 trains. The class's own `trainable` is what a program can reach by name,
 which is why two things that train are missing from it: the directions a
