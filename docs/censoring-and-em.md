@@ -479,6 +479,30 @@ Truth means: U unseen 248.6, V censored 93.3, grid V 278.7, grid U 263.9.
   removed at random and in a block. Walker already separates the arms by
   far more than their spread; Jura stays a check for the manual's chapter.
 
+### E6 (6 December 2026): the trainers under `train_sem`
+
+`docs/benchmarks/censored_e6.py`: E4's data (U unmeasured at 195 samples,
+V censored below its 30th percentile) under the mixing chain, on four
+experts, `train_sem` at its defaults with each trainer as the M-step
+(`train_svi` in batches of 120, so 400 steps a cycle against
+`train_full`'s 100). Three seeds; noise per warped column, CRPS and 90%
+coverage on a quarter of the exhaustive grid:
+
+| M-step | s | noise | V | U |
+|---|---|---|---|---|
+| `train_full` | 52 | 0.201 ± 0.002, 0.284 ± 0.001 | 109.7 ± 0.2 / 0.52 | 195.7 ± 3.9 / 0.39 |
+| `train_by_expert` | 196 | 0.196 ± 0.002, 0.287 ± 0.003 | 108.3 ± 0.7 / 0.53 | 195.0 ± 4.9 / 0.39 |
+| `train_svi` | 110 | 0.214 ± 0.003, 0.353 ± 0.006 | 116.8 ± 0.7 / 0.47 | 203.8 ± 3.0 / 0.35 |
+
+**`train_full` and `train_by_expert` agree** within their seed spreads,
+noise and scores. **`train_svi` does not**: its noise sits 6% and 24%
+higher and its CRPS 6% worse. A control without stochastic EM -- the same
+model on the complete rows, `train_full(1000)` against `train_svi(1000)`
+-- shows the same gap (noise 0.242/0.234 against 0.274/0.258, CRPS on V
+181.0 against 189.9, three seeds each, spreads near 1), so it belongs to
+minibatch training on 470 rows at this budget, not to `train_sem`, which
+adds no disagreement of its own. The gate passes for what it tests.
+
 ### E5 (6 December 2026): `CensoredSimplex` by stochastic EM
 
 `docs/benchmarks/censored_e5.py`: `censored_simplex.py`'s data at a true
