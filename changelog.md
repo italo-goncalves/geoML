@@ -78,6 +78,12 @@ calls continue each other (`train_sem(10)` twice is `train_sem(20)`),
 `force=True` completes the likelihoods the exact route scores too, which is
 how the two were compared. The warnings that name rows or censored entries
 a likelihood leaves out now say that `train_sem` completes them.
+Its defaults (10 cycles of 100 iterations, the last five averaged, one
+completion a row, the optimizer carried from cycle to cycle) are E2's: on
+E1's data at the 30th percentile it scores 121.0 against the exact route's
+114.9, both in about 75 s; resetting the optimizer each cycle inflated the
+noise two to four times, and averaging 3, 10 or 30 completions a row
+bought nothing.
 * **`CensoredSimplex` takes links that mix the parts** (`RobustPCA`,
 `Rotation`, a flow), and with them trains only by `train_sem`: each cycle
 draws every row's latent row behind its composition -- the shift, the
@@ -87,6 +93,12 @@ and the noise on those rows, the simplex warping held. `max_hidden` does
 not apply there: a row missing any number of parts is kept. The
 completions match brute-force rejection sampling for every pattern of
 zeros and missing parts, through a mixing chain too.
+Measured (E5, three seeds): on the elementwise chain stochastic EM
+reproduces the exact route's share of rows with a zero (0.29 against 0.27,
+held out 0.28) at a fifteenth of its time and within a seed spread of its
+CRPS, keeping the rows past `max_hidden`; a mixing link helps under
+correlated noise (CRPS 0.0233 to 0.0210) without reaching the exact route
+there (0.0174). `Gaussian` on the zero-free rows predicts half the zeros.
 * **The catalogue lists `train_sem`** under `fit.train`, and each
 likelihood says what it does with it (`train_sem`: `never`, `when_mixing`,
 or `only_when_mixing` for `CensoredSimplex`).
