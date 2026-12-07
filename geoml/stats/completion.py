@@ -23,6 +23,8 @@ coordinate there, and a missing entry the whole line. That is the
 **completion point**, `u = prefix(y)`; the rest of the chain, `rest(u)`, is
 what the noise sees. Given `f` the density of `u` is
 
+.. code-block:: text
+
     p(u | f) = noise(rest(u) - f) |J_rest(u)|,
 
 which the E-step samples over the hidden coordinates, the observed ones
