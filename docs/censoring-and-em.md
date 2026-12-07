@@ -433,6 +433,52 @@ as the exact fit. The 5% of CRPS it leaves behind the exact route on this
 data is the price of drawing what the exact route integrates, which is why
 the exact route stays wherever it applies (D8).
 
+### E5 (6 December 2026): `CensoredSimplex` by stochastic EM
+
+`docs/benchmarks/censored_e5.py`: `censored_simplex.py`'s data at a true
+power of 0.5 (four parts, 600 rows, a fifth held out, a quarter of the
+training rows missing parts), three seeds, 1000 iterations in all (ten
+cycles of 100 for stochastic EM). Scored on the held-out rows: CRPS of a
+measurement per part, 90% coverage, the share of measurement samples with
+a zero against the held-out rows'.
+
+| data | arm | rows | s | CRPS | cov. 90 | zeros (held out) |
+|---|---|---|---|---|---|---|
+| plain | exact | 485 | 135 | 0.0288 ± 0.0040 | 0.957 | 0.267 (0.277) |
+| | sem | 485 | 9 | 0.0318 ± 0.0035 | 0.984 | 0.292 |
+| | sem, mixing links | 485 | 9 | 0.0313 ± 0.0031 | 0.975 | 0.279 |
+| | `Gaussian`, mixing, zero-free rows | 274 | 7 | 0.0304 ± 0.0022 | 0.927 | 0.159 |
+| noise correlated 0.7 | exact | 485 | 133 | 0.0174 ± 0.0020 | 0.969 | 0.244 (0.256) |
+| | sem | 485 | 10 | 0.0233 ± 0.0015 | 0.998 | 0.273 |
+| | sem, mixing links | 485 | 9 | 0.0210 ± 0.0010 | 0.992 | 0.258 |
+| | `Gaussian`, mixing, zero-free rows | 282 | 6 | 0.0178 ± 0.0009 | 0.932 | 0.161 |
+| up to three parts hidden | exact, `max_hidden=2` | 450 | 133 | 0.0288 ± 0.0039 | 0.958 | 0.266 (0.277) |
+| | sem | 485 | 15 | 0.0320 ± 0.0033 | 0.983 | 0.277 |
+| | sem, mixing links | 485 | 17 | 0.0319 ± 0.0027 | 0.977 | 0.266 |
+
+- **Stochastic EM matches the exact route's zeros at a fifteenth of its
+  time**, within a seed spread of its CRPS on the plain data. It keeps every
+  row, the rows past `max_hidden` included, which the exact route drops.
+- **The mixing links help where the noise is correlated**, as they should
+  (0.0233 → 0.0210), but **they do not reach the exact route on the
+  elementwise chain** (0.0174): on this data, a twentieth of the
+  iterations' worth of training lost to completion noise costs more than
+  the mixing buys. The case `CensoredSimplex` could not fit is now fitted,
+  not yet won.
+- **The usual `Gaussian` on the zero-free rows** scores close on CRPS --
+  the zero-free rows are the easy ones, and most held-out parts are
+  positive -- but predicts a zero in half as many rows as the data hold,
+  the failure `CensoredSimplex` exists for.
+
+**The E-step's latent: a draw, not the mean.** Stochastic EM over-covers on
+the correlated data, so the E-step's choice of the latent it completes
+given was measured again: a draw from `q(f)` (built) against `q(f)`'s mean
+(the mean-field fixed point, where `exp E_q log p(w | f)` is the noise at
+the mean). Three seeds each: on E5's correlated data the mean scores
+0.0217 and 0.0200 against 0.0233 and 0.0210 (a seed spread), and on E2's
+arm 134.5 against 121.0 (five spreads). The draw stays; the over-coverage
+is the exact route's too (0.96-0.97) and belongs to the data.
+
 ## Stages
 
 Each stage gets a commit. The branch is `feat/censored-sem` in its own

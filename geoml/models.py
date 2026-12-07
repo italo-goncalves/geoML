@@ -2234,6 +2234,8 @@ class VGPNetwork(_GPModel):
             for k, chain in enumerate(states):
                 pos = positions(chain.rows, k)
                 at = [index[r] for r in pos]
+                # a draw of the latent, not its mean (the mean-field
+                # fixed point), which measured worse (docs/censoring-and-em.md)
                 f = means[i][at] + _np.sqrt(variances[i][at]) \
                     * rng.standard_normal(means[i][at].shape)
                 values = self.likelihoods[i].em_complete(
