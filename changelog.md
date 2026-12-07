@@ -84,6 +84,13 @@ E1's data at the 30th percentile it scores 121.0 against the exact route's
 114.9, both in about 75 s; resetting the optimizer each cycle inflated the
 noise two to four times, and averaging 3, 10 or 30 completions a row
 bought nothing.
+On Walker's (V, U) with U unmeasured at 195 samples (E3, E4), a chain
+that mixes the columns trained by `train_sem` halves the CRPS on U against
+dropping the partial rows, substituting half the limit, or the exact route
+on an elementwise chain (151 against 298-301), the mixing link being what
+carries V's information to U; on the censored V the exact route stays
+ahead (102 against 129). `train_full` and `train_by_expert` agree as its
+M-step (E6).
 * **`CensoredSimplex` takes links that mix the parts** (`RobustPCA`,
 `Rotation`, a flow), and with them trains only by `train_sem`: each cycle
 draws every row's latent row behind its composition -- the shift, the
