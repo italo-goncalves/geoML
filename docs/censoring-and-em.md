@@ -23,9 +23,10 @@ Plan written on 6 December 2026. It merges three earlier pieces:
   expert.
 
 What decided it is that EM also trains on partially missing rows, which
-today are thrown away. Status: planned, nothing built. Of the decisions marked
-**D** below, D1-D3 and D7 were agreed on 6 December, D4 and D5 wait for E2,
-and D6 and D8 are recommendations still to confirm.
+today are thrown away. Status: built on 6 December 2026 for 0.11.0 (stages
+0-10; results under *Results*). Of the decisions marked **D** below, D1-D3
+and D7 were agreed on 6 December, D4 and D5 were settled by E2, and D6 and
+D8 are recommendations still to confirm.
 
 ## Why
 
@@ -347,6 +348,207 @@ stage 8)
 - **Passes if** the parameters and held-out scores lie within E2's seed
   spread of one another.
 
+## Results
+
+### E1 (6 December 2026): the Tobit term earns its place
+
+`docs/benchmarks/censored_e1.py`, Walker's V declustered, five seeds per
+arm, scored on a quarter of the exhaustive grid (and on its 85% within 10 m
+of a sample, which says the same). Arms as planned, plus `tobit_start`: the
+model built on the substituted data, so its warpings start there, then
+trained by the Tobit term on the censored data.
+
+| limit | arm | mean (truth 278) | CRPS | 90% coverage |
+|---|---|---|---|---|
+| 30th pct (233.9) | substitution | 325.3 | 102.98 ± 0.51 | 0.531 |
+| | drop | 468.8 | 194.75 ± 2.18 | 0.304 |
+| | **tobit** | **300.0** | **94.37 ± 0.80** | **0.656** |
+| | tobit_start | 334.8 | 105.58 ± 0.93 | 0.507 |
+| 50th pct (424.0) | substitution | 347.1 | 126.51 ± 0.84 | 0.428 |
+| | drop | 607.0 | 309.59 ± 1.57 | 0.152 |
+| | **tobit** | **343.4** | **114.34 ± 1.42** | **0.520** |
+| | tobit_start | 380.4 | 133.05 ± 0.74 | 0.415 |
+
+**The stop rule passes:** the Tobit term beats substitution by 8% and 10%
+of CRPS, ten seed spreads, at the same cost (about 70 s a fit); dropping
+the censored rows is worst by far, as expected of throwing away the low
+tail. Under-coverage is every arm's, the coarse Exponential model's rather
+than the censoring's.
+
+**The first run found a bug, and the start is half the result.** In the
+first E1 the Tobit term lost to substitution (CRPS 139 against 128): the
+links' starts read only the uncensored values, so with half the samples
+censored the Box-Cox exponent's profile likelihood saw a truncated
+distribution and pinned the exponent at its bound. The starts now profile
+a Gaussian in which each censored entry scores the probability of its
+side (`warping._censored_normal`, `_profile_start(side=)`); links that
+read no codes start on the uncensored rows, and past a mixing link only
+the clean rows go on. On the diagnostic fit the exponent went from 0.55 to
+0.97 (the full data's start) and CRPS from 139 to 101.5, against 96 for a
+model given the uncensored values. `tobit_start` shows the same from the
+other side: the Tobit term trained from a substitution start stays behind
+substitution itself within E1's budget.
+
+### E2 (6 December 2026): how stochastic EM completes
+
+`docs/benchmarks/censored_e2.py`, E1's data at the 50th percentile, three
+seeds, 600 M-step iterations in all, the elementwise chain forced through
+stochastic EM so that the exact Tobit fit is the reference. CRPS on the
+grid, at the last cycle's parameters and averaged over the last five:
+
+| `n_imp` | iterations × cycles | optimizer | last | averaged | noise (avg) | E + M s |
+|---|---|---|---|---|---|---|
+| exact | 600 | | 114.89 ± 1.11 | | 0.2006 | 78 |
+| 1 | 20 × 30 | carried | 127.65 ± 2.60 | 128.64 ± 2.37 | 0.223 | 84 |
+| 1 | 20 × 30 | reset | 131.46 ± 1.14 | 133.66 ± 2.57 | 0.685 | 81 |
+| 1 | 100 × 6 | carried | 125.50 ± 5.10 | **120.95 ± 2.45** | 0.204 | **75** |
+| 1 | 100 × 6 | reset | 124.21 ± 5.54 | 127.02 ± 3.78 | 0.376 | 75 |
+| 3 | 100 × 6 | carried | 127.87 ± 2.02 | 120.25 ± 0.30 | 0.208 | 92 |
+| 10 | 20 × 30 | carried | 126.76 ± 1.26 | 127.81 ± 1.04 | 0.223 | 169 |
+| 10 | 100 × 6 | carried | 126.15 ± 0.78 | 121.26 ± 0.70 | 0.209 | 158 |
+| 30 | 100 × 6 | carried | 126.25 ± 0.39 | 121.34 ± 1.00 | 0.209 | 356 |
+
+(The rest of the grid -- `n_imp` 3 at 20 iterations, the resets at 3 and
+10 -- reads the same way. The peak memory the script records is the
+process's high-water mark across arms run in order, not each arm's.)
+
+**No arm reaches the reference's spread**, so the rule -- the cheapest arm
+inside it -- picks none; the nearest is taken instead, and every arm keeps
+the censored share the reference predicts (0.70-0.72 below the limit
+against 0.715).
+- **D4, averaging rather than copies.** Averaging the parameters over the
+  last cycles is what closes most of the gap (125.5 → 121.0 at one
+  completion), and copies add nothing it does not (three: 120.3, inside
+  its spread, at 1.2 times the time; ten: 121.3 at twice it; thirty: 121.3 at 4.7 times). So
+  `train_sem` keeps rows as rows, which is also what training by expert
+  needs (copies as rows are refused there), and the trailing copy axis was
+  not built.
+- **D5, the optimizer carried over.** A reset each cycle restarts Adam's
+  decayed rate and the noise trains to two to four times its value, worse
+  at every setting.
+- **Longer M-steps.** 100 iterations a cycle beat 20 once averaged.
+
+`train_sem`'s defaults are that arm: ten cycles of 100 iterations, the
+last five averaged, one completion, the optimizer carried; the same cost
+as the exact fit. The 5% of CRPS it leaves behind the exact route on this
+data is the price of drawing what the exact route integrates, which is why
+the exact route stays wherever it applies (D8).
+
+### E3 and E4 (6 December 2026): partial rows and limits under a mixing chain
+
+`docs/benchmarks/censored_e3.py`, Walker's (V, U) as one vector variable,
+U unmeasured at 195 of the 470 samples, declustered on V; E4 also censors
+V below its samples' 30th percentile. Three seeds, 1000 iterations in all
+(stochastic EM at its defaults). Every sample lies on a node of the
+exhaustive grid, so the unseen entries are scored against their truth;
+`grid` is a quarter of the exhaustive grid. CRPS (mean of three seeds,
+with their spread) and 90% coverage:
+
+| E3 | s | U unseen | grid V | grid U |
+|---|---|---|---|---|
+| drop partial rows (mixing chain) | 82 | 301.0 ± 15.5 / 0.36 | 168.8 ± 5.2 / 0.44 | 300.4 ± 14.1 / 0.39 |
+| stochastic EM (mixing chain) | 79 | **151.1 ± 2.4** / 0.54 | **91.2 ± 0.3** / 0.70 | **177.0 ± 1.2** / 0.55 |
+| exact route (elementwise chain) | 81 | 298.0 ± 7.8 / 0.32 | 94.5 ± 1.2 / 0.60 | 294.0 ± 5.8 / 0.35 |
+
+| E4 | s | U unseen | V censored | grid V | grid U |
+|---|---|---|---|---|---|
+| drop | 79 | 407.7 ± 19.5 / 0.27 | 351.4 ± 8.0 / 0.00 | 231.8 ± 6.5 / 0.31 | 399.9 ± 17.4 / 0.29 |
+| substitution | 77 | 290.6 ± 17.7 / 0.36 | 230.0 ± 8.3 / 0.07 | 167.0 ± 5.7 / 0.43 | 289.7 ± 15.1 / 0.38 |
+| stochastic EM | 78 | **166.1 ± 1.5** / 0.49 | 129.2 ± 2.0 / 0.49 | 103.2 ± 0.9 / 0.65 | **182.8 ± 1.5** / 0.51 |
+| exact route (elementwise) | 79 | 284.6 ± 6.5 / 0.34 | **102.0 ± 0.4** / 0.58 | **93.4 ± 0.4** / 0.66 | 282.0 ± 7.3 / 0.37 |
+
+Truth means: U unseen 248.6, V censored 93.3, grid V 278.7, grid U 263.9.
+
+- **Stochastic EM halves the error on U**, measured or not, against every
+  other arm, at the same cost. The elementwise chain scores the partial
+  rows exactly but cannot carry what V says about U: its two latent
+  columns are independent GPs, and only a link that mixes them couples
+  the variables. That coupling, not the treatment of the rows, is what
+  `train_sem` buys here.
+- **On V the exact route stays ahead** (censored V 102.0 against 129.2,
+  grid V 93.4 against 103.2): where the elementwise chain is enough, the
+  completion noise is a price, as in E2 (D8 stands).
+- **Dropping or substituting under the mixing chain is the worst of all**,
+  and biased: the means at the unseen U run 590-743 against 249, the
+  censored V's 392-512 against 93 -- the chain is fitted on rows that
+  exclude the low tail, and the rotation carries that into both columns.
+- **Every arm under-covers** (0.3-0.7 at 90%), the exact route included,
+  so it belongs to the model at this training budget, not to the
+  treatment of the rows.
+- **Not run:** the plan's second data set, Jura's metals with entries
+  removed at random and in a block. Walker already separates the arms by
+  far more than their spread; Jura stays a check for the manual's chapter.
+
+### E6 (6 December 2026): the trainers under `train_sem`
+
+`docs/benchmarks/censored_e6.py`: E4's data (U unmeasured at 195 samples,
+V censored below its 30th percentile) under the mixing chain, on four
+experts, `train_sem` at its defaults with each trainer as the M-step
+(`train_svi` in batches of 120, so 400 steps a cycle against
+`train_full`'s 100). Three seeds; noise per warped column, CRPS and 90%
+coverage on a quarter of the exhaustive grid:
+
+| M-step | s | noise | V | U |
+|---|---|---|---|---|
+| `train_full` | 52 | 0.201 ± 0.002, 0.284 ± 0.001 | 109.7 ± 0.2 / 0.52 | 195.7 ± 3.9 / 0.39 |
+| `train_by_expert` | 196 | 0.196 ± 0.002, 0.287 ± 0.003 | 108.3 ± 0.7 / 0.53 | 195.0 ± 4.9 / 0.39 |
+| `train_svi` | 110 | 0.214 ± 0.003, 0.353 ± 0.006 | 116.8 ± 0.7 / 0.47 | 203.8 ± 3.0 / 0.35 |
+
+**`train_full` and `train_by_expert` agree** within their seed spreads,
+noise and scores. **`train_svi` does not**: its noise sits 6% and 24%
+higher and its CRPS 6% worse. A control without stochastic EM -- the same
+model on the complete rows, `train_full(1000)` against `train_svi(1000)`
+-- shows the same gap (noise 0.242/0.234 against 0.274/0.258, CRPS on V
+181.0 against 189.9, three seeds each, spreads near 1), so it belongs to
+minibatch training on 470 rows at this budget, not to `train_sem`, which
+adds no disagreement of its own. The gate passes for what it tests.
+
+### E5 (6 December 2026): `CensoredSimplex` by stochastic EM
+
+`docs/benchmarks/censored_e5.py`: `censored_simplex.py`'s data at a true
+power of 0.5 (four parts, 600 rows, a fifth held out, a quarter of the
+training rows missing parts), three seeds, 1000 iterations in all (ten
+cycles of 100 for stochastic EM). Scored on the held-out rows: CRPS of a
+measurement per part, 90% coverage, the share of measurement samples with
+a zero against the held-out rows'.
+
+| data | arm | rows | s | CRPS | cov. 90 | zeros (held out) |
+|---|---|---|---|---|---|---|
+| plain | exact | 485 | 135 | 0.0288 ± 0.0040 | 0.957 | 0.267 (0.277) |
+| | sem | 485 | 9 | 0.0318 ± 0.0035 | 0.984 | 0.292 |
+| | sem, mixing links | 485 | 9 | 0.0313 ± 0.0031 | 0.975 | 0.279 |
+| | `Gaussian`, mixing, zero-free rows | 274 | 7 | 0.0304 ± 0.0022 | 0.927 | 0.159 |
+| noise correlated 0.7 | exact | 485 | 133 | 0.0174 ± 0.0020 | 0.969 | 0.244 (0.256) |
+| | sem | 485 | 10 | 0.0233 ± 0.0015 | 0.998 | 0.273 |
+| | sem, mixing links | 485 | 9 | 0.0210 ± 0.0010 | 0.992 | 0.258 |
+| | `Gaussian`, mixing, zero-free rows | 282 | 6 | 0.0178 ± 0.0009 | 0.932 | 0.161 |
+| up to three parts hidden | exact, `max_hidden=2` | 450 | 133 | 0.0288 ± 0.0039 | 0.958 | 0.266 (0.277) |
+| | sem | 485 | 15 | 0.0320 ± 0.0033 | 0.983 | 0.277 |
+| | sem, mixing links | 485 | 17 | 0.0319 ± 0.0027 | 0.977 | 0.266 |
+
+- **Stochastic EM matches the exact route's zeros at a fifteenth of its
+  time**, within a seed spread of its CRPS on the plain data. It keeps every
+  row, the rows past `max_hidden` included, which the exact route drops.
+- **The mixing links help where the noise is correlated**, as they should
+  (0.0233 → 0.0210), but **they do not reach the exact route on the
+  elementwise chain** (0.0174): on this data, a twentieth of the
+  iterations' worth of training lost to completion noise costs more than
+  the mixing buys. The case `CensoredSimplex` could not fit is now fitted,
+  not yet won.
+- **The usual `Gaussian` on the zero-free rows** scores close on CRPS --
+  the zero-free rows are the easy ones, and most held-out parts are
+  positive -- but predicts a zero in half as many rows as the data hold,
+  the failure `CensoredSimplex` exists for.
+
+**The E-step's latent: a draw, not the mean.** Stochastic EM over-covers on
+the correlated data, so the E-step's choice of the latent it completes
+given was measured again: a draw from `q(f)` (built) against `q(f)`'s mean
+(the mean-field fixed point, where `exp E_q log p(w | f)` is the noise at
+the mean). Three seeds each: on E5's correlated data the mean scores
+0.0217 and 0.0200 against 0.0233 and 0.0210 (a seed spread), and on E2's
+arm 134.5 against 121.0 (five spreads). The draw stays; the over-coverage
+is the exact route's too (0.96-0.97) and belongs to the data.
+
 ## Stages
 
 Each stage gets a commit. The branch is `feat/censored-sem` in its own
@@ -378,8 +580,10 @@ worktree, merged into `claude` when done.
   always. Retraining an old model under an elementwise chain on data with
   partial rows will use more data and change its numbers; the changelog
   says so.
-- **D4: copies or averaging.** Settled by E2, as agreed on 3 December.
-- **D5: the learning-rate decay across cycles.** Settled by E2.
+- **D4: copies or averaging.** Settled by E2 (agreed on 3 December that
+  it would be): averaging, one completion a row. See *Results*.
+- **D5: the learning-rate decay across cycles.** Settled by E2: carried
+  over the cycles, never reset.
 - **D6: `predict_measurements` below a limit.** Recommended: report the
   number.
 - **D7: data for the experiments.** Agreed 6 December: Walker with a

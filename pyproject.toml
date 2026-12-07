@@ -120,6 +120,8 @@ include = [
     "geoml/math/rbf.py",
     "geoml/math/tf.py",
     "geoml/stats/random.py",
+    "geoml/stats/mcmc.py",
+    "geoml/stats/completion.py",
 ]
 pythonVersion = "3.10"
 typeCheckingMode = "basic"

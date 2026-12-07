@@ -1078,6 +1078,24 @@ def test_a_categorical_likelihood_says_how_its_realizations_are_contoured(
         "contour_rule"] == "priority"
 
 
+def test_a_likelihood_says_what_train_sem_does_with_it(built):
+    import geoml.likelihood as likelihood
+    for name, entry in built["classes"].items():
+        if entry["category"] != "likelihood":
+            continue
+        cls = getattr(likelihood, name.rsplit(".", 1)[1])
+        assert entry["train_sem"] == (
+            "never" if not cls._EM_COMPLETES else
+            "only_when_mixing" if getattr(cls, "_SEM_ONLY_WHEN_MIXING",
+                                          False) else "when_mixing"), name
+    classes = built["classes"]
+    assert classes["geoml.likelihood.Gaussian"]["train_sem"] == "when_mixing"
+    assert classes["geoml.likelihood.CensoredSimplex"]["train_sem"]         == "only_when_mixing"
+    assert classes["geoml.likelihood.Bernoulli"]["train_sem"] == "never"
+    assert "geoml.models.VGPNetwork.train_sem" in built["workflow"]["fit"][
+        "train"]
+
+
 def test_a_pca_without_components_keeps_its_width():
     for cls in (wp.PCA, wp.RobustPCA):
         rule = cls._catalogue["size"]["out"]

@@ -88,8 +88,8 @@ def test_the_warping_starts_with_a_simplex_warping():
 
 @pytest.mark.parametrize("link", [lambda: wp.BoxCox(D), lambda: wp.Log(D),
                                   lambda: wp.Softplus(D),
-                                  lambda: wp.RobustPCA(D)])
-def test_a_link_off_the_whole_line_or_mixing_is_refused(link):
+                                  lambda: wp.PCA(D, 2)])
+def test_a_link_off_the_whole_line_or_projecting_is_refused(link):
     made = link()
     with pytest.raises(TypeError, match=type(made).__name__):
         lk.CensoredSimplex(wp.ChainedWarping(wp.PowerSimplex(D), made))

@@ -97,6 +97,25 @@ The nugget of chapter 2 is now visible for what it is: the `noise`
 parameter of the likelihood, measurement error plus sub-resolution
 variability, sitting on the latent scale and *outside* the ground.
 
+**A value below detection is a limit, not a number.** A variable can carry
+a `censoring` column beside its measurements: -1 where the laboratory
+reported only that the value lies below the number held (`<0.01`), +1
+above it, 0 at a measurement. Nothing is substituted. Where the warping
+works on each column alone, which covers every single grade, the likelihood
+scores a censored entry by the probability of its side of the limit and a
+component left unassayed by nothing at all: the exact route, as cheap as
+ordinary training. A warping that mixes the columns, a `PCA` or a
+`RobustPCA` in a vector chain, cannot score either, and
+`VGPNetwork.train_sem` trains it instead by stochastic EM. Each cycle
+draws the unseen entries from the model as it stands, then trains on the
+completed rows, and the data's own numbers are put back at the end.
+`CensoredSimplex`, the likelihood for mass fractions with zeros and parts
+not assayed, does the same at the latent row behind each composition, and
+with links that mix the parts it trains only that way. Substituting half
+the limit was measured against the exact route on Walker Lake, half the
+samples censored: it costs a tenth of the CRPS and biases the mean
+upwards; dropping the censored samples costs double.
+
 ## 4.3 The doctrine: noise is integrated out, never drawn
 
 What should a prediction report? This package's answer, everywhere and

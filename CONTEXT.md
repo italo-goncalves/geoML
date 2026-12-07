@@ -102,8 +102,18 @@ mass fraction is censored in the model's own space: its latent value lies
 anywhere below the point where the part vanishes, and the likelihood
 scores the probability of that, not a density. A value below a detection
 limit is censored the same way. Not missing: a missing part says nothing
-of its own, only through what the other parts leave of the whole.
-_Avoid_: truncated (a distribution cut off, not an observation), imputed
+of its own, only through what the other parts leave of the whole. A
+censored measurement carries its threshold as its number and the side in
+its `censoring` code; that number is a limit, never a value, and nothing
+that compares values with a model reads it as one.
+_Avoid_: truncated (a distribution cut off, not an observation), imputed,
+below detection (one side only)
+
+**Detection limit**:
+The threshold a laboratory reports instead of a value it could not
+measure, below it (`<0.01`) or above it (`>10`). Held as the censored
+entry's number.
+_Avoid_: threshold (a cut-off is a decision, not a report), LOD
 
 **Category**:
 One class of a categorical variable, addressed like a component but
@@ -321,6 +331,32 @@ How likely a population is to have produced one measurement, once that
 measurement is known — the share updated by the value read.
 _Avoid_: posterior share, membership, assignment
 
+**Completion**:
+A value drawn, given the model, for an entry the data leave unseen -- a
+censored entry within its side of the limit, a missing one anywhere --
+so that a likelihood that cannot score the gap reads a whole row. Redrawn
+every cycle of stochastic EM and never kept: what training saw, not data.
+_Avoid_: imputation (a fixed fill-in), fill, guess
+
+**Completed row**:
+A row with its unseen entries replaced by completions for one cycle of
+training.
+_Avoid_: imputed row, full row (a row that held everything to begin with)
+
+**Exact route**:
+Training that scores a censored entry or a partial row as it is, by the
+probability of the limit's side or by the columns held, with nothing
+drawn. Open only to a likelihood whose warping keeps the columns apart.
+_Avoid_: Tobit (one term of it), analytic training
+
+**Stochastic EM**:
+Training that alternates completing the unseen entries from the model as
+it stands with ordinary training on the completed rows; one round of the
+two is a **cycle**. What `train_sem` does, for the likelihoods the exact
+route cannot serve.
+_Avoid_: EM (which takes an expectation, not a draw), imputation training,
+MCEM (many draws a cycle, averaged)
+
 ## Long calls
 
 **Task**:
@@ -362,7 +398,9 @@ _Avoid_: test, held-out prediction
 Where a measurement falls in the model's predictive distribution of a
 measurement, as a share from 0 to 1. Uniform over data the model did not
 see if the model is calibrated; in-sample it crowds the middle. Kept as the
-`pit_*` metadata `predict` and `cross_validate` write.
+`pit_*` metadata `predict` and `cross_validate` write. A censored
+measurement has none; its counterpart is the share of the predictive
+distribution on the limit's side, kept as `plimit_*`.
 _Avoid_: rank, percentile, quantile (a quantile is a value, this is a share)
 
 **Contact**:

@@ -25,6 +25,27 @@ faces of what the observed parts leave of the whole.
    :members: log_likelihood, patterns, Simplex, Links, Rule
 ```
 
+## Completing what the data do not show
+
+The E-step of `VGPNetwork.train_sem`: a continuous likelihood's censored
+entries and unassayed components drawn at the point of its chain before
+the first link that mixes the columns, where each is a bound on one
+coordinate; a `CensoredSimplex` row's latent row drawn behind its
+composition. Both are chain states the model keeps between cycles, moved
+by the samplers below. Design record {doc}`../internals/censoring-and-em`.
+
+```{eval-rst}
+.. automodule:: geoml.stats.completion
+   :members: ContinuousCompletion
+
+.. automodule:: geoml.stats.censored_sem
+   :members: SimplexCompletion
+
+.. automodule:: geoml.stats.mcmc
+   :members: truncated_normal, grid_sample, gaussian_gibbs,
+             metropolis_within_gibbs
+```
+
 ## Distributions
 
 Custom TensorFlow-Probability distributions, used by the likelihoods and

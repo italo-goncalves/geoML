@@ -235,11 +235,17 @@ class Interactive(_base.Selection):
             pooled, and the kurtosis is the excess over a normal's. The box
             sits over the half of the bins with the lower bars, and the axis
             is raised so that none of those runs under it.
+
+        A censored entry -- a number that is a detection limit, not a value
+        -- is drawn apart, as a hatched bar in the bin of its limit, and
+        left out of the statistics.
         """
         var = self._require_continuous("histogram")
         values, measured, labels = _prep.numeric_values(var)
         self._check_measured(var, measured)
         series = self._series()
+        codes = _prep.censoring_codes(var)
+        first_censored = True
 
         rows, columns = _prep.grid_shape(len(labels))
         # a panel here carries a title of its own as well as the tick labels
@@ -256,17 +262,36 @@ class Interactive(_base.Selection):
             row, column = divmod(i, columns)
             edges = _np.histogram_bin_edges(values[measured, i], bins=bins)
             tallest = _np.zeros(len(edges) - 1)
+            value = codes[:, i] == 0
             for j, (name, mask) in enumerate(series):
-                keep = measured if mask is None else mask
+                keep = (measured if mask is None else mask) & value
                 self._bars(figure, values[keep, i], _np.where(keep)[0], edges,
                            self._color(j, name), name or var.name, i == 0,
                            row + 1, column + 1)
                 drawn = values[keep, i]
                 tallest = _np.maximum(tallest, _np.histogram(
                     drawn[_np.isfinite(drawn)], bins=edges)[0])
+            censored = measured & ~value
+            if censored.any():
+                figure.add_trace(_go.Histogram(
+                    x=values[censored, i],
+                    customdata=_np.where(censored)[0],
+                    xbins={"start": edges[0], "end": edges[-1],
+                           "size": edges[1] - edges[0]},
+                    autobinx=False,
+                    marker={"color": "rgba(0,0,0,0)",
+                            "line": {"color": REFERENCE, "width": 1},
+                            "pattern": {"shape": "/", "fgcolor": REFERENCE}},
+                    name="censored, at its limit",
+                    legendgroup="censored",
+                    showlegend=first_censored),
+                    row=row + 1, col=column + 1)
+                first_censored = False
+                tallest = _np.maximum(tallest, _np.histogram(
+                    values[censored, i], bins=edges)[0])
             if statistics:
-                self._statistics(figure, values[measured, i], tallest, edges,
-                                 row + 1, column + 1, panel)
+                self._statistics(figure, values[measured & value, i], tallest,
+                                 edges, row + 1, column + 1, panel)
 
         figure.update_yaxes(title_text="count", col=1)
         return self._finish(
@@ -891,8 +916,8 @@ class Interactive(_base.Selection):
 
         # nothing measured means nothing to check against, said before the
         # model is asked for anything
-        measured = [part.measurements.values.to_numpy().astype(float)
-                    for part in parts]
+        # a censored entry holds a limit, not a value to cover
+        measured = [_prep.uncensored(part) for part in parts]
         for part, values in zip(parts, measured):
             self._check_measured(part, ~_np.isnan(values))
         samples = self._measurement_samples(var, "accuracy")

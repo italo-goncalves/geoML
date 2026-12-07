@@ -133,6 +133,26 @@ class EpsilonInsensitive(_tfd.Distribution):
         prob = prob * 0.5 / (self.epsilon + 1 / self.scale)
         return prob
 
+    def _log_cdf(self, value):
+        # each branch at a value clipped into its own interval, so the
+        # branches not taken stay finite and pass no NaN to the gradient;
+        # the left tail in logarithms, where the probability underflows
+        z = value - self.loc
+        e, c = self.epsilon, self.scale
+        log_area = _tf.math.log(2 * (e + 1 / c))
+        left = c * (_tf.minimum(z, -e) + e) - _tf.math.log(c)
+        middle = _tf.math.log(1 / c + _tf.clip_by_value(z, -e, e) + e)
+        right = _tf.math.log(
+            2 * e + 2 / c * (1 - 0.5 * _tf.math.exp(
+                - c * (_tf.maximum(z, e) - e))))
+        log_prob = _tf.where(_tf.greater(z, -e), middle, left)
+        log_prob = _tf.where(_tf.greater(z, e), right, log_prob)
+        return log_prob - log_area
+
+    def _log_survival_function(self, value):
+        # symmetric about `loc`
+        return self._log_cdf(2 * self.loc - value)
+
     def _quantile(self, p):
         area = 2 * (self.epsilon + 1 / self.scale)
         p_1 = (1 / self.scale) / area
@@ -213,7 +233,9 @@ class Huber(EpsilonInsensitive):
 
         norm = 2 * (_np.sqrt(_np.pi / 2) * _tf.math.erf(thr / _np.sqrt(2))
                     + _tf.math.exp(-0.5 * thr ** 2) / (thr + 1e-6))
-        log_density = log_density - _tf.math.log(norm)
+        # a density of the value, not of the standardized `z`: the scale's
+        # Jacobian, which the CDF, the quantile and the variance all carry
+        log_density = log_density - _tf.math.log(norm)             - _tf.math.log(self.scale)
 
         return log_density
 
@@ -240,6 +262,30 @@ class Huber(EpsilonInsensitive):
 
         prob = prob / norm
         return prob
+
+    def _log_cdf(self, value):
+        # as `EpsilonInsensitive._log_cdf`: each branch clipped into its own
+        # interval, the left tail in logarithms
+        thr = self.epsilon
+        norm = 2 * (_np.sqrt(_np.pi / 2) * _tf.math.erf(thr / _np.sqrt(2))
+                    + _tf.math.exp(-0.5 * thr ** 2) / (thr + 1e-6))
+        x = (value - self.loc) / self.scale
+        x_left = _tf.minimum(x, -thr)
+        x_middle = _tf.clip_by_value(x, -thr, thr)
+        x_right = _tf.maximum(x, thr)
+        left = thr * x_left + 0.5 * thr ** 2 - _tf.math.log(thr + 1e-6)
+        middle = _tf.math.log(
+            _tf.math.exp(-0.5 * thr ** 2) / (thr + 1e-6)
+            + _np.sqrt(_np.pi / 2) * (_tf.math.erf(thr / _np.sqrt(2))
+                                      + _tf.math.erf(x_middle / _np.sqrt(2))))
+        right = _tf.math.log(
+            _tf.math.exp(-0.5 * thr ** 2) / (thr + 1e-6)
+            + 2 * _np.sqrt(_np.pi / 2) * _tf.math.erf(thr / _np.sqrt(2))
+            + (_tf.math.exp(-0.5 * thr ** 2)
+               - _tf.math.exp(0.5 * thr ** 2 - thr * x_right)) / (thr + 1e-6))
+        log_prob = _tf.where(_tf.greater(x, -thr), middle, left)
+        log_prob = _tf.where(_tf.greater(x, thr), right, log_prob)
+        return log_prob - _tf.math.log(norm)
 
     def _quantile(self, p):
         std = self.scale

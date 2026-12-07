@@ -42,6 +42,7 @@ import geoml
 import contextlib as _contextlib
 import dataclasses as _dataclasses
 import hashlib as _hashlib
+import inspect as _inspect
 import numpy as _np
 import pandas as _pd
 import scipy.spatial as _spatial
@@ -1044,6 +1045,20 @@ class GP(_GPModel):
             print("\n")
 
 
+@_dataclasses.dataclass
+class _SemState:
+    """What a call of `VGPNetwork.train_sem` leaves for the next: the
+    arguments that shape the chains, the likelihoods completed with a chain
+    state per copy, the cycles taken, the parameters of the last cycles
+    when they are averaged, and the last cycle's own while the average is
+    in place."""
+    key: tuple
+    targets: list
+    cycle: int = 0
+    kept: list = _dataclasses.field(default_factory=list)
+    last: "list | None" = None
+
+
 class VGPNetwork(_GPModel):
     """Variational Gaussian process network.
 
@@ -1206,7 +1221,8 @@ class VGPNetwork(_GPModel):
 
         self.var_lengths = [data.variables[v].length for v in self.variables]
 
-        self.y, self.has_value = self._stacked_measurements(data)
+        self.y, self.has_value, self.censoring, self._per_column = \
+            self._stacked_measurements(data)
         # a variable rather than a number: the traced bound scales a batch
         # by it, and `_set_data` changes it in place so the trace stays valid
         self.total_data = _tf.Variable(
@@ -1229,11 +1245,21 @@ class VGPNetwork(_GPModel):
         for i, v in enumerate(self.variables):
             self.likelihoods[i]._bind(data.variables[v])
             y, has_value = data.variables[v].get_measurements()
+            codes = _censoring_codes(data.variables[v])
+            # the complete rows; a limit is not a value, so it goes only to
+            # a likelihood whose start reads it with its side
             has_value = _np.all(has_value == 1.0, axis=1)
+            reads = "censoring" in _inspect.signature(
+                self.likelihoods[i].initialize).parameters
+            if not reads:
+                has_value = has_value & ~_np.any(codes != 0, axis=1)
+            extra = {"censoring": codes[has_value]} \
+                if reads and _np.any(codes[has_value] != 0) else {}
             y = y[has_value, :]
             try:
                 self.likelihoods[i].initialize(
-                    y, weights=None if stored is None else stored[has_value])
+                    y, weights=None if stored is None else stored[has_value],
+                    **extra)
             except _warp.DomainError as error:
                 raise _warp.DomainError(
                     f"Variable {v!r}{_data_column(self.likelihoods[i], error, data.variables[v])}: {error}",
@@ -1275,6 +1301,10 @@ class VGPNetwork(_GPModel):
 
         # optimizer
         self.training_log = []
+        # where each cycle of stochastic EM began in the log, and the state
+        # a later call of `train_sem` goes on from
+        self.sem_cycles = []
+        self._sem = None
         self.optimizer = _tf.keras.optimizers.Adam(
             _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
             amsgrad=True
@@ -1749,12 +1779,13 @@ class VGPNetwork(_GPModel):
     def _training_elbo(self, x, y, has_value, training_inputs,
                        x_dir=None, directions=None, y_dir=None,
                        has_value_directions=None, x_var=None,
-                       samples=20, seed=0, jitter=1e-6):
+                       samples=20, seed=0, jitter=1e-6, censoring=None):
         self._refresh(jitter)
 
         # ELBO
         elbo = self._log_lik(x, y, has_value, training_inputs,
-                             x_var=x_var, samples=samples, seed=seed)
+                             x_var=x_var, samples=samples, seed=seed,
+                             censoring=censoring)
 
         # ELBO for directions
         if x_dir is not None:
@@ -1776,10 +1807,11 @@ class VGPNetwork(_GPModel):
         return elbo - kl + log_prior
 
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0):
+                 samples=20, seed=0, censoring=None):
         with _tf.name_scope("batched_elbo"):
             elbo = self._data_log_lik(x, y, has_value, training_inputs,
-                                      x_var=x_var, samples=samples, seed=seed)
+                                      x_var=x_var, samples=samples, seed=seed,
+                                      censoring=censoring)
 
             # batch weight
             batch_size = _tf.reduce_sum(has_value)
@@ -1788,10 +1820,12 @@ class VGPNetwork(_GPModel):
             return elbo
 
     def _data_log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                      samples=20, seed=0):
+                      samples=20, seed=0, censoring=None):
         """The expected log-likelihood summed over the rows given, unscaled;
         `_log_lik` scales it to the whole data set. Not traced on its own,
-        so a caller tracing it under an expert subset gets that subset."""
+        so a caller tracing it under an expert subset gets that subset.
+        `censoring` holds the rows' codes beside `y` (`_censoring_codes`),
+        read by the likelihoods scored column by column."""
         with _tf.name_scope("data_log_lik"):
             # prediction, one leaf at a time, then handed to the likelihoods
             # each leaf serves
@@ -1815,13 +1849,18 @@ class VGPNetwork(_GPModel):
             var = self._by_likelihood(vars_)
             hv = _tf.split(has_value, self.var_lengths, axis=1)
             sims = self._by_likelihood(simss)
+            codes = [None] * len(self.variables) if censoring is None \
+                else _tf.split(censoring, self.var_lengths, axis=1)
 
             elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, gaussian \
-                    in zip(self.likelihoods, mu, var, y_s, hv, sims,
-                           training_inputs, self._latent_gaussian):
+            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, gaussian, \
+                    c_i in zip(self.likelihoods, mu, var, y_s, hv, sims,
+                               training_inputs, self._latent_gaussian,
+                               codes):
                 if not gaussian and likelihood._MONTE_CARLO:
                     inp = dict(inp, latent_gaussian=False)
+                if inp.get("per_column") and c_i is not None:
+                    inp = dict(inp, censoring=c_i)
                 elbo = elbo + likelihood.log_lik(
                     mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
 
@@ -1858,17 +1897,59 @@ class VGPNetwork(_GPModel):
             return elbo
 
     def _stacked_measurements(self, data):
-        """The measurements of every modelled variable side by side, and
-        the mask of which cells hold one."""
-        y, has_value = [], []
+        """The measurements of every modelled variable side by side, the
+        mask of which cells hold one, their censoring codes, and which
+        variables the likelihoods score column by column.
+
+        A variable is scored column by column (`per_column`) where its
+        likelihood can (`_scores_censoring`) and its rows need it: a
+        partial row, or a censored entry. Censored entries a likelihood
+        cannot score are left out, and said so, before `_whole_rows`
+        leaves out the rows it cannot score.
+        """
+        y, has_value, censoring, per_column = [], [], [], []
         for v, lik in zip(self.variables, self.likelihoods):
             y_v, h_v = data.variables[v].get_measurements()
+            c_v = _censoring_codes(data.variables[v]) * (h_v == 1.0)
+            if _np.any(c_v != 0) and not lik._scores_censoring():
+                warnings.warn(
+                    f"Variable {v!r}: {int(_np.sum(c_v != 0))} censored "
+                    f"entr{'y' if _np.sum(c_v != 0) == 1 else 'ies'} cannot "
+                    f"be scored by {type(lik).__name__}, which needs a "
+                    f"warping that keeps the components apart; the model "
+                    f"leaves them out{_completed_by_sem(lik)}")
+                h_v = _np.where(c_v != 0, 0.0, h_v)
+                c_v = _np.zeros_like(c_v)
             y_v, h_v = _whole_rows(v, lik, y_v, h_v)
+            held = h_v == 1.0
+            partial = _np.any(held, axis=1) & ~_np.all(held, axis=1)
+            columns = lik._scores_censoring() \
+                and bool(partial.any() or _np.any(c_v != 0))
+            if columns:
+                # an entry the row does not hold is read through the
+                # warping all the same, and left out by its weight; a value
+                # the column holds keeps a log or a power finite there
+                for j in range(y_v.shape[1]):
+                    if held[:, j].any():
+                        y_v[~held[:, j], j] = _np.median(y_v[held[:, j], j])
             y.append(y_v)
             has_value.append(h_v)
-        return _np.concatenate(y, axis=1), _np.concatenate(has_value, axis=1)
+            censoring.append(c_v)
+            per_column.append(columns)
+        return (_np.concatenate(y, axis=1), _np.concatenate(has_value, axis=1),
+                _np.concatenate(censoring, axis=1).astype(float), per_column)
 
-    def _set_data(self, data):
+    def _training_inputs(self, data_inputs=True):
+        """What each likelihood's `log_lik` is given beside the moments:
+        the variable's own `training_input()` (or nothing, `data_inputs`
+        False, as the minibatch trainers give), and `per_column` where
+        the likelihood scores the variable column by column."""
+        inputs = [dict(self.data.variables[v].training_input())
+                  if data_inputs else {} for v in self.variables]
+        return [dict(inp, per_column=True) if columns else inp
+                for inp, columns in zip(inputs, self._per_column)]
+
+    def _set_data(self, data, keep_sem=False):
         """Point the model at another container of the same variables.
 
         For a workflow that trains one model on several subsets of its data
@@ -1890,10 +1971,305 @@ class VGPNetwork(_GPModel):
                 "the new data's variables have lengths %s where the model's "
                 "have %s" % (lengths, self.var_lengths))
         self.data = data
-        self.y, self.has_value = self._stacked_measurements(data)
+        self.y, self.has_value, self.censoring, per_column = \
+            self._stacked_measurements(data)
+        # once scored column by column, always: a fold without a partial
+        # row is scored the same either way, and the traced steps need not
+        # be built again
+        per_column = [a or b for a, b in zip(self._per_column, per_column)]
+        if per_column != self._per_column:
+            self._per_column = per_column
+            self._step = None
+            self.__dict__.pop("_expert_steps", None)
         self.total_data.assign(float(_np.sum(self.has_value)))
         # its active sets were formed on the old rows
         self._by_expert = None
+        if not keep_sem:
+            # the chains of stochastic EM were the old rows'
+            self._sem = None
+
+    def _row_moments(self, rows):
+        """The latent's mean and variance at rows of the training data, per
+        likelihood, as the bound reads them: one `(len(rows), size)` pair
+        per likelihood, in batches of the training batch size."""
+        rows = _np.asarray(rows)
+        x = _np.asarray(self.data.coordinates)[rows]
+        x_var = self.data.get_batched_variance(rows)[0]
+        batch = int(self.options.training_batch_size)
+        means, variances = [], []
+        with self._propagation(rows=min(batch, max(len(rows), 1))):
+            self._refresh(self.options.jitter)
+            for start in range(0, len(rows), batch):
+                sl = slice(start, start + batch)
+                mus, vars_ = [], []
+                with _latent.once_per_pass():
+                    for leaf in self.leaves:
+                        mu, var, _, _ = leaf.predict(
+                            _tf.constant(x[sl], _tf.float64),
+                            x_var=_tf.constant(x_var[sl], _tf.float64),
+                            n_sim=1, seed=[0, 0])
+                        mus.append(_tf.transpose(mu[:, :, 0]))
+                        vars_.append(_tf.transpose(var))
+                means.append([m.numpy() for m in self._by_likelihood(mus)])
+                variances.append(
+                    [v.numpy() for v in self._by_likelihood(vars_)])
+        return ([_np.concatenate([b[i] for b in means])
+                 for i in range(len(self.likelihoods))],
+                [_np.concatenate([b[i] for b in variances])
+                 for i in range(len(self.likelihoods))])
+
+    def train_sem(self, cycles: int = 10, iterations: int = 100,
+                  method: str = "full", n_imp: int = 1, sweeps: int = 1,
+                  average: int = 5, reset_optimizer: bool = False,
+                  force: bool = False, callback=None) -> None:
+        """Train by stochastic EM, completing what the data do not show.
+
+        Each cycle draws the entries a likelihood cannot score -- a
+        measurement known only to lie below or above a detection limit, a
+        component not assayed, and for `likelihood.CensoredSimplex` the
+        latent row behind a zero -- from the model as it stands (E-step),
+        then trains `iterations` steps of `method` on the completed rows
+        (M-step). The model's own measurements are put back when the call
+        ends, however it ends.
+
+        Only likelihoods that cannot score their rows exactly are completed:
+        those whose warping mixes the columns, and `CensoredSimplex` with
+        links that mix the parts, which trains only this way. The others
+        keep the exact route inside the same M-steps; with `force` they are
+        completed too, which is how the two routes are compared.
+
+        Consecutive calls continue each other: `train_sem(10)` twice takes
+        the steps of `train_sem(20)`. The cycle count, the chains' state and
+        the E-step's seed (the model's seed and the cycle) carry over;
+        changing the data starts afresh.
+
+        Parameters
+        ----------
+        cycles
+            The number of E- and M-steps.
+        iterations
+            Steps of the trainer per cycle: iterations of `train_full`,
+            epochs of `train_svi` or `train_by_expert`.
+        method
+            The M-step's trainer: ``"full"``, ``"svi"`` or ``"expert"``.
+        n_imp
+            Completions of each row a cycle, each counted ``1 / n_imp``;
+            not with ``method="expert"``. Measured no better than
+            averaging, at more time and memory.
+        sweeps
+            Sampler sweeps per cycle over each row's hidden entries.
+        average
+            Leave the parameters at their mean over this many last cycles,
+            which smooths the jitter of the completions; 0 for the last
+            cycle's.
+        reset_optimizer
+            Start each M-step with a fresh optimizer state, its learning
+            rate's decay included, instead of carrying it over the cycles.
+            Measured worse: the noise trains to several times its value.
+        force
+            Complete every likelihood that can, including those the exact
+            route scores.
+        callback
+            ``callback(cycle, model)``, after each M-step.
+
+        Raises
+        ------
+        ValueError
+            Where no likelihood has entries to complete, or where `n_imp`
+            copies are asked of training by expert.
+
+        See Also
+        --------
+        train_full, train_svi, train_by_expert : the M-step's trainers.
+
+        Notes
+        -----
+        Every M-step's bounds go to `training_log` as the trainer writes
+        them, and `sem_cycles` records where each cycle's begin. The bound
+        jumps at every cycle, since the completions change, so it says how
+        each M-step went and not whether the cycles have settled: read that
+        off the parameters. `options.training_tolerance` applies within an
+        M-step, its rule starting afresh each cycle. A cancel through
+        `geoml.progress` leaves a trainable model holding the data's own
+        measurements; the chains' state is dropped.
+
+        References
+        ----------
+        Celeux, G. and Diebolt, J. (1985). The SEM algorithm: a
+        probabilistic teacher algorithm derived from the EM algorithm for
+        the mixture problem. *Computational Statistics Quarterly* 2, 73-82.
+
+        Nielsen, S. F. (2000). The stochastic EM algorithm: estimation and
+        asymptotic results. *Bernoulli* 6(3), 457-489.
+        doi:10.2307/3318671.
+        """
+        if method not in ("full", "svi", "expert"):
+            raise ValueError("method is 'full', 'svi' or 'expert', not %r"
+                             % (method,))
+        if n_imp > 1 and method == "expert":
+            raise ValueError("training by expert samples rows without "
+                             "regard to their weight, so it would count "
+                             "each of n_imp copies once: use n_imp=1")
+        state = self._sem
+        key = (n_imp, bool(force))
+        if state is None or state.key != key:
+            state = self._sem = _SemState(
+                key, self._sem_targets(n_imp, force))
+        targets = state.targets
+        if not targets:
+            self._sem = None
+            raise ValueError("no variable has entries to complete")
+        if state.last is not None:
+            # the previous call left the average in place; the chain goes on
+            # from the last cycle
+            self._set_parameter_values(state.last)
+            state.last = None
+
+        data = self.data
+        n = data.n_data
+        saved = (self.y.copy(), self.has_value.copy(),
+                 self.censoring.copy())
+        completed = _np.unique(_np.concatenate(
+            [states[0].rows for _, _, states in targets]))
+        where = {r: k for k, r in enumerate(completed)}
+
+        def positions(rows, copy):
+            if copy == 0:
+                return rows
+            return n + (copy - 1) * completed.size \
+                + _np.array([where[r] for r in rows])
+
+        seed = int(self.options.seed)
+        retrace = False
+        finished = False
+        try:
+            if n_imp > 1:
+                self._set_data(data[_np.concatenate(
+                    [_np.arange(n)] + [completed] * (n_imp - 1))],
+                    keep_sem=True)
+            for i, _, _ in targets:
+                retrace = self.likelihoods[i].em_training(True) or retrace
+            if retrace:
+                self._forget_steps()
+            weight = _np.ones(self.y.shape[0])
+            weight[_np.concatenate([positions(completed, k)
+                                    for k in range(n_imp)])] = 1.0 / n_imp
+            with _progress.reporting("sem", cycles, "cycle") as report:
+                for c in range(cycles):
+                    cycle = state.cycle
+                    self._sem_e_step(targets, positions, n_imp, sweeps,
+                                     _np.random.default_rng([seed, cycle]))
+                    self.has_value = self.has_value * _np.where(
+                        _np.any(self.has_value > 0, axis=1), weight,
+                        1.0)[:, None]
+                    self.has_value = _np.minimum(self.has_value,
+                                                 weight[:, None])
+                    self.total_data.assign(float(_np.sum(self.has_value)))
+                    if reset_optimizer:
+                        self._reset_optimizer()
+                    # each M-step judges its own settling
+                    self._phase = None
+                    self.sem_cycles.append(len(self.training_log))
+                    if method == "full":
+                        self.train_full(iterations)
+                    elif method == "svi":
+                        self.train_svi(iterations)
+                    else:
+                        self.train_by_expert(iterations)
+                    state.cycle = cycle + 1
+                    if average > 0:
+                        state.kept = (state.kept + [
+                            self._parameter_values()])[-average:]
+                    if callback is not None:
+                        callback(cycle, self)
+                    report(c + 1, bound=float(self.training_log[-1])
+                           if self.training_log else None)
+            finished = True
+        finally:
+            for i, _, _ in targets:
+                self.likelihoods[i].em_training(False)
+            if retrace:
+                self._forget_steps()
+            if n_imp > 1:
+                self._set_data(data, keep_sem=True)
+            self.y, self.has_value, self.censoring = saved
+            self.total_data.assign(float(_np.sum(self.has_value)))
+            self._phase = None
+            if not finished:
+                # a cancelled chain is not resumed
+                self._sem = None
+        if average > 0 and state.kept:
+            state.last = self._parameter_values()
+            kept = state.kept
+            self._set_parameter_values(
+                [_np.mean([k[j] for k in kept], axis=0)
+                 for j in range(len(kept[0]))])
+
+    def _sem_targets(self, n_imp, force):
+        """The likelihoods stochastic EM completes: `(index, columns,
+        states)`, a chain state per copy."""
+        targets = []
+        offsets = _np.cumsum([0] + self.var_lengths)
+        for i, (v, lik) in enumerate(zip(self.variables, self.likelihoods)):
+            if not lik._EM_COMPLETES or (lik.em_exact() and not force):
+                continue
+            y, has_value = self.data.variables[v].get_measurements()
+            codes = _censoring_codes(self.data.variables[v])
+            states = [lik.em_start(y, has_value, codes)
+                      for _ in range(n_imp)]
+            if states[0].n_hidden > 0:
+                targets.append((i, slice(offsets[i], offsets[i + 1]),
+                                states))
+        return targets
+
+    def _sem_e_step(self, targets, positions, n_imp, sweeps, rng):
+        """One E-step: latent draws at the completed rows, then their
+        completion, written into `y`."""
+        needed = _np.unique(_np.concatenate(
+            [positions(states[0].rows, k)
+             for _, _, states in targets for k in range(n_imp)]))
+        index = {r: k for k, r in enumerate(needed)}
+        means, variances = self._row_moments(needed)
+        for i, cols, states in targets:
+            for k, chain in enumerate(states):
+                pos = positions(chain.rows, k)
+                at = [index[r] for r in pos]
+                # a draw of the latent, not its mean (the mean-field
+                # fixed point), which measured worse (docs/censoring-and-em.md)
+                f = means[i][at] + _np.sqrt(variances[i][at]) \
+                    * rng.standard_normal(means[i][at].shape)
+                values = self.likelihoods[i].em_complete(
+                    chain, f, rng, sweeps=sweeps)
+                self.y[pos, cols] = values
+                self.censoring[pos, cols] = 0.0
+                self.has_value[pos, cols] = 1.0
+
+    def _parameter_values(self):
+        return [p.variable.numpy().copy() for p in self._all_parameters]
+
+    def _set_parameter_values(self, values):
+        for p, v in zip(self._all_parameters, values):
+            p.variable.assign(v)
+        for p in self._all_parameters:
+            p.refresh()
+
+    def _stochastic_em(self, cycles, iterations, n_imp=1, sweeps=1,
+                       method="full", force=False, callback=None):
+        """`train_sem` under the name the experiments of
+        `docs/censoring-and-em.md` called it by; each call starts
+        afresh."""
+        self._sem = None
+        self.train_sem(cycles, iterations, method=method, n_imp=n_imp,
+                       sweeps=sweeps, average=0, force=force,
+                       callback=callback)
+        self._sem = None
+
+    def _forget_steps(self):
+        """Drops the traced training steps, which a likelihood that scores
+        its rows another way needs built again."""
+        self._step = None
+        self._by_expert = None
+        self.__dict__.pop("_expert_steps", None)
 
     def _reset_optimizer(self):
         """Zero the optimizer's memory in place -- its moment estimates and
@@ -1938,8 +2314,9 @@ class VGPNetwork(_GPModel):
             if not isinstance(likelihood, _lk._ContinuousLikelihood):
                 continue
             y, has_value = self.data.variables[v].get_measurements()
-            _lk._warn_tail_reach(
-                likelihood, y[_np.all(has_value == 1.0, axis=1)], v)
+            values = _np.all(has_value == 1.0, axis=1) & ~_np.any(
+                _censoring_codes(self.data.variables[v]) != 0, axis=1)
+            _lk._warn_tail_reach(likelihood, y[values], v)
 
     def _training_phase(self, variables, kind):
         """The stopping rule and the minibatch order a training call goes on
@@ -2043,10 +2420,11 @@ class VGPNetwork(_GPModel):
         objective = _tf.function(self._training_elbo)
 
         @_tf.function(reduce_retracing=True)
-        def step(x, y, has_value, x_var):
+        def step(x, y, has_value, censoring, x_var):
             with _tf.GradientTape() as tape:
                 loss = - objective(
                     x, y, has_value, training_inputs, x_var=x_var,
+                    censoring=censoring,
                     samples=self.options.training_samples,
                     jitter=self.options.jitter,
                     seed=self._training_seed(),
@@ -2083,8 +2461,7 @@ class VGPNetwork(_GPModel):
         train_svi : minibatch training, for larger data sets.
         """
         self._check_tails()
-        training_inputs = [self.data.variables[v].training_input()
-                           for v in self.variables]
+        training_inputs = self._training_inputs()
 
         model_variables = self.get_unfixed_variables()
         step = self._training_step(model_variables, training_inputs)
@@ -2098,6 +2475,7 @@ class VGPNetwork(_GPModel):
         x = _tf.constant(self.data.coordinates, _tf.float64)
         y = _tf.constant(self.y, _tf.float64)
         has_value = _tf.constant(self.has_value, _tf.float64)
+        censoring = _tf.constant(self.censoring, _tf.float64)
         x_var = _tf.constant(self.data.get_batched_variance()[0], _tf.float64)
 
         # the propagation rule is read when the step traces (and re-traces),
@@ -2108,7 +2486,7 @@ class VGPNetwork(_GPModel):
                 self._propagation(rows=self.data.n_data), \
                 _progress.reporting("train", max_iter, "iteration") as report:
             for i in range(max_iter):
-                step(x, y, has_value, x_var)
+                step(x, y, has_value, censoring, x_var)
 
                 for pr in self._all_parameters:
                     pr.refresh()
@@ -2165,7 +2543,7 @@ class VGPNetwork(_GPModel):
         model_variables = self.get_unfixed_variables()
 
         step = self._training_step(
-            model_variables, [{} for _ in self.variables])
+            model_variables, self._training_inputs(data_inputs=False))
 
         # judged once an epoch, on the mean over its batches: a single
         # batch's bound is an estimate with noise of its own, and smoothing
@@ -2201,6 +2579,7 @@ class VGPNetwork(_GPModel):
                     step(_tf.constant(self.data.coordinates[idx], _tf.float64),
                          _tf.constant(self.y[idx], _tf.float64),
                          _tf.constant(self.has_value[idx], _tf.float64),
+                         _tf.constant(self.censoring[idx], _tf.float64),
                          _tf.constant(self.data.get_batched_variance(idx)[0],
                                       _tf.float64))
 
@@ -3588,12 +3967,13 @@ class VGPNetwork(_GPModel):
         per_epoch = n_experts * visits
         n_inputs = len(roots)
 
-        def objective(x, y, has_value, x_var, scale, shares, n_batches):
+        def objective(x, y, has_value, censoring, x_var, scale, shares,
+                      n_batches):
             self._refresh(self.options.jitter)
             data = self._data_log_lik(
-                x, y, has_value, [{} for _ in self.variables],
+                x, y, has_value, self._training_inputs(data_inputs=False),
                 x_var=x_var, samples=self.options.training_samples,
-                seed=self._training_seed())
+                seed=self._training_seed(), censoring=censoring)
             kl = _tf.constant(0.0, _tf.float64)
             for root, share in zip(roots, shares):
                 for node in per_expert[id(root)]:
@@ -3620,8 +4000,8 @@ class VGPNetwork(_GPModel):
                       for k in ("alpha", "delta", "bias")]
 
             @_tf.function(reduce_retracing=True)
-            def step(ids, mask, moving, x, y, has_value, x_var, scale,
-                     shares, n_batches, clock):
+            def step(ids, mask, moving, x, y, has_value, censoring, x_var,
+                     scale, shares, n_batches, clock):
                 context = {root: network._Slots(size, i, m, stacks)
                            for root, size, i, m in zip(roots, sizes, ids,
                                                        mask)}
@@ -3629,8 +4009,8 @@ class VGPNetwork(_GPModel):
                     with _tf.GradientTape() as tape:
                         # negated inside the tape, which records only what
                         # is computed under it
-                        loss = - objective(x, y, has_value, x_var, scale,
-                                           shares, n_batches)
+                        loss = - objective(x, y, has_value, censoring,
+                                           x_var, scale, shares, n_batches)
                     grads = tape.gradient(loss, copies + shared)
                 start = 0
                 # the slots that step: every active expert, or the batch's
@@ -3664,10 +4044,11 @@ class VGPNetwork(_GPModel):
             optimizers = state["optimizers"]
 
             @_tf.function(reduce_retracing=True)
-            def step(x, y, has_value, x_var, scale, shares, n_batches):
+            def step(x, y, has_value, censoring, x_var, scale, shares,
+                     n_batches):
                 with _tf.GradientTape() as tape:
-                    loss = - objective(x, y, has_value, x_var, scale, shares,
-                                       n_batches)
+                    loss = - objective(x, y, has_value, censoring, x_var,
+                                       scale, shares, n_batches)
                 grads = tape.gradient(loss, variables + shared)
                 grads = [_tf.zeros_like(v) if g is None else g
                          for g, v in zip(grads, variables + shared)]
@@ -3826,6 +4207,7 @@ class VGPNetwork(_GPModel):
                                          _tf.float64),
                             _tf.constant(self.y[idx], _tf.float64),
                             _tf.constant(self.has_value[idx], _tf.float64),
+                            _tf.constant(self.censoring[idx], _tf.float64),
                             _tf.constant(
                                 self.data.get_batched_variance(idx)[0],
                                 _tf.float64))
@@ -4294,12 +4676,15 @@ class VGPNetwork(_GPModel):
             else where
         truths = {v: _measured_truth(newdata.variables[v])
                   for v, _ in self._measured_variables()}
+        codes = {v: _censoring_codes(newdata.variables[v]).reshape(
+                     truths[v][0].shape) for v in truths}
         rows = visit & _np.any(
-            [has.any(axis=1) for _, has, _ in truths.values()] or
+            [has.any(axis=1) | (codes[v] != 0).any(axis=1)
+             for v, (_, has, _) in truths.items()] or
             [_np.zeros(newdata.n_data, dtype=bool)], axis=0)
         if not rows.any():
             return None
-        return _MeasurementCheck(self, newdata, truths, rows)
+        return _MeasurementCheck(self, newdata, truths, rows, codes)
 
     def _write_warped(self, newdata, rows, column):
         """The `warped_*` columns at `rows` (see `predict`), `column(name)`
@@ -4316,8 +4701,11 @@ class VGPNetwork(_GPModel):
                 # a mixture of likelihoods has a warped space per component
                 # and no one to store
                 continue
-            # the whole row or nothing: a warping may mix the columns
-            full = rows & _np.all(has_value == 1.0, axis=1)
+            # the whole row or nothing: a warping may mix the columns, and
+            # a censored entry's number is a limit, not a value
+            full = rows & _np.all(has_value == 1.0, axis=1) & _np.all(
+                _censoring_codes(newdata.variables[v]).reshape(
+                    values.shape) == 0, axis=1)
             if not full.any():
                 continue
             warped, _ = lik.warping.forward(values[full])
@@ -4515,6 +4903,11 @@ class VGPNetwork(_GPModel):
         equally likely readings per location -- the distribution to compare
         against measured data, as an accuracy plot or a cross-validation
         does.
+
+        A reading is a number wherever it falls, a detection limit
+        included: the model describes what a laboratory measures before it
+        censors, and how a reading below a limit would be reported is the
+        laboratory's rule, not the model's.
 
         Nothing is stored: `newdata` is not modified.
 
@@ -4859,16 +5252,41 @@ class VGPNetwork(_GPModel):
         return out
 
 
+def _censoring_codes(variable):
+    """The censoring codes of a variable's measurements, laid out as
+    `get_measurements` lays out its values: -1 below the limit held there,
+    +1 above it, 0 at a measurement and for every kind that holds no
+    codes."""
+    labels = getattr(variable, "labels", None)
+    if isinstance(variable, _data.VectorVariable) and labels is not None:
+        return _np.stack([variable.components[label].get_censoring()
+                          for label in labels], axis=1).astype(float)
+    if isinstance(variable, _data.ContinuousVariable):
+        return variable.get_censoring()[:, None].astype(float)
+    return _np.zeros([variable.coordinates.n_data, variable.length])
+
+
+def _completed_by_sem(likelihood):
+    """What a leave-out warning adds where stochastic EM would keep the
+    rows."""
+    if not likelihood._EM_COMPLETES:
+        return ""
+    if likelihood.em_exact():
+        return " -- train_sem(force=True) completes them instead"
+    return " -- train_sem completes them instead"
+
+
 def _whole_rows(name, likelihood, y, has_value):
     """`y` and `has_value` with every row `likelihood` cannot score left
     out.
 
-    Only a `MassFractionVariable` hands over a row holding some of its
-    columns and not others. A likelihood that weighs a row whole would score
-    the missing columns at their placeholder, and `CensoredSimplex` scores
-    a row only up to a number of missing parts, so a row it cannot score is
-    marked missing throughout -- its values too, a placeholder being
-    something every warping can transform -- and the count is reported.
+    A vector variable and a `MassFractionVariable` hand over rows holding
+    some of their components and not others. A likelihood that weighs a row
+    whole would score the missing ones at their placeholder, and
+    `CensoredSimplex` scores a row only up to a number of missing parts, so
+    a row it cannot score is marked missing throughout -- its values too, a
+    placeholder being something every warping can transform -- and the
+    count is reported.
     """
     held = _np.asarray(has_value) == 1.0
     left = _np.any(held, axis=1) & ~likelihood._scored_rows(has_value)
@@ -4877,7 +5295,7 @@ def _whole_rows(name, likelihood, y, has_value):
     warnings.warn(
         f"Variable {name!r}: {int(left.sum())} row(s) cannot be scored by "
         f"{type(likelihood).__name__}, as {likelihood._unscored()}; the "
-        f"model leaves them out")
+        f"model leaves them out{_completed_by_sem(likelihood)}")
     y = _np.where(left[:, None], 1.0, y)
     has_value = _np.where(left[:, None], 0.0, has_value)
     return y, has_value
@@ -5657,6 +6075,12 @@ def _measured_truth(variable):
     over as fractions of the whole; compared with samples in the parts'
     own units, a composition declared in percent was scored against numbers
     a hundred times too small.
+
+    A censored entry is not a value: its number is a limit, and scoring
+    samples against it as if it were measured would reward a model for
+    putting the ground at the limit. It counts as unmeasured here, for every
+    score, PIT and calibration this feeds; `predict` writes it a
+    `plimit_*` column instead (`_MeasurementCheck`).
     """
     values, has_value = variable.get_measurements()
     values = _np.asarray(variable.from_model_units(
@@ -5666,7 +6090,8 @@ def _measured_truth(variable):
         values = values[:, None]
     if has_value.ndim == 1:
         has_value = has_value[:, None]
-    has_value = _np.broadcast_to(has_value == 1, values.shape)
+    has_value = _np.broadcast_to(has_value == 1, values.shape) \
+        & (_censoring_codes(variable).reshape(values.shape) == 0)
     parts = getattr(variable, "labels", None)
     return values, has_value, [variable.name] if parts is None \
         else list(parts)
@@ -5683,11 +6108,12 @@ class _MeasurementCheck:
     """The PITs and the warped values of a prediction's measured rows,
     written batch by batch (`VGPNetwork._measurement_check`)."""
 
-    def __init__(self, model, newdata, truths, rows):
+    def __init__(self, model, newdata, truths, rows, codes):
         self.model = model
         self.newdata = newdata
         self.truths = truths
         self.rows = rows
+        self.codes = codes
         self.pit = {}
 
     def column(self, name):
@@ -5699,7 +6125,8 @@ class _MeasurementCheck:
 
     def add(self, batch, samples):
         """Writes the PITs of `batch`'s measured rows, from its samples,
-        and their warped values."""
+        their warped values, and for a censored entry the probability the
+        samples give the side of its limit the report names."""
         for (v, _), values in zip(self.model._measured_variables(), samples):
             sample = self.model.data.variables[v].from_model_units(
                 _np.asarray(values))
@@ -5713,6 +6140,20 @@ class _MeasurementCheck:
                     self.pit[key] = self.column(key)
                 self.pit[key][batch[measured]] = _pit(
                     sample[measured, c, :], truth[batch, c][measured])
+                self.newdata.add_metadata(key, self.pit[key])
+            for c, component in enumerate(components):
+                side = self.codes[v][batch, c] * self.rows[batch]
+                censored = side != 0
+                if not censored.any():
+                    continue
+                key = _pit_column(v, component).replace("pit_", "plimit_", 1)
+                if key not in self.pit:
+                    self.pit[key] = self.column(key)
+                draws = sample[censored, c, :]
+                limit = truth[batch, c][censored][:, None]
+                below = _np.mean(draws < limit, axis=1)
+                self.pit[key][batch[censored]] = _np.where(
+                    side[censored] < 0, below, 1.0 - below)
                 self.newdata.add_metadata(key, self.pit[key])
         here = _np.zeros(self.newdata.n_data, dtype=bool)
         here[batch] = True
@@ -6513,7 +6954,7 @@ class Normalizer(_GPModel):
 
 class ProjectedVGP(VGPNetwork):
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0):
+                 samples=20, seed=0, censoring=None):
         with _tf.name_scope("batched_elbo"):
             # prediction, per leaf
             per_leaf = [leaf.predict(x, n_sim=samples, seed=[seed, 0])
@@ -6525,11 +6966,15 @@ class ProjectedVGP(VGPNetwork):
             # likelihood
             y_s = _tf.split(y, self.var_lengths, axis=1)
             hv = _tf.split(has_value, self.var_lengths, axis=1)
+            codes = [None] * len(self.variables) if censoring is None \
+                else _tf.split(censoring, self.var_lengths, axis=1)
 
             elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp in zip(
+            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, c_i in zip(
                     self.likelihoods, mu, var, y_s,
-                    hv, sims, training_inputs):
+                    hv, sims, training_inputs, codes):
+                if inp.get("per_column") and c_i is not None:
+                    inp = dict(inp, censoring=c_i)
                 elbo = elbo + likelihood.log_lik(
                     mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
 

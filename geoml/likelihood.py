@@ -29,6 +29,7 @@ import geoml.math.tf as _tftools
 import geoml.math.interpolate as _gint
 import geoml.stats.probability as _gmp
 import geoml.stats.censored as _censored
+import geoml.stats.completion as _completion
 import geoml.latent.network as _network
 
 import numpy as _np
@@ -379,8 +380,10 @@ class _Likelihood(_gpr.Parametric):
     _SINGLE_WARPING = False
 
     # Whether `log_lik` scores a row that holds some of its columns and not
-    # others. Only `CensoredSimplex` does: the others weigh a row whole, so
-    # the model hands them complete rows only
+    # others, whatever its warping. Only `CensoredSimplex` does; a
+    # continuous likelihood does where its warping keeps the columns apart
+    # (`_ContinuousLikelihood._scored_rows`), and the others weigh a row
+    # whole, so the model hands them complete rows only
     # (`VGPNetwork._stacked_measurements`).
     _PARTIAL_ROWS = False
 
@@ -391,7 +394,44 @@ class _Likelihood(_gpr.Parametric):
 
     def _unscored(self):
         """Why the rows `_scored_rows` leaves out are left out."""
-        return "they hold some of their parts and not others"
+        return "they hold some of their components and not others"
+
+    def _scores_censoring(self):
+        """Whether `log_lik` scores a measurement known only to lie below
+        or above a limit (`censoring=`). Where it does not, the model
+        leaves those entries out of training and says how many."""
+        return False
+
+    # Stochastic EM (`docs/censoring-and-em.md`): whether this likelihood
+    # can complete the entries of a row it does not see whole -- censored
+    # or missing -- by drawing them from the model (`em_start`,
+    # `em_complete`), so that the M-step trains it on complete rows.
+    _EM_COMPLETES = False
+
+    def em_exact(self):
+        """Whether the exact route already scores this likelihood's
+        censored entries and partial rows, so stochastic EM leaves it
+        alone."""
+        return self._scores_censoring()
+
+    def em_start(self, y, has_value, censoring):
+        """The chain state completing a variable's rows: `y`, `has_value`
+        and `censoring` as the variable gives them, every row of the data.
+        Opaque to the driver, which hands it to `em_complete`."""
+        raise NotImplementedError(
+            "%s cannot complete its rows" % type(self).__name__)
+
+    def em_complete(self, state, f, rng, sweeps=1):
+        """One E-step: the state's rows completed in data units, given
+        draws `f` of the latent at them (`(len(state.rows), size)`)."""
+        return state.complete(f, rng, sweeps=sweeps)
+
+    def em_training(self, completed):
+        """Told when the M-steps begin (True) and end (False). Returns
+        whether `log_lik` changes with it, so that the traced steps are
+        built again; most likelihoods score completed rows as they score
+        any."""
+        return False
 
     def __init__(self, size: int):
         super().__init__()
@@ -877,8 +917,12 @@ class _ContinuousLikelihood(_Likelihood):
     def data_size(self) -> int:
         return self.warping.size_in
 
-    def initialize(self, y, weights=None):
-        self.warping.initialize(y, weights)
+    def initialize(self, y, weights=None, censoring=None):
+        # a censored entry's number is a limit: the links whose start can
+        # read one get the codes, the rest start from the uncensored rows
+        _warp._initialize_link(self.warping, y, weights, censoring)
+        if censoring is not None:
+            y = _np.asarray(y)[~_np.any(_np.asarray(censoring) != 0, axis=1)]
         _warn_log_tail(self, y)
 
     def _column_quadrature(self):
@@ -892,9 +936,36 @@ class _ContinuousLikelihood(_Likelihood):
         """
         return self.warping.elementwise
 
+    def _scored_rows(self, has_value):
+        # where the density factorizes over the columns, a row is scored
+        # column by column, and a partial row holds what it holds
+        if self._column_quadrature():
+            return _np.any(_np.asarray(has_value) == 1.0, axis=1)
+        return super()._scored_rows(has_value)
+
+    def _unscored(self):
+        if self.size > 1 and not self.warping.elementwise:
+            return ("they hold some of their components and not others, "
+                    "and the warping mixes the components")
+        return super()._unscored()
+
+    def _scores_censoring(self):
+        # a limit is a probability of one column, which needs the density
+        # to factorize over the columns
+        return self._column_quadrature()
+
+    _EM_COMPLETES = True
+
+    def em_start(self, y, has_value, censoring):
+        return _completion.ContinuousCompletion(self, y, has_value, censoring)
+
     def log_lik(self, mu, var, y, has_value, samples=None,
-                *args, latent_gaussian=True, **kwargs):
+                *args, latent_gaussian=True, censoring=None,
+                per_column=False, **kwargs):
         self.warping.refresh()
+        if per_column:
+            return self._column_log_lik(
+                mu, var, y, has_value, samples, latent_gaussian, censoring)
         y_warped, log_derivative = self.warping.forward(y)
 
         if self.size > 1:
@@ -972,6 +1043,64 @@ class _ContinuousLikelihood(_Likelihood):
             out["divided"] = _divided(
                 values, cutoffs, n_splits=n_splits)
         return out
+
+    def _column_log_lik(self, mu, var, y, has_value, samples,
+                        latent_gaussian, censoring):
+        """`log_lik` one column at a time: partial rows and censored
+        entries.
+
+        For a warping that keeps the columns apart (`elementwise`), the
+        density of a row is the product of its columns', so a row scores
+        the columns it holds. A censored entry -- -1 below the limit held
+        in `y`, +1 above it -- scores the probability of its side of the
+        warped limit instead of a density (the Tobit term), under the same
+        latent expectation, and adds no log-derivative: a probability has
+        no change of variables. The log-derivative per column is the
+        diagonal of the warping's Jacobian, read off one gradient, which
+        for an elementwise map is exactly that diagonal; its sign says on
+        which side of the warped limit a censored entry lies.
+        """
+        with _tf.GradientTape(watch_accessed_variables=False) as tape:
+            tape.watch(y)
+            y_warped, _ = self.warping.forward(y)
+        slope = tape.gradient(y_warped, y)
+        exact = has_value
+        side = _tf.zeros_like(y)
+        if censoring is not None:
+            censored = _tf.cast(_tf.not_equal(censoring, 0.0), y.dtype)                 * has_value
+            exact = has_value - censored
+            # a decreasing warping puts the data's lower side above
+            side = censoring * _tf.sign(slope) * censored
+        log_derivative = _tf.math.log(_tf.abs(slope))
+
+        if latent_gaussian and self._column_quadrature():
+            vals = _ROOTS_64[None, None, :]
+            vals = _tf.sqrt(2 * var[:, :, None]) * vals + mu[:, :, None]
+            w = _WEIGHTS_64[None, None, :]
+        else:
+            vals = samples
+            w = 1.0 / _tf.cast(_tf.shape(samples)[2], y.dtype)
+        distribution = self._make_distribution(vals)
+        point = y_warped[:, :, None]
+
+        def expected(log_term):
+            return _tf.reduce_sum(log_term * w, axis=2)
+
+        # each term read where it applies; elsewhere the warped value is
+        # harmless and the weight zero, and `where` keeps a NaN from the
+        # terms not taken out of the gradient
+        # weighted by `has_value`, as the whole row is: a completed row
+        # standing in as one of several copies counts for its share
+        def where(mask, term):
+            return _tf.reduce_sum(
+                _tf.where(mask, term, _tf.zeros_like(term)) * has_value)
+
+        log_density = expected(distribution.log_prob(point))
+        lik = where(exact > 0, log_density) + where(exact > 0, log_derivative)
+        if censoring is not None:
+            lik = lik                 + where(side < 0, expected(distribution.log_cdf(point)))                 + where(side > 0, expected(
+                    distribution.log_survival_function(point)))
+        return lik * self.sharpness
 
     def _make_distribution(self, *args, **kwargs):
         raise NotImplementedError
@@ -1394,9 +1523,21 @@ class _MixtureDensity:
         self.weights = weights
 
     def log_prob(self, x):
+        return self._mixed([d.log_prob(x) for d in self.distributions])
+
+    # a probability of one column: scored only where the mixture has one
+    # (`Mixture._column_quadrature`), where the row is that column
+    def log_cdf(self, x):
+        return self._mixed([d.log_cdf(x) for d in self.distributions])
+
+    def log_survival_function(self, x):
+        return self._mixed(
+            [d.log_survival_function(x) for d in self.distributions])
+
+    def _mixed(self, parts):
         log_w = _tf.math.log(self.weights)
-        parts = _tf.stack([d.log_prob(x) for d in self.distributions], axis=0)
-        parts = _tf.reduce_sum(parts, axis=2, keepdims=True)
+        parts = _tf.reduce_sum(_tf.stack(parts, axis=0), axis=2,
+                               keepdims=True)
         return _tf.reduce_logsumexp(
             parts + log_w[:, None, None, None], axis=0)
 
@@ -3465,6 +3606,12 @@ def _simplex_and_links(warping):
             "or ScaledSimplex, which is what puts a zero at a threshold; "
             "it starts with %s" % type(first).__name__)
     for link in rest:
+        if not isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
+                and not link.elementwise and link.size_in is not None \
+                and link.size_in == link.size_out:
+            # a link that mixes the parts trains by stochastic EM, which
+            # needs it only to be invertible
+            continue
         if isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
                 or not link.elementwise \
                 or not getattr(link, "_WHOLE_LINE", False):
@@ -3473,8 +3620,9 @@ def _simplex_and_links(warping):
                 "increasing links that act on each part alone and are "
                 "defined on the whole line (ZScore, Center, Scale, "
                 "SinhArcsinh, YeoJohnson, Arcsinh, Spline): the integral "
-                "over the row's shift evaluates them at any latent value. "
-                "%s is not one" % type(link).__name__)
+                "over the row's shift evaluates them at any latent value -- "
+                "or links that mix every part into as many, which train by "
+                "train_sem. %s is neither" % type(link).__name__)
     return first, rest
 
 
@@ -3566,15 +3714,57 @@ class CensoredSimplex(Gaussian):
     """
     _PARTIAL_ROWS = True
 
+    # its zeros have no data-space value to stand for, so it completes at
+    # the latent row after the simplex warping instead, and the M-step
+    # trains the links and the noise on the completed rows (stage 8 of
+    # `docs/censoring-and-em.md`)
+    _EM_COMPLETES = True
+    # the catalogue's `train_sem`: with links that mix the parts, nothing
+    # else trains it
+    _SEM_ONLY_WHEN_MIXING = True
+
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
                  max_hidden: int = 3):
         super().__init__(warping, sharpness)
         self._simplex, self._links = _simplex_and_links(warping)
         self.max_hidden = int(max_hidden)
         self._rule = _censored.Rule()
+        self._completed = False
+        self._chain = None
+
+    @property
+    def _mixes(self):
+        """Whether a link after the simplex warping mixes the parts, which
+        only stochastic EM trains."""
+        return not all(link.elementwise for link in self._links)
+
+    @property
+    def _links_chain(self):
+        """The links after the simplex warping as one warping: what the
+        completed rows are scored through."""
+        if self._chain is None:
+            self._chain = _warp.ChainedWarping(*self._links) if self._links \
+                else _warp.Identity(self.size)
+        return self._chain
+
+    def em_exact(self):
+        return not self._mixes
+
+    def em_start(self, y, has_value, censoring):
+        import geoml.stats.censored_sem as _sem
+        return _sem.SimplexCompletion(self, y, has_value)
+
+    def em_training(self, completed):
+        """Puts `log_lik` on the completed latent rows, or back on the
+        compositions. Returns True: the traced steps read the switch."""
+        self._completed = bool(completed)
+        return True
 
     def _scored_rows(self, has_value):
         held = _np.asarray(has_value) == 1.0
+        if self._mixes:
+            # stochastic EM completes every row holding a part
+            return _np.any(held, axis=1)
         return _np.any(held, axis=1) \
             & (_np.sum(~held, axis=1) <= self.max_hidden)
 
@@ -3623,6 +3813,21 @@ class CensoredSimplex(Gaussian):
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
                 latent_gaussian=True, **kwargs):
+        if self._completed:
+            # the M-step of stochastic EM: `y` holds completed latent rows,
+            # a Gaussian's measurements under the links alone
+            full = self.warping
+            self.warping = self._links_chain
+            try:
+                return Gaussian.log_lik(
+                    self, mu, var, y, has_value, samples,
+                    latent_gaussian=latent_gaussian)
+            finally:
+                self.warping = full
+        if self._mixes:
+            raise ValueError(
+                "CensoredSimplex with links that mix the parts trains only "
+                "by train_sem: its rows cannot be scored exactly")
         if samples is None or isinstance(samples, int):
             raise ValueError(
                 "CensoredSimplex trains on the latent realizations, which "
