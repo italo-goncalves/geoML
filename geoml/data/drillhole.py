@@ -528,7 +528,9 @@ class IntervalTable(object):
         # numbers with their censoring codes beside them
         for column in [c for c in data.columns if c not in (HOLE, FROM, TO)
                        and not str(c).endswith(_CENSORING)
-                       and data[c].dtype == object]:
+                       and (data[c].dtype == object
+                            # pandas 3 reads text as its own string dtype
+                            or _pd.api.types.is_string_dtype(data[c].dtype))]:
             parsed = _parse_reported(data[column].values)
             if parsed is not None:
                 data[column] = parsed[0]
