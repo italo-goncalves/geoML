@@ -121,6 +121,14 @@ written for the standardized value and left out the scale's Jacobian
 (`-log(std)`), which its CDF, quantile and variance all carry; the bound
 rewarded a wider `std` than the data asked for. Models with `Huber` noise
 train differently.
+* **Fix: Python floats reached parameters through float32.** `tf.cast`
+converts a Python float to float32 before casting, so
+`PositiveParameter.set_value(1.7)` stored `log(1.7000000476837158)` (up to
+6e-8 relative), and likewise `set_limits`, `CompositionalParameter`,
+`UnitColumnSumParameter` and a variable's cut-offs (kept as Python
+floats) in the block reductions. They go through `math.tf.as_float` now,
+which converts straight to double; constructors, which wrapped the value
+in an array first, were exact already.
 
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record

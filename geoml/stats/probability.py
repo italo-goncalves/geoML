@@ -502,7 +502,7 @@ def hazen_binned_plotting_points(samples, num_bins, margin=0.05, pseudo_counts=1
 
     # 3. Get histogram counts (c_j)
     counts = _tf.histogram_fixed_width(samples, [data_min, data_max], nbins=num_bins)
-    counts = _tf.cast(counts, dtype=dtype) + _tf.cast(pseudo_counts / num_bins, dtype=dtype)
+    counts = _tf.cast(counts, dtype=dtype) + _tftools.as_float(pseudo_counts / num_bins, dtype)
 
     # 4. Calculate x_prime (bin centers)
     bin_width = (data_max - data_min) / _tf.cast(num_bins, dtype=dtype)
