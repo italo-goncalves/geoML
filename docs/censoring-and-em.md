@@ -23,9 +23,10 @@ Plan written on 6 December 2026. It merges three earlier pieces:
   expert.
 
 What decided it is that EM also trains on partially missing rows, which
-today are thrown away. Status: planned, nothing built. Of the decisions marked
-**D** below, D1-D3 and D7 were agreed on 6 December, D4 and D5 wait for E2,
-and D6 and D8 are recommendations still to confirm.
+today are thrown away. Status: built on 6 December 2026 for 0.11.0 (stages
+0-10; results under *Results*). Of the decisions marked **D** below, D1-D3
+and D7 were agreed on 6 December, D4 and D5 were settled by E2, and D6 and
+D8 are recommendations still to confirm.
 
 ## Why
 

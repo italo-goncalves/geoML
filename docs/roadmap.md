@@ -2082,6 +2082,10 @@ Details are in Section 11 of `scaled_simplex_entmax.tex`.
 **M–L — Stochastic EM as an alternative to `CensoredSimplex`**
 (requested 2026-12-03).
 
+*Built 2026-12-06 for 0.11.0 as `VGPNetwork.train_sem`, which trains
+`CensoredSimplex` under mixing links (E5); results in
+`docs/censoring-and-em.md`.*
+
 *Planned 2026-12-06, widened to detection limits and partly missing rows:
 `docs/censoring-and-em.md` is the plan; the text below is the record it
 started from.*
@@ -2231,6 +2235,9 @@ would separate the two.
   in the `m(s)` item.
 
 **M–L — *[geostat]* Censored observations (a Tobit likelihood).** Plan
+*Built 2026-12-06 for 0.11.0: the `censoring` column, the exact route
+for elementwise chains and `train_sem` for the rest (E1: the Tobit term
+beats substitution at both limits); `docs/censoring-and-em.md`.*
 proposed and parked. An assay reported as `<0.01` is substituted with half
 the detection limit by universal practice, and that biases exactly the low
 tail every cut-off calculation reads. The contribution is
