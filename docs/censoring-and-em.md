@@ -434,6 +434,51 @@ as the exact fit. The 5% of CRPS it leaves behind the exact route on this
 data is the price of drawing what the exact route integrates, which is why
 the exact route stays wherever it applies (D8).
 
+### E3 and E4 (6 December 2026): partial rows and limits under a mixing chain
+
+`docs/benchmarks/censored_e3.py`, Walker's (V, U) as one vector variable,
+U unmeasured at 195 of the 470 samples, declustered on V; E4 also censors
+V below its samples' 30th percentile. Three seeds, 1000 iterations in all
+(stochastic EM at its defaults). Every sample lies on a node of the
+exhaustive grid, so the unseen entries are scored against their truth;
+`grid` is a quarter of the exhaustive grid. CRPS (mean of three seeds,
+with their spread) and 90% coverage:
+
+| E3 | s | U unseen | grid V | grid U |
+|---|---|---|---|---|
+| drop partial rows (mixing chain) | 82 | 301.0 ± 15.5 / 0.36 | 168.8 ± 5.2 / 0.44 | 300.4 ± 14.1 / 0.39 |
+| stochastic EM (mixing chain) | 79 | **151.1 ± 2.4** / 0.54 | **91.2 ± 0.3** / 0.70 | **177.0 ± 1.2** / 0.55 |
+| exact route (elementwise chain) | 81 | 298.0 ± 7.8 / 0.32 | 94.5 ± 1.2 / 0.60 | 294.0 ± 5.8 / 0.35 |
+
+| E4 | s | U unseen | V censored | grid V | grid U |
+|---|---|---|---|---|---|
+| drop | 79 | 407.7 ± 19.5 / 0.27 | 351.4 ± 8.0 / 0.00 | 231.8 ± 6.5 / 0.31 | 399.9 ± 17.4 / 0.29 |
+| substitution | 77 | 290.6 ± 17.7 / 0.36 | 230.0 ± 8.3 / 0.07 | 167.0 ± 5.7 / 0.43 | 289.7 ± 15.1 / 0.38 |
+| stochastic EM | 78 | **166.1 ± 1.5** / 0.49 | 129.2 ± 2.0 / 0.49 | 103.2 ± 0.9 / 0.65 | **182.8 ± 1.5** / 0.51 |
+| exact route (elementwise) | 79 | 284.6 ± 6.5 / 0.34 | **102.0 ± 0.4** / 0.58 | **93.4 ± 0.4** / 0.66 | 282.0 ± 7.3 / 0.37 |
+
+Truth means: U unseen 248.6, V censored 93.3, grid V 278.7, grid U 263.9.
+
+- **Stochastic EM halves the error on U**, measured or not, against every
+  other arm, at the same cost. The elementwise chain scores the partial
+  rows exactly but cannot carry what V says about U: its two latent
+  columns are independent GPs, and only a link that mixes them couples
+  the variables. That coupling, not the treatment of the rows, is what
+  `train_sem` buys here.
+- **On V the exact route stays ahead** (censored V 102.0 against 129.2,
+  grid V 93.4 against 103.2): where the elementwise chain is enough, the
+  completion noise is a price, as in E2 (D8 stands).
+- **Dropping or substituting under the mixing chain is the worst of all**,
+  and biased: the means at the unseen U run 590-743 against 249, the
+  censored V's 392-512 against 93 -- the chain is fitted on rows that
+  exclude the low tail, and the rotation carries that into both columns.
+- **Every arm under-covers** (0.3-0.7 at 90%), the exact route included,
+  so it belongs to the model at this training budget, not to the
+  treatment of the rows.
+- **Not run:** the plan's second data set, Jura's metals with entries
+  removed at random and in a block. Walker already separates the arms by
+  far more than their spread; Jura stays a check for the manual's chapter.
+
 ### E5 (6 December 2026): `CensoredSimplex` by stochastic EM
 
 `docs/benchmarks/censored_e5.py`: `censored_simplex.py`'s data at a true
