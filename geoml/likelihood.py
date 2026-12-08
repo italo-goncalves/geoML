@@ -231,7 +231,7 @@ def _cutoff_matrix(cutoffs, dtype):
     the result slots in as `cuts[:, None, :]` against a `(..., n_var, n_sim)`
     tensor.
     """
-    cuts = _tf.cast(cutoffs, dtype)
+    cuts = _tftools.as_float(cutoffs, dtype)
     if len(cuts.shape) < 2:
         cuts = _tf.reshape(cuts, [1, -1])
     return cuts
