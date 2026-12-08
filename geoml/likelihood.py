@@ -179,6 +179,15 @@ _WEIGHTS_64 = _tf.constant(dtype=_tf.float64, value=[
 _WEIGHTS_64 = _tf.concat([_WEIGHTS_64[::-1], _WEIGHTS_64], axis=0)
 _WEIGHTS_64 = _WEIGHTS_64 / _tf.reduce_sum(_WEIGHTS_64)
 
+# the shares of the 64 Gauss-Hermite nodes read as normal scores, where a
+# nugget under a sharp noise is integrated over the noise's quantiles
+# (`_noise_log_terms`): within 1e-5 nats of brute force on a Laplace noise
+# where 64 equal-share midpoints missed by up to 4 nats in its tail; kept a
+# hair inside (0, 1), where the outermost nodes carry no weight a float
+# holds and a quantile and its gradient would be infinite
+_NOISE_SHARES = _tf.clip_by_value(0.5 * _tf.math.erfc(-_ROOTS_64),
+                                  1e-15, 1.0 - 1e-15)
+
 
 def _aggregate(x, n_splits=None, fun=_tf.reduce_mean):
     if n_splits is None:
@@ -716,17 +725,27 @@ class _Likelihood(_gpr.Parametric):
         nugget = _tf.broadcast_to(nugget[:, :, 0], _tf.shape(like)[:2])
         return nugget if jitter is None else jitter + nugget
 
+    def _nugget_spread(self, sims):
+        """The variance of the value over the nugget at each point, in data
+        units, given the realization: ``[rows, width, n_sim]``."""
+        k = int(_JITTER_NODES.shape[0])
+        nugget = _tf.broadcast_to(self._nugget()[:, :, 0],
+                                  _tf.shape(sims)[:2])
+        _, first, second = self._node_sums(
+            sims, (_tf.zeros([k, 1, 1], _tf.float64), _WEIGHTS_8,
+                   _WEIGHTS_8, _JITTER_NODES),
+            _tf.sqrt(nugget)[:, :, None])
+        return _tf.maximum(second - first ** 2, 0.0)
+
     def _nugget_draws(self, sims, support, seed):
-        """`sims` with a draw of the nugget added at every point: one
-        variance at a bare point, the nugget field's covariance among a
-        support's points (a Gaussian kernel of `nugget_range`, averaged over
-        each point's extent)."""
+        """A draw of the nugget at every point of a support, shaped as
+        `sims` (``[n * m, size, n_sim]``), and how much of the nugget's
+        variance is left on each row's weighted latent average, ``[n]``
+        (``w' C w``). The draws follow the nugget field's covariance among
+        a support's points: a Gaussian kernel of `nugget_range`, averaged
+        over each point's extent."""
         nugget = self._nugget()
         shape = _tf.shape(sims)
-        if support is None:
-            normals = _tf.random.stateless_normal(shape, seed,
-                                                  dtype=_tf.float64)
-            return sims + _tf.sqrt(nugget) * normals
         offsets, extents = support.offsets, support.extents
         n, m = _tf.shape(offsets)[0], _tf.shape(offsets)[1]
         d = _tf.cast(_tf.shape(offsets)[2], _tf.float64)
@@ -741,19 +760,32 @@ class _Likelihood(_gpr.Parametric):
         normals = _tf.random.stateless_normal(
             [n, m, shape[1] * shape[2]], seed, dtype=_tf.float64)
         draws = _tf.reshape(_tf.matmul(chol, normals), shape)
-        return sims + _tf.sqrt(nugget) * draws
+        w = support.weights
+        share = _tf.einsum("np,npq,nq->n", w, cov, w)
+        return _tf.sqrt(nugget) * draws, share
 
     def row_latent(self, sims, support=None, seed=(0, 0)):
-        """The latent a row is scored on, with the nugget and its support.
+        """The latent a row is scored on, and the nugget's variance on it.
 
-        The nugget is drawn at every point first (a support's points share
-        its short-range field). Then, on a support, the value is the
-        weighted average of the field's values at its support points, in
-        data units: each point's realization is taken out of the latent
-        space, averaged, and the average taken back in, so the likelihood
-        scores the row exactly as it scores a point. A nonlinear warping is
-        why the average is taken in data units: the latent's average is not
-        the grade's.
+        On a support the row's value is the weighted average of the field
+        at its support points, in data units: each point's realization is
+        taken out of the latent space, averaged, and the average taken back
+        in, so the likelihood scores the row exactly as it scores a point.
+        A nonlinear warping is why the average is taken in data units: the
+        latent's average is not the grade's.
+
+        The nugget is not drawn into what is scored. It has no variational
+        distribution to pay for its variance as the GP's has, so a drawn
+        nugget scored by the expected log-density is a variance the bound
+        can only lose by, and training hands it to the noise. It is
+        integrated inside the density instead, as the noise is: the row's
+        latent is centred on the average over a pair of opposite nugget
+        draws, exact to second order in the nugget and exact at a point
+        under any warping, and the variance the nugget leaves on it is
+        returned beside it. Its linear part is half the pair's difference,
+        whose variance is read against the plain latent average of the same
+        draws, known exactly (``nugget * w' C w``): the ratio is exact
+        wherever the warping is linear over the nugget's reach.
 
         Parameters
         ----------
@@ -770,11 +802,35 @@ class _Likelihood(_gpr.Parametric):
         -------
         latent : tf.Tensor
             ``[n, size, n_sim]``.
+        nugget_variance : tf.Tensor or None
+            ``[n, size]``, the nugget's variance on each row's latent, for
+            the density to integrate; None without a nugget.
         """
-        if self._nugget() is not None:
-            sims = self._nugget_draws(sims, support, seed)
+        nugget = self._nugget()
         if support is None:
-            return sims
+            if nugget is None:
+                return sims, None
+            return sims, _tf.broadcast_to(nugget[:, :, 0],
+                                          _tf.shape(sims)[:2])
+        if nugget is None:
+            return self._support_average(sims, support), None
+        draws, share = self._nugget_draws(sims, support, seed)
+        plus = self._support_average(sims + draws, support)
+        minus = self._support_average(sims - draws, support)
+        latent = 0.5 * (plus + minus)
+        linear = 0.5 * (plus - minus)
+        w = support.weights
+        n, m = _tf.shape(w)[0], _tf.shape(w)[1]
+        plain = _tf.einsum(
+            "nm,nmsk->nsk", w,
+            _tf.reshape(draws, [n, m, self.size, -1]))
+        ratio = _tf.reduce_sum(linear ** 2, axis=2) \
+            / _tf.maximum(_tf.reduce_sum(plain ** 2, axis=2), 1e-300)
+        return latent, ratio * nugget[:, :, 0] * share[:, None]
+
+    def _support_average(self, sims, support):
+        """``[n * m, size, n_sim]`` at a support's points to ``[n, size,
+        n_sim]``: back to data units, the weighted average, forward."""
         weights = support.weights
         self.warping.refresh()
         values = self._back_transform(sims)               # [n*m, w, S]
@@ -1086,11 +1142,12 @@ class _ContinuousLikelihood(_Likelihood):
 
     def log_lik(self, mu, var, y, has_value, samples=None,
                 *args, latent_gaussian=True, censoring=None,
-                per_column=False, **kwargs):
+                per_column=False, nugget_variance=None, **kwargs):
         self.warping.refresh()
         if per_column:
             return self._column_log_lik(
-                mu, var, y, has_value, samples, latent_gaussian, censoring)
+                mu, var, y, has_value, samples, latent_gaussian, censoring,
+                nugget_variance)
         y_warped, log_derivative = self.warping.forward(y)
 
         if self.size > 1:
@@ -1102,9 +1159,8 @@ class _ContinuousLikelihood(_Likelihood):
         # the quadrature reads `mu` and `var` as a Gaussian's, which a
         # latent that is not Gaussian only resembles
         if not (latent_gaussian and self._column_quadrature()):
-            distribution = self._make_distribution(samples)
-
-            log_density = distribution.log_prob(y_warped[:, :, None])
+            log_density = self._noise_log_terms(
+                samples, y_warped[:, :, None], nugget_variance)
             log_density = _tf.math.reduce_mean(
                 log_density, axis=2, keepdims=False)
 
@@ -1113,9 +1169,8 @@ class _ContinuousLikelihood(_Likelihood):
             vals = _tf.sqrt(2 * var[:, :, None]) * vals + mu[:, :, None]  # [n_data, size, n_vals]
             w = _WEIGHTS_64[None, None, :]
 
-            distribution = self._make_distribution(vals)
-
-            log_density = distribution.log_prob(y_warped[:, :, None])
+            log_density = self._noise_log_terms(
+                vals, y_warped[:, :, None], nugget_variance)
             log_density = _tf.reduce_sum(log_density * w, axis=2, keepdims=False)
 
         lik = _tf.reduce_sum(log_density * has_value) \
@@ -1147,8 +1202,15 @@ class _ContinuousLikelihood(_Likelihood):
         # value per realization, then the mean over them, which is the
         # dispersion of a block's interior as the model sees it; each
         # component of a vector variable on its own account
-        dispersion = _tf.reduce_mean(
-            _dispersion(values, n_splits=n_splits), axis=2)
+        within = _dispersion(values, n_splits=n_splits)
+        if self._nugget() is not None and n_splits is not None:
+            # the nugget is ground that varies inside every point the
+            # block is read at: its own spread there, in data units, added
+            # as if uncorrelated from point to point, its range being short
+            # against a block's
+            within = within + _aggregate(
+                self._nugget_spread(sims), n_splits=n_splits)
+        dispersion = _tf.reduce_mean(within, axis=2)
         noise = _aggregate(_tf.reduce_mean(noise, axis=2), n_splits=n_splits)
 
         sims = _aggregate(values, n_splits=n_splits)
@@ -1174,7 +1236,7 @@ class _ContinuousLikelihood(_Likelihood):
         return out
 
     def _column_log_lik(self, mu, var, y, has_value, samples,
-                        latent_gaussian, censoring):
+                        latent_gaussian, censoring, nugget_variance=None):
         """`log_lik` one column at a time: partial rows and censored
         entries.
 
@@ -1196,7 +1258,8 @@ class _ContinuousLikelihood(_Likelihood):
         exact = has_value
         side = _tf.zeros_like(y)
         if censoring is not None:
-            censored = _tf.cast(_tf.not_equal(censoring, 0.0), y.dtype)                 * has_value
+            censored = _tf.cast(_tf.not_equal(censoring, 0.0), y.dtype) \
+                * has_value
             exact = has_value - censored
             # a decreasing warping puts the data's lower side above
             side = censoring * _tf.sign(slope) * censored
@@ -1209,7 +1272,6 @@ class _ContinuousLikelihood(_Likelihood):
         else:
             vals = samples
             w = 1.0 / _tf.cast(_tf.shape(samples)[2], y.dtype)
-        distribution = self._make_distribution(vals)
         point = y_warped[:, :, None]
 
         def expected(log_term):
@@ -1224,15 +1286,86 @@ class _ContinuousLikelihood(_Likelihood):
             return _tf.reduce_sum(
                 _tf.where(mask, term, _tf.zeros_like(term)) * has_value)
 
-        log_density = expected(distribution.log_prob(point))
+        def terms(method):
+            return expected(self._noise_log_terms(vals, point,
+                                                  nugget_variance, method))
+
+        log_density = terms("log_prob")
         lik = where(exact > 0, log_density) + where(exact > 0, log_derivative)
         if censoring is not None:
-            lik = lik                 + where(side < 0, expected(distribution.log_cdf(point)))                 + where(side > 0, expected(
-                    distribution.log_survival_function(point)))
+            lik = lik \
+                + where(side < 0, terms("log_cdf")) \
+                + where(side > 0, terms("log_survival_function"))
         return lik * self.sharpness
 
     def _make_distribution(self, *args, **kwargs):
         raise NotImplementedError
+
+    def _noise_log_terms(self, loc, point, nugget_variance=None,
+                         method="log_prob"):
+        """The noise law's `method` (a log-density or a log-probability of
+        a side) at `point`, centred at `loc` (``[n, size, k]``), with a
+        latent nugget of variance `nugget_variance` (``[n, size]``)
+        integrated inside it.
+
+        In closed form where the law allows it (`_widened`). Otherwise the
+        integral is taken against whichever of the two is the narrower,
+        the other read as a smooth function of it: 64 Gauss-Hermite nodes
+        of the nugget where the nugget is narrower than the noise, and for
+        a law that only shifts with its location (`_LOCATION`) 64 quantile
+        nodes of the noise where the noise is the narrower -- a bare point's nugget under a sharp noise, which the
+        nugget's nodes cannot resolve; those are the same Gauss-Hermite
+        nodes read as normal scores of the noise's shares. Against brute
+        force on a Laplace noise both are within 2e-3 nats.
+        """
+        if nugget_variance is None:
+            return getattr(self._make_distribution(loc), method)(point)
+        widened = self._widened(loc, nugget_variance)
+        if widened is not None:
+            return getattr(widened, method)(point)
+        # the nodes folded into the last axis, where the law's parameters
+        # (``[1, size, 1]``) broadcast as they do over realizations
+        shape = _tf.shape(loc)
+        shifted = loc[..., None] + _tf.sqrt(
+            2 * nugget_variance)[:, :, None, None] * _ROOTS_64
+        terms = getattr(self._make_distribution(
+            _tf.reshape(shifted, [shape[0], shape[1], -1])), method)(point)
+        terms = _tf.reshape(terms, [shape[0], shape[1], shape[2], -1])
+        by_nugget = _tf.reduce_logsumexp(
+            terms + _tf.math.log(_WEIGHTS_64), axis=-1)
+        if not self._LOCATION:
+            return by_nugget
+
+        # over the noise: the nugget's Gaussian at what the noise leaves
+        law = self._make_distribution(
+            _tf.zeros([1, self.size, 1], _tf.float64))
+        eps = law.quantile(_NOISE_SHARES[None, None, :])     # [1, size, K]
+        half = law.quantile(_tf.constant(
+            [[[0.15865525393145707, 0.8413447460685429]]], _tf.float64))
+        noise_sd = 0.5 * (half[:, :, 1] - half[:, :, 0])      # [1, size]
+        sd = _tf.sqrt(nugget_variance)[:, :, None, None]
+        gap = (point - loc)[..., None] - eps[:, :, None, :]   # [n,s,k,K]
+        if method == "log_prob":
+            terms = -0.5 * (gap / sd) ** 2 \
+                - _tf.math.log(sd * _np.sqrt(2 * _np.pi))
+        else:
+            sign = 1.0 if method == "log_cdf" else -1.0
+            terms = _tfd.Normal(_tf.constant(0.0, _tf.float64), 1.0) \
+                .log_cdf(sign * gap / sd)
+        by_noise = _tf.reduce_logsumexp(
+            terms + _tf.math.log(_WEIGHTS_64), axis=-1)
+        wider = (_tf.sqrt(nugget_variance) > noise_sd)[:, :, None]
+        return _tf.where(wider, by_noise, by_nugget)
+
+    # whether the noise law only shifts with its location, so that a
+    # nugget under it may be integrated over the noise's own quantiles
+    _LOCATION = True
+
+    def _widened(self, loc, nugget_variance):
+        """The noise law at `loc` convolved with a latent Gaussian of
+        variance `nugget_variance`, where that has a closed form; None
+        otherwise."""
+        return None
 
 
 # where `_warn_tail_reach` probes the latent space, and how far past the
@@ -1383,6 +1516,12 @@ class Gaussian(_ContinuousLikelihood):
     def _make_distribution(self, loc):
         return _tfd.Normal(loc, _tf.sqrt(self.parameters["noise"].get_value()))
 
+    def _widened(self, loc, nugget_variance):
+        # a Gaussian convolved with a Gaussian: the variances add
+        return _tfd.Normal(loc, _tf.sqrt(
+            self.parameters["noise"].get_value()
+            + nugget_variance[:, :, None]))
+
 
 class Laplace(_ContinuousLikelihood):
     """
@@ -1433,6 +1572,9 @@ class Gamma(_ContinuousLikelihood):
                 _np.zeros([1, self.size, 1]) + 3
             )
         )
+
+    # the latent reaches the shape, not a location
+    _LOCATION = False
 
     def _make_distribution(self, loc):
         mean_alpha = self.parameters["mean_alpha"].get_value()
@@ -3859,9 +4001,10 @@ class CensoredSimplex(Gaussian):
     _SEM_ONLY_WHEN_MIXING = True
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
-                 max_hidden: int = 3, nugget: "float | None" = None,
-                 nugget_range: "float | None" = None):
-        super().__init__(warping, sharpness, nugget, nugget_range)
+                 max_hidden: int = 3):
+        # no nugget: its integrals gather one noise per part, and a nugget
+        # is integrated as a noise per row (`row_latent`; roadmap)
+        super().__init__(warping, sharpness)
         self._simplex, self._links = _simplex_and_links(warping)
         self.max_hidden = int(max_hidden)
         self._rule = _censored.Rule()

@@ -366,7 +366,7 @@ def test_the_support_latent_is_the_average_taken_in_data_units():
     support = _Support(tf.zeros([n, m, 1], tf.float64), weights,
                        tf.zeros([n, m], tf.float64))
     lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
-    got = lik.row_latent(sims, support).numpy()
+    got = lik.row_latent(sims, support)[0].numpy()
     want = np.einsum("nm,nms->ns", weights.numpy(),
                      sims.numpy().reshape(n, m, s))
     assert np.allclose(got[:, 0, :], want)
@@ -374,7 +374,7 @@ def test_the_support_latent_is_the_average_taken_in_data_units():
     # a nonlinear one: back, averaged, forward
     warp = geoml.warping.Log(1)
     lik = geoml.likelihood.Gaussian(warp)
-    got = lik.row_latent(sims, support).numpy()
+    got = lik.row_latent(sims, support)[0].numpy()
     grades = np.exp(sims.numpy().reshape(n, m, s))
     want = np.log(np.einsum("nm,nms->ns", weights.numpy(), grades))
     # to the warping's own shift off zero
@@ -469,14 +469,106 @@ def test_the_nugget_field_has_its_covariance_among_a_supports_points():
     support = _Support(tf.constant(offsets), tf.constant([[0.5, 0.5]],
                                                          tf.float64),
                        tf.constant([[0.0, 1.0]], tf.float64))
-    draws = lik._nugget_draws(tf.zeros([2, 1, 40000], tf.float64), support,
-                              seed=[3, 4]).numpy()[:, 0, :]
+    draws, share = lik._nugget_draws(tf.zeros([2, 1, 40000], tf.float64),
+                                     support, seed=[3, 4])
+    draws = draws.numpy()[:, 0, :]
     # the second point is a ball of variance 1 per axis: its variance and
     # its covariance with the first are the expected Gaussian kernel's
     scale = 4.0 + np.array([[0.0, 1.0], [1.0, 2.0]])
     want = 0.3 * (4.0 / scale) * np.exp(
         -np.array([[0.0, 4.0], [4.0, 0.0]]) / (2 * scale))
     assert np.allclose(np.cov(draws), want, atol=0.01)
+    # and what is left of it on the row's average, in units of the nugget
+    w = np.array([0.5, 0.5])
+    assert np.allclose(share.numpy(), w @ (want / 0.3) @ w, atol=1e-7)
+
+
+def _two_point_support(n=3, weights=(0.5, 0.5), extent=0.0):
+    offsets = np.tile([[[0.0, 0.0], [1.5, 0.0]]], (n, 1, 1))
+    return _Support(tf.constant(offsets),
+                    tf.constant(np.tile([weights], (n, 1)), tf.float64),
+                    tf.fill([n, 2], tf.constant(extent, tf.float64)))
+
+
+def test_at_a_point_the_nugget_is_its_own_variance_under_any_warping():
+    sims = tf.constant(np.random.default_rng(1).normal(size=(3, 1, 7)),
+                       tf.float64)
+    lik = geoml.likelihood.Gaussian(geoml.warping.Log(1), nugget=0.3,
+                                    nugget_range=2.0)
+    latent, variance = lik.row_latent(sims)
+    assert np.array_equal(latent.numpy(), sims.numpy())
+    assert np.allclose(variance.numpy(), 0.3)
+    # a support of one point (a padded row) says the same
+    support = _two_point_support(weights=(1.0, 0.0))
+    padded = tf.reshape(tf.stack([sims, sims], 1), [6, 1, 7])
+    latent, variance = lik.row_latent(padded, support)
+    assert np.allclose(latent.numpy(), sims.numpy(), atol=1e-5)
+    assert np.allclose(variance.numpy(), 0.3, rtol=1e-4)
+
+
+def test_on_a_support_the_nugget_is_what_its_average_keeps():
+    rng = np.random.default_rng(2)
+    sims = tf.constant(rng.normal(size=(6, 1, 50)), tf.float64)
+    support = _two_point_support()
+    # affine: the plain average, and the nugget's share of it, exactly
+    lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1), nugget=0.3,
+                                    nugget_range=2.0)
+    latent, variance = lik.row_latent(sims, support, seed=[1, 2])
+    plain, _ = geoml.likelihood.Gaussian(geoml.warping.ZScore(1))         .row_latent(sims, support)
+    assert np.allclose(latent.numpy(), plain.numpy())
+    covariance = 0.3 * np.exp(-1.5 ** 2 / 8)
+    want = 0.25 * (0.3 + 0.3 + 2 * covariance)
+    assert np.allclose(variance.numpy(), want)
+    # a log grade: the average of the grades, centred on its mean over the
+    # nugget (the grades' own shift, which a point does not have) -- in
+    # expectation: one pair of draws leaves a second-order scatter about it
+    # -- and spread as Monte Carlo says
+    lik = geoml.likelihood.Gaussian(geoml.warping.Log(1), nugget=0.3,
+                                    nugget_range=2.0)
+    latent, variance = lik.row_latent(sims, support, seed=[1, 2])
+    z = sims.numpy().reshape(3, 2, 50)
+    chol = np.linalg.cholesky(np.array([[0.3, covariance],
+                                        [covariance, 0.3]]))
+    n = chol @ np.random.default_rng(3).normal(size=(2, 200000))
+    t = np.log(0.5 * np.exp(z[:, 0, :, None] + n[0])
+               + 0.5 * np.exp(z[:, 1, :, None] + n[1]))
+    assert np.allclose(latent.numpy()[:, 0, :].mean(-1),
+                       t.mean(-1).mean(-1), atol=0.01)
+    assert np.allclose(variance.numpy()[:, 0], t.var(-1).mean(-1), rtol=0.1)
+
+
+def test_the_nugget_is_integrated_inside_the_density():
+    rng = np.random.default_rng(5)
+    loc = tf.constant(rng.normal(size=(4, 1, 3)), tf.float64)
+    point = tf.constant(rng.normal(size=(4, 1, 1)), tf.float64)
+    extra = tf.constant(rng.uniform(0.05, 0.5, (4, 1)), tf.float64)
+    # Gaussian: closed form, the variances adding
+    lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
+    noise = float(np.ravel(lik.parameters["noise"].get_value())[0])
+    got = lik._noise_log_terms(loc, point, extra).numpy()
+    sd = np.sqrt(noise + extra.numpy()[:, :, None])
+    want = -0.5 * np.log(2 * np.pi * sd ** 2)         - 0.5 * ((point.numpy() - loc.numpy()) / sd) ** 2
+    assert np.allclose(got, want)
+    # any other law: the log of the density averaged over the nugget, the
+    # noise sharper than the nugget and wider, and the probability of a side
+    u = np.linspace(-12, 12, 200001)
+    weight = np.exp(-u ** 2 / 2) / np.sqrt(2 * np.pi)
+    for scale in (0.1, 1.5):
+        lik = geoml.likelihood.Laplace(geoml.warping.ZScore(1))
+        lik.parameters["scale"].set_value(np.full([1, 1, 1], scale))
+        got = lik._noise_log_terms(loc, point, extra).numpy()
+        below = lik._noise_log_terms(loc, point, extra, "log_cdf").numpy()
+        for i in range(4):
+            for j in range(3):
+                d = point.numpy()[i, 0, 0] - loc.numpy()[i, 0, j] \
+                    - u * np.sqrt(extra.numpy()[i, 0])
+                density = np.exp(-np.abs(d) / scale) / (2 * scale)
+                cdf = np.where(d > 0, 1 - 0.5 * np.exp(-d / scale),
+                               0.5 * np.exp(d / scale))
+                assert np.isclose(got[i, 0, j], np.log(np.trapezoid(
+                    density * weight, u)), atol=2e-3), (scale, i, j)
+                assert np.isclose(below[i, 0, j], np.log(np.trapezoid(
+                    cdf * weight, u)), atol=2e-3), (scale, i, j)
 
 
 def test_a_point_prediction_integrates_the_nugget_into_the_value():
@@ -491,6 +583,25 @@ def test_a_point_prediction_integrates_the_nugget_into_the_value():
                          jitter=tf.fill([5, 1], tf.constant(0.4, tf.float64)))
     for key in ("simulations", "noise_variance", "dispersion"):
         assert np.allclose(got[key], want[key], equal_nan=True), key
+
+
+def test_a_blocks_dispersion_holds_the_nugget_inside_its_points():
+    sims = tf.constant(np.random.default_rng(6).normal(size=(4, 1, 3)) * 0.3,
+                       tf.float64)
+    mu = tf.zeros([4, 1], tf.float64)
+    with_nugget = geoml.likelihood.Gaussian(
+        geoml.warping.Log(1), nugget=0.4, nugget_range=1.0)
+    plain = geoml.likelihood.Gaussian(geoml.warping.Log(1))
+    got = with_nugget.predict(mu, mu, sims, mu, n_splits=2)
+    want = plain.predict(mu, mu, sims, mu, n_splits=2,
+                         jitter=tf.fill([4, 1], tf.constant(0.4, tf.float64)))
+    assert np.allclose(got["simulations"], want["simulations"])
+    # a lognormal's variance at every point, over the nugget alone
+    z = sims.numpy()[:, 0, :]
+    spread = np.exp(2 * z + 0.4) * (np.exp(0.4) - 1)
+    extra = spread.reshape(2, 2, 3).mean(1).mean(1)
+    assert np.allclose(np.ravel(got["dispersion"]) - np.ravel(want["dispersion"]),
+                       extra, rtol=0.02)
 
 
 def test_the_nugget_is_held_where_the_data_hold_one_support_size():
@@ -601,3 +712,6 @@ def test_points_holding_a_support_are_predicted_over_it():
     uneven.set_support(np.zeros((6, 2, 2)), [[0.25, 0.75]] * 6)
     with pytest.raises(NotImplementedError, match="unequal weights"):
         model.predict(uneven, n_sim=3)
+    # a measurement over a support is not drawn yet
+    with pytest.raises(NotImplementedError, match="over a support"):
+        model.predict_measurements(target)

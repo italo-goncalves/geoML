@@ -1865,14 +1865,16 @@ class VGPNetwork(_GPModel):
                         self.likelihoods, mu, var, y_s, hv, sims,
                         training_inputs, self._latent_gaussian, codes)):
                 if support is not None or likelihood._nugget() is not None:
-                    # the row's latent with the nugget drawn at its points
-                    # and, on a support, averaged over them: realizations,
-                    # read as samples whatever the leaf
-                    sim_i = likelihood.row_latent(sim_i, support,
-                                                  seed=[seed, k + 1])
+                    # the row's latent, on a support averaged over its
+                    # points: realizations, read as samples whatever the
+                    # leaf; the nugget's variance on it integrated inside
+                    # the density, as the noise is (`row_latent`)
+                    sim_i, nugget_var = likelihood.row_latent(
+                        sim_i, support, seed=[seed, k + 1])
                     mu_i = _tf.reduce_mean(sim_i, axis=2)
                     var_i = _tf.math.reduce_variance(sim_i, axis=2)
-                    inp = dict(inp, latent_gaussian=False)
+                    inp = dict(inp, latent_gaussian=False,
+                               nugget_variance=nugget_var)
                 elif not gaussian and likelihood._MONTE_CARLO:
                     inp = dict(inp, latent_gaussian=False)
                 if inp.get("per_column") and c_i is not None:
@@ -5214,6 +5216,10 @@ class VGPNetwork(_GPModel):
         --------
         predict_measurements : the same samples, assembled and returned.
         """
+        if getattr(newdata, "_support", None) is not None:
+            raise NotImplementedError(
+                "measurements over a support are not drawn yet "
+                "(docs/support.md): ask this of points")
         if newdata.rows_per_location != 1:
             raise ValueError(
                 "a measurement is of a point, and %s fans each location out "
