@@ -2995,14 +2995,72 @@ class BasicInput(_RootLatentVariable):
                                          for ip in base)
             self.inducing_points_variance = variance
 
+    # whether the node reads the location uncertainty: `GaussianInput`
+    # does; this node reads the coordinates alone, as it always has, so a
+    # model on a `GaussianData` container keeps what it computed (to be
+    # turned on here at 1.0, `GaussianInput` deprecated)
+    _READS_UNCERTAINTY = False
+
     def propagate(self, inputs):
         x = inputs.x
-        x_tr = self.transform(x - self.center)
+        x_var = inputs.uncertainty if self._READS_UNCERTAINTY else None
+        support = inputs.support
+        if support is not None:
+            if x_var is not None:
+                raise NotImplementedError(
+                    "%s: a support with a location uncertainty is not "
+                    "available yet -- give one or the other" % self.name)
+            # every support point a row, block-major (row r's points are
+            # rows r*m to (r+1)*m); each a ball, its extent the same
+            # variance along every coordinate
+            n_dim = x.shape[1]
+            x = _tf.reshape(x[:, None, :] + support.offsets, [-1, n_dim])
+            x_var = _tf.reshape(support.extents, [-1, 1])                 * _tf.ones_like(x)
+            return self._propagate_uncertain(x, x_var, gap=False)
+        if x_var is None:
+            x_tr = self.transform(x - self.center)
+            self._sim_state = (x_tr,)
+            self._explained_var = _tf.zeros_like(_tf.transpose(x_tr))
+            self._realization_gap = None
+            return _Moments(x_tr, _tf.zeros_like(x_tr),
+                            _held_by_all(self, x_tr) if _wants_joint(self)
+                            else None)
+        return self._propagate_uncertain(x, x_var, gap=True)
+
+    def _propagate_uncertain(self, x, x_var, gap):
+        """The moments at locations with a variance per coordinate,
+        carried through the transform as the diagonal of `J diag(var) Jᵀ`
+        -- exactly for an affine transform, and for a ball (a support
+        point's extent) under any rotation and scaling, whose image is
+        diagonal. `gap`: whether the realizations leave the variance out (a
+        location uncertainty, which the realizations, drawn at the mean, do
+        not carry) or not (a support's extents, which the GP node reading
+        them averages over itself)."""
+        x_c = x - self.center
+        x_tr = self.transform(x_c)
+        if self.transform.linear:
+            # an affine map has one Jacobian everywhere: read it off a
+            # single probe point and the variance maps in one product. Read
+            # here rather than stashed by `refresh`: a tensor made inside the
+            # traced refresh cannot be used from another graph, and the
+            # probe costs `n_dim` passes on one row
+            probe = _tf.zeros([1, x.shape[1]], _tf.float64)
+            jacobian_sq = _input_jacobian_squared(self.transform, probe)[0]
+            var_tr = _tf.matmul(x_var, jacobian_sq)
+        else:
+            var_tr = _tf.reduce_sum(
+                _input_jacobian_squared(self.transform, x_c)
+                * x_var[:, :, None], axis=1)
         self._sim_state = (x_tr,)
         self._explained_var = _tf.zeros_like(_tf.transpose(x_tr))
-        return _Moments(x_tr, _tf.zeros_like(x_tr),
-                        _held_by_all(self, x_tr) if _wants_joint(self)
-                        else None)
+        # the realizations are the mean: they leave out the whole variance
+        self._realization_gap = _tf.transpose(var_tr) if gap else None
+        experts = None
+        if _wants_joint(self):
+            # each location's own uncertainty, unrelated to any other's
+            # and to the inducing points, which are exact
+            experts = _held_by_all(self, x_tr, var_tr)
+        return _Moments(x_tr, var_tr, experts)
 
     def simulate(self, n_sim, seed=(0, 0)):
         (x_tr,) = self._swept()
@@ -3078,43 +3136,20 @@ class GaussianInput(BasicInput):
         A name for this node, shown in the printed network and accepted by
         `get_node`. Numbered automatically if omitted.
 
+    Notes
+    -----
+    `BasicInput` holds the code, and this class only turns its reading of
+    the location uncertainty on. At 1.0 `BasicInput` reads it as well and
+    this class is deprecated; it stays importable, since saved models name
+    it.
+
     See Also
     --------
     BasicInput : the deterministic input.
     geoml.data.GaussianData : the container carrying a variance per
         coordinate.
     """
-    def propagate(self, inputs):
-        x, x_var = inputs.x, inputs.uncertainty
-        x_c = x - self.center
-        x_tr = self.transform(x_c)
-        if x_var is None:
-            var_tr = _tf.zeros_like(x_tr)
-        elif self.transform.linear:
-            # an affine map has one Jacobian everywhere: read it off a
-            # single probe point and the variance maps in one product. Read
-            # here rather than stashed by `refresh`: a tensor made inside the
-            # traced refresh cannot be used from another graph, and the
-            # probe costs `n_dim` passes on one row
-            probe = _tf.zeros([1, x.shape[1]], _tf.float64)
-            jacobian_sq = _input_jacobian_squared(self.transform, probe)[0]
-            var_tr = _tf.matmul(x_var, jacobian_sq)
-        else:
-            var_tr = _tf.reduce_sum(
-                _input_jacobian_squared(self.transform, x_c)
-                * x_var[:, :, None], axis=1)
-        self._sim_state = (x_tr,)
-        self._explained_var = _tf.zeros_like(_tf.transpose(x_tr))
-        # the realizations are the mean: they leave out the whole variance
-        self._realization_gap = None if x_var is None \
-            else _tf.transpose(var_tr)
-        experts = None
-        if _wants_joint(self):
-            # each location's own uncertainty, unrelated to any other's
-            # and to the inducing points, which are exact
-            experts = _held_by_all(self, x_tr,
-                                   None if x_var is None else var_tr)
-        return _Moments(x_tr, var_tr, experts)
+    _READS_UNCERTAINTY = True
 
 
 class Stack(_Operation):
