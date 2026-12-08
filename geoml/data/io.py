@@ -123,8 +123,15 @@ def _write_container(group, container):
 
     if type(container) is PointData:
         write("_coordinates", container.coordinates)
-        return {"class": "PointData",
+        meta = {"class": "PointData",
                 "labels": [str(lb) for lb in container.coordinate_labels]}
+        if container._support is not None:
+            # offsets flattened to [n, m * d], as the container holds them;
+            # a store without these keys opens as points
+            for name, store in zip(_SUPPORT_KEYS, container._support):
+                write(name, store)
+            meta["support"] = True
+        return meta
     if type(container) is GaussianData:
         write("_coordinates", container.coordinates)
         write("_variance", container.variance)
@@ -178,6 +185,10 @@ def _write_container(group, container):
         f"'{type(container).__name__}'")
 
 
+# where a PointData's support is kept: offsets, weights, extents
+_SUPPORT_KEYS = ("_support_offsets", "_support_weights", "_support_extents")
+
+
 def _write_metadata(group, container):
     """Write the container's point-wise metadata columns into ``group``.
 
@@ -211,7 +222,11 @@ def _rebuild_container(meta, group):
         return _storage.ArrayStore.wrap_zarr(group[name])
 
     if cls_name == "PointData":
-        return PointData.from_array(read_store("_coordinates"), meta["labels"])
+        point = PointData.from_array(read_store("_coordinates"),
+                                     meta["labels"])
+        if meta.get("support"):
+            point._support = tuple(read_store(k) for k in _SUPPORT_KEYS)
+        return point
     if cls_name == "GaussianData":
         return GaussianData.from_array(
             read_store("_coordinates"), read_store("_variance"),

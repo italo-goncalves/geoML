@@ -1572,6 +1572,55 @@ class DrillholeData(_data._SpatialData):
             out[rows] = trace.coordinates_at(depths[rows])
         return out
 
+    def _interval_support(self, holes, top, bottom, centres, piece):
+        """Each interval as a support along its hole.
+
+        An interval of length `L` is cut into ``ceil(L / piece)`` equal
+        pieces, read at their midpoints: points, not balls, because a ball
+        would give the core a width it does not have (`docs/support.md`,
+        the cutting study). Rows with fewer pieces pad with zero weight.
+
+        Returns
+        -------
+        offsets, weights, extents : numpy.ndarray
+            ``[n, m, 3]``, ``[n, m]`` and ``[n, m]`` (all zero), relative
+            to `centres`.
+        """
+        length = bottom - top
+        if isinstance(piece, str):
+            if piece != "auto":
+                raise ValueError(f"piece must be a length or 'auto', "
+                                 f"not {piece!r}")
+            positive = length[length > 0]
+            if positive.size == 0:
+                piece = 1.0
+            else:
+                piece = positive.min() / 8
+            cap = 32
+        else:
+            piece = float(piece)
+            if not piece > 0:
+                raise ValueError(f"piece must be a positive length, "
+                                 f"not {piece}")
+            cap = None
+        count = _np.maximum(_np.ceil(length / piece - 1e-9), 1).astype(int)
+        count[length <= 0] = 1
+        if cap is not None:
+            count = _np.minimum(count, cap)
+        n, m = len(length), int(count.max(initial=1))
+
+        slot = _np.arange(m)[None, :]
+        used = slot < count[:, None]
+        # midpoints of equal pieces; padded slots sit on the centre
+        fraction = _np.where(used, (slot + 0.5) / count[:, None], 0.0)
+        depth = top[:, None] + fraction * length[:, None]
+        points = self.coordinates_at(_np.repeat(holes, m),
+                                     depth.ravel()).reshape(n, m, 3)
+        offsets = _np.where(used[:, :, None],
+                            points - centres[:, None, :], 0.0)
+        weights = used / count[:, None]
+        return offsets, weights, _np.zeros([n, m])
+
     # ----------------------------------------------------------------------- #
     # compositing
     # ----------------------------------------------------------------------- #
@@ -1975,7 +2024,7 @@ class DrillholeData(_data._SpatialData):
 
     def as_point_data(self, tables=None, position=0.5, compositional=None,
                       vector=None, drop_missing=True, contacts=False,
-                      mass_fraction=None):
+                      mass_fraction=None, piece=None):
         """
         Converts the interval data to points at the centre of each interval.
 
@@ -2038,6 +2087,13 @@ class DrillholeData(_data._SpatialData):
             assayed is missing while the others keep their values, and
             with "rest" the further part is missing wherever any listed
             part is. Negative values are refused.
+        piece : float or "auto", optional
+            Whether each point carries its interval as a support, and how
+            finely it is cut: the length of a piece, in data units, each
+            piece read at its midpoint along the desurveyed hole. With
+            ``"auto"`` an eighth of the shortest interval, at most 32
+            pieces an interval. None, the default, leaves the points as
+            points. A contact is always a point.
 
         Returns
         -------
@@ -2110,6 +2166,10 @@ class DrillholeData(_data._SpatialData):
         point.add_metadata(DEPTH, merged[FROM].values + position
                            * (merged[TO].values - merged[FROM].values))
         point.add_metadata(LENGTH, merged[TO].values - merged[FROM].values)
+        if piece is not None:
+            point.set_support(*self._interval_support(
+                merged[HOLE].values, merged[FROM].values, merged[TO].values,
+                coordinates, piece))
         for table in tables:
             for column in table.columns_with_role("recovery"):
                 point.add_metadata(column,

@@ -208,3 +208,145 @@ def test_several_experts_and_the_pathwise_realizations_take_a_support():
     z = (sims.mean(axis=1) - mean.numpy()[:, 0]) \
         / np.sqrt(var.numpy()[:, 0] / 200)
     assert np.all(np.abs(z) < 5)
+
+
+# --------------------------------------------------------------------------- #
+# the support as a fact of the container (stage 4)
+# --------------------------------------------------------------------------- #
+def test_a_point_container_holds_no_support_until_given_one():
+    point = _points(5)
+    assert point.support is None
+    assert point.get_batched_support([0, 1]) is None
+
+
+def test_a_declared_support_is_read_back_row_by_row():
+    point = _points(5)
+    offsets = np.random.default_rng(0).normal(size=(5, 3, 2))
+    weights = np.array([[0.5, 0.5, 0.0]] * 5)
+    point.set_support(offsets, weights, np.full((5, 3), 0.1))
+
+    got_offsets, got_weights, got_extents = point.get_batched_support([4, 1])
+    assert np.array_equal(got_offsets, offsets[[4, 1]])
+    assert np.array_equal(got_weights, weights[[4, 1]])
+    assert np.array_equal(got_extents, np.full((2, 3), 0.1))
+    # equal weights and zero extents by default
+    point.set_support(offsets)
+    _, weights, extents = point.support
+    assert np.allclose(weights, 1 / 3) and not extents.any()
+
+
+def test_a_support_that_does_not_fit_is_refused():
+    point = _points(5)
+    with pytest.raises(ValueError, match="offsets must be"):
+        point.set_support(np.zeros((4, 3, 2)))
+    with pytest.raises(ValueError, match="sum to one"):
+        point.set_support(np.zeros((5, 3, 2)), np.full((5, 3), 0.5))
+    with pytest.raises(ValueError, match="non-negative"):
+        point.set_support(np.zeros((5, 2, 2)), [[1.5, -0.5]] * 5)
+    uncertain = geoml.data.GaussianData.from_array(
+        np.zeros((3, 2)), np.ones((3, 2)))
+    with pytest.raises(TypeError, match="PointData"):
+        uncertain.set_support(np.zeros((3, 2, 2)))
+
+
+def test_the_support_follows_a_subset_and_a_zarr_round_trip(tmp_path):
+    point = _points(6)
+    offsets = np.random.default_rng(1).normal(size=(6, 2, 2))
+    point.set_support(offsets, extents=np.full((6, 2), 0.25))
+    point.add_continuous_variable("g", np.arange(6.0))
+
+    subset = point[np.array([True, False, True, True, False, False])]
+    assert np.array_equal(subset.support[0], offsets[[0, 2, 3]])
+
+    point.to_zarr(tmp_path / "p.zarr")
+    back = geoml.data.PointData.open(tmp_path / "p.zarr")
+    for got, want in zip(back.support, point.support):
+        assert np.array_equal(got, want)
+    # and a store written with none opens as points
+    _points(3).to_zarr(tmp_path / "q.zarr")
+    assert geoml.data.PointData.open(tmp_path / "q.zarr").support is None
+
+
+@pytest.mark.parametrize("make", ["grid", "set", "rotated"])
+def test_a_block_models_support_is_its_sub_blocks(make):
+    if make == "grid":
+        blocks = geoml.data.Blocks3D([5, 5, 5], [3, 2, 2], [10, 10, 4],
+                                     discretization=[2, 2, 1])
+    elif make == "set":
+        blocks = geoml.data.BlockSet3D([0, 0, 0], [2, 2, 1], [8, 8, 4],
+                                       discretization=[2, 2, 2],
+                                       max_levels=1)
+        blocks = blocks.split(np.array([True, False, False, False]))
+    else:
+        blocks = geoml.data.RotatedBlockSet3D(
+            [0, 0, 0], [2, 2, 1], [8, 8, 4], azimuth=30,
+            discretization=[2, 2, 2], max_levels=1)
+    rows = np.arange(blocks.n_data)
+    offsets, weights, extents = blocks.get_batched_support(rows)
+    coords, n = blocks.get_batched_coordinates(rows)
+    m = blocks.rows_per_location
+
+    # the fan-out, read as offsets from each block's centre
+    centres = np.asarray(blocks.coordinates)
+    assert np.allclose(centres[:, None, :] + offsets,
+                       coords.reshape(n, m, 3))
+    assert np.allclose(offsets.mean(axis=1), 0, atol=1e-9)
+    assert np.allclose(weights, 1 / m)
+    # the smallest side of each sub-block, as a ball of its variance
+    if make == "grid":
+        sides = np.array([[5.0, 5.0, 4.0]])
+    else:
+        sides = blocks.block_size / 2
+    want = np.min(sides, axis=1) ** 2 / 12
+    assert np.allclose(extents, np.broadcast_to(want[:, None], extents.shape))
+
+
+def test_a_block_with_one_sub_block_stays_a_point():
+    blocks = geoml.data.Blocks2D([0, 0], [3, 3], [1, 1])
+    assert blocks.get_batched_support() is None
+
+
+def _hole(dip=60.0):
+    from geoml.data.drillhole import DrillholeData
+    collar = pd.DataFrame({"HoleID": ["H1"], "X": [0.0], "Y": [0.0],
+                           "Z": [100.0], "Length": [30.0], "Dip": [dip],
+                           "Azimuth": [45.0]})
+    holes = DrillholeData(collar, hole="HoleID", x="X", y="Y", z="Z",
+                          length="Length", dip="Dip", azimuth="Azimuth")
+    holes.add_intervals(
+        "assay", pd.DataFrame({"HoleID": "H1", "From": [0.0, 2.0, 10.0],
+                               "To": [2.0, 10.0, 30.0],
+                               "g": [1.0, 2.0, 3.0]}),
+        hole="HoleID", fr="From", to="To")
+    return holes
+
+
+def test_a_drillhole_conversion_writes_no_support_unless_asked():
+    assert _hole().as_point_data().support is None
+
+
+def test_an_interval_is_cut_into_equal_pieces_along_its_hole():
+    holes = _hole()
+    point = holes.as_point_data(piece=1.0)
+    offsets, weights, extents = point.support
+    count = np.array([2, 8, 20])
+    assert offsets.shape == (3, 20, 3)
+    assert np.allclose(weights.sum(axis=1), 1)
+    assert np.array_equal((weights > 0).sum(axis=1), count)
+    assert not extents.any()
+    # every piece's midpoint lies on the hole, at the depth it should
+    centres = np.asarray(point.coordinates)
+    for row, (top, n) in enumerate(zip([0.0, 2.0, 10.0], count)):
+        depth = top + (np.arange(n) + 0.5)
+        want = holes.coordinates_at(["H1"] * n, depth)
+        assert np.allclose(centres[row] + offsets[row, :n], want)
+    # an interval's points average back to its centre on a straight hole
+    assert np.allclose((weights[:, :, None] * offsets).sum(axis=1), 0,
+                       atol=1e-9)
+
+
+def test_auto_pieces_take_an_eighth_of_the_shortest_interval_up_to_32():
+    _, weights, _ = _hole().as_point_data(piece="auto").support
+    assert np.array_equal((weights > 0).sum(axis=1), [8, 32, 32])
+    with pytest.raises(ValueError, match="positive"):
+        _hole().as_point_data(piece=0)
