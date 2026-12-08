@@ -24,6 +24,20 @@ The volume a value stands for: a core length, a block, a point. Two numbers
 of the same variable are only comparable on the same support.
 _Avoid_: scale, resolution
 
+**Support point**:
+A small ball of ground inside a support, with a weight, used to average
+over it. A support of any shape is its set of support points: a long core
+is a string of them, a block a packing of them; a point is a support with
+one ball of no size. The sub-blocks of a block are its support points.
+_Avoid_: piece, discretisation point, sub-sample
+
+**Location uncertainty**:
+How far a sample may lie from where it is recorded to be (survey error,
+a missing coordinate). It moves a whole support at once and is never
+averaged over: an uncertain point is still one point.
+_Avoid_: input variance, support (a support is averaged; an uncertain
+location is not)
+
 **Realization**:
 One draw of a whole field, internally consistent across locations, so that
 a quantity computed from several locations at once is honest. A set of them
@@ -67,8 +81,16 @@ _Avoid_: within-block variance, internal variability
 **Noise variance**:
 How far a fresh *measurement* of a location would fall from its ground
 value. What has to be added back before comparing a prediction with an
-assay.
-_Avoid_: nugget (a nugget is one model of it, not the quantity)
+assay. It does not shrink as the support grows: a long core is assayed no
+more precisely than a short one.
+_Avoid_: nugget (the nugget is ground, not measurement)
+
+**Nugget**:
+Variation of the ground over distances shorter than any support the data
+have, so that two locations, however close, share none of it. Part of the
+ground, unlike the noise variance: it shrinks smoothly as the support
+grows, and only a point carries all of it.
+_Avoid_: noise, measurement error, micro-scale variance
 
 ## Containers and what they hold
 
@@ -101,7 +123,9 @@ A value known only to lie on one side of a threshold. A zero part of a
 mass fraction is censored in the model's own space: its latent value lies
 anywhere below the point where the part vanishes, and the likelihood
 scores the probability of that, not a density. A value below a detection
-limit is censored the same way. Not missing: a missing part says nothing
+limit is censored the same way. On a support larger than a point, a zero
+part is the *average* lying below detection, not the part vanishing
+throughout. Not missing: a missing part says nothing
 of its own, only through what the other parts leave of the whole. A
 censored measurement carries its threshold as its number and the side in
 its `censoring` code; that number is a limit, never a value, and nothing
@@ -160,9 +184,9 @@ _Avoid_: unfilled, empty, pending
 
 **Block**:
 One cell of a block model, carrying its own origin and size. Values on it
-are on block support, and a **sub-block** is a position inside it used to
-work out what the block's value should be — never a thing predicted in its
-own right.
+are on block support, and a **sub-block** is one of its support points: a
+position inside it used to work out what the block's value should be —
+never a thing predicted in its own right.
 _Avoid_: cell, voxel, panel
 
 **Coherence**:

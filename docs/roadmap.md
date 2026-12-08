@@ -18,6 +18,32 @@ file is for the cross-cutting ones. Design records for finished work are the
 
 ## 1. Modelling and inference
 
+**L — Supports of any size, one row each** (agreed 2026-12-08; design
+record `docs/support.md`, not started). A row carries its support as
+weighted support points with their own small extents; the network averages
+its kernel over them at the last GP node, and the likelihood sees the
+support's value through draws made inside it (within-support simulation),
+so the censored and compositional likelihoods work unchanged on intervals
+and blocks. Blocks become one row each and the sub-block fan-out is
+deleted. It also separates the nugget from the measurement error, which
+today are one parameter: an opt-in `nugget` (with `nugget_range`) on the
+likelihood, trained only where the data hold more than one support. Nine
+stages, the first a numerical study of how to cut a support.
+
+**M — Average realizations through nonlinear operations on a support**
+(from `docs/support.md`, D13). The first build refuses a support under
+`Multiply`, `Exponentiation`, `GaussianMixture` and `ProductOfExperts`,
+which do not commute with an average. Averaging the realizations point by
+point, before the likelihood, is exact for any node; its moments are what
+would need the Monte Carlo.
+
+**M — A category over a volume as a mass fraction** (from
+`docs/support.md`, D14). A rock type logged over an interval or reported
+for a block is the share of each category in it, a composition, not an
+indicator. The support build keeps categorical data on point support;
+this item would let a categorical variable on a support train as a
+`MassFractionVariable` of its categories.
+
 **M — Coverage expert weights are confident in unsampled ground** (found
 2026-12-04, releasing 0.10.19). Chapter 16's Jura network on 700 inducing
 points (the data plus a 21 × 21 backbone) in four experts, under the default
@@ -2004,7 +2030,9 @@ for each hidden part being zero. All forms matched Monte Carlo
 (|z| < 2.3). This is the Box–Cox-family counterpart of the partial-rows
 item above, valid for every α, not only α = 1.
 
-**M — Samples of different volume (support).** For a sample of `v`
+**M — Samples of different volume (support).** *Superseded on 2026-12-08 by
+`docs/support.md` for everything but the grain-count law; the nugget
+there is a micro-range field rather than `v0/v`, which it tends to.* For a sample of `v`
 independent cells of volume `v0`, the latent noise variance is
 `σ²(v) = σ_a² + σ_0² v0/v`, i.e. assay error plus a nugget that averages
 out. For α < 1 the back-map is non-linear, so the delta method also gives
@@ -3307,6 +3335,11 @@ model loaded and saved over its own store.
 
 ## 5. Housekeeping, docs and release
 
+**S — Deprecate `GaussianInput` at 1.0** (from `docs/support.md`, D7).
+Once `BasicInput` reads the location uncertainty, `GaussianInput` is an
+empty subclass kept so saves recording it open. Warn on construction at
+1.0; the path stays importable forever, as every recorded class's does.
+
 **S — A refined surface in the manual again** (filed 2026-10-29). Chapter
 17 moved to a 2D section of a folded vein, so the manual no longer shows
 the 3D surface workflow end to end: `refine` on a `BlockSet3D`, the
@@ -4282,6 +4315,18 @@ no than a number. Revisit if the premise changes.
 - **Hermite polynomial anamorphosis.** The spline warping is better
   conditioned and exactly invertible; Hermite adds tail oscillation and a
   truncation order to tune, for nothing needed here.
+- **Hermite expansions for change of support** (refused 2026-12-08,
+  `docs/support.md` D1). The discrete Gaussian model generalized to any
+  warping. It cannot support the compositional likelihoods in general: a
+  part's zero on a support depends on the whole field inside it, not on the
+  support's average alone; the simplex back-maps' thresholds are kinks a
+  polynomial fits worst at the zeros; and the tensor expansion explodes (7
+  parts at degree 6: 1716 coefficients, ~8×10⁵ quadrature points a step).
+  Within-support simulation makes the same assumption without these.
+- **A full-covariance expected kernel** (2026-12-08, `docs/support.md`
+  D6). Support points are balls, which every rotation-and-scaling
+  transform keeps diagonal, so the diagonal kernel is exact for them.
+  Revisit if elongated pieces are ever needed.
 - **IRF-k / generalized covariances.** The formalism exists to avoid
   estimating a trend one cannot afford to estimate, which is not the
   situation here; a mean function or a `Linear` node is more direct.

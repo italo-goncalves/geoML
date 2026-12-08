@@ -1,0 +1,289 @@
+# Support: samples and blocks of any size, one row each
+
+Training and prediction on values that stand for a volume (a core interval,
+a block, a composite of any length) without fanning the volume out into
+sub-blocks, and with the censored and compositional likelihoods intact. A
+row of data carries its **support** as a set of **support points** (glossary,
+`CONTEXT.md`); the network averages its kernel over them, and the likelihood
+sees the support's value through draws made inside it.
+
+Plan agreed on 8 December 2026, over six rounds of questions. It starts from
+the research report *ToS-CoDA-nugget* (`report/main.tex`: the Hermite
+change-of-support section, and the "Supports as weighted pieces" section of
+commit db88df5, removed in 1a5beec) and replaces the roadmap item *Samples
+of different volume (support)* for everything but the grain-count law, which
+is left out on purpose. Status: **not started**. Nothing below is built.
+
+## Why
+
+- **Nugget and measurement error are one parameter today.** Every
+  continuous likelihood carries one latent noise, and it stands for two
+  different things at once: the error of the assay, and the variation of the
+  ground over distances shorter than any sample (the nugget).
+  `integrated_backward` integrates both out as "the measurement error and the
+  sub-resolution variability", and `noise_variance` reports both as how far a
+  measurement would scatter. On data of one support the two cannot be told
+  apart, so nothing was lost by merging them. Across supports they behave
+  oppositely: the measurement error of a 4 m core is the same as that of a
+  1 m core, while the nugget of the 4 m core is a quarter of it or less. A
+  model that treats them as one either over-states the scatter of long
+  composites or under-states that of short ones, and puts the wrong
+  dispersion inside a block. **This plan separates them**: the likelihood's
+  noise becomes the measurement error alone, and the nugget becomes a
+  variance of its own that falls with the support (D9-D11). Until a model
+  declares a nugget it keeps today's single noise, which is the conflated
+  quantity, and the documentation must say so wherever `noise` or
+  `noise_variance` is described.
+- **Blocks are predicted by fanning out.** A block's sub-blocks are sent to
+  the network as extra rows (`_batch_rows` returns an aggregation) and the
+  likelihood averages them back (`_aggregate`). A block model with 64
+  sub-blocks a block costs 64 rows a block, which is why sub-block
+  prediction is slow.
+- **Samples of different length cannot be trained on as such.** A
+  drillhole is composited to one length first, losing the short samples'
+  resolution, or used at mixed lengths as if every sample were a point.
+- **Censoring on a support needs the support's value.** A zero part, or a
+  grade below detection, on a 2 m interval is the *average* falling below
+  the limit, not the part vanishing throughout (glossary, *Censored*). The
+  censored likelihoods can only say that if they see the support's value.
+
+## Decisions
+
+Agreed on 8 December 2026 unless marked otherwise.
+
+**D1 — The Hermite route is rejected.** The report's Hermite expansion
+(the discrete Gaussian model generalized) was the starting idea. It fails
+the requirement that every compositional likelihood be supported in
+general, for three reasons:
+1. the zero atom of a part on a support depends on the whole field inside
+   the support, not only on its average latent `U`;
+2. the thresholding back-maps of the simplex warpings (`ScaledSimplex`,
+   `PowerSimplex`) have kinks, which a polynomial expansion approximates
+   badly exactly at the zeros;
+3. the tensor expansion explodes with the number of parts: 7 parts at
+   degree 6 is 1716 coefficients and about 8×10⁵ quadrature points per
+   step.
+
+The user's rule was that if every compositional likelihood could not be
+supported, the idea should be dropped. It is recorded as refused on the
+roadmap.
+
+**D2 — Within-support simulation instead.** A support's latent at its
+support points is
+`z_p = μ_p + r_p (U − μ_S) + V_p`, with `U` the support-averaged latent the
+network gives (one row per support), `r_p = k̄(p, S) / k(S, S)` and `V`
+drawn from the prior conditional at the support points: a small `m × m`
+Cholesky per row, and no network pass. It is the same assumption the
+Hermite route and the discrete Gaussian model make (given the support's
+average, the variation inside follows the prior), and the report's own Monte
+Carlo checks (HW4, HC2) used exactly this. The report checked it with known
+latents only; the gate checks it with a posterior `U` (the report's
+limitation (i)). The within-support covariance is the leaf's prior
+covariance among its support points, cross-output terms included where a
+`LinearCombination` couples outputs.
+
+**D3 — The effective latent.** Per draw,
+`z_S = forward(Σ_p w_p backward(z_p + n_p))`, where `n_p` is the nugget
+(D10), and `z_S` goes to the likelihoods' existing samples path
+(`log_lik(latent_gaussian=False)`). No new likelihood family: the current
+models are the special case of point support. `_ContinuousLikelihood`,
+`LikelihoodMixture` and `CensoredSimplex` already train on samples
+(`_MONTE_CARLO = True`). A point (`m = 1`) stays on today's Gaussian path,
+bit for bit.
+
+**D4 — The support rides on the network's input.** The support is read at
+the root and passed by every node to the next; averaging happens over the
+root's points (the network as a learned deep kernel), at the **last GP node
+on each path to a leaf**. GP nodes below it carry the support points as
+rows.
+
+**D5 — A support is a set of support points.** A row carries:
+- `offsets` `[n, m, d]` relative to the row's `x` (which stays the
+  reference location), data units;
+- `weights` `[n, m]`, each row summing to one, zero for padding (ragged
+  supports padded to the row with the most points, the padded-slot
+  pattern);
+- `extents` `[n, m]`, each point's own variance as a ball, data units².
+
+A point is `m = 1`, offset 0, extent 0. Any shape is approximated by its
+points: a long core by a string of them, a block by a packing.
+
+**D6 — Extents are isotropic (balls).** The expected kernel
+(`_expected_kernel`, `latent/network.py`) takes a diagonal variance per
+dimension, and `GaussianInput` drops the off-diagonal terms of
+`J diag(var) Jᵀ`. A ball `σ² I` through an anisotropy `J = S R` is
+`σ² S²`, diagonal, so the current kernel is exact for it. Elongated and
+flat pieces are approximated by more, smaller balls, not by a
+full-covariance kernel; the full-covariance expected kernel is recorded as
+not needed while this holds.
+
+**D7 — One input node.** `BasicInput` reads both the location uncertainty
+(`x_var`, a shift shared by all of a row's points, never averaged) and the
+support (averaged). They share the cross-covariance with other rows
+(variances add: `ext_p + shift`), and differ in the self-covariance
+(`k(S, S)` takes `ext_p + ext_q` only; the shift cancels in `p − q`) and in
+Girard's second moment, which belongs to the shift alone: an uncertain
+location is a mixture (the value is at one place, unknown), a support an
+average (the value is spread, known). `GaussianInput` stays as an empty
+subclass so saves recording it open, and is marked for deprecation at 1.0.
+
+**D8 — One input bundle.** Every node's `propagate`/`predict` takes one
+internal frozen dataclass `_Inputs(x, uncertainty, support)` in place of
+`(x, x_var)`, built from plain tensors inside the traced call so no
+`tf.function` signature changes. Validated at trace time
+(`__post_init__`: ranks and widths, the field named). Only the root and the
+GP nodes open it; a structural test scans `latent/network.py` and fails if
+`.support` or `.uncertainty` is read anywhere else, and a pass-through test
+(the counting-stub pattern of `test_node_protocol.py`) requires every node
+class to hand a marked support on unchanged. An ordered dict and a
+`NamedTuple` were rejected: the first fails silently on a misspelled
+`.get`, the second unpacks by position.
+
+**D9 — The likelihood carries the nugget.** As today, the noise lives in
+the likelihood; it is split in two:
+- the **measurement error**, the family's own law and parameters, applied
+  to the support's effective latent *after* averaging;
+- the **nugget**, a Gaussian latent variance, the same under every family,
+  applied at the support points *before* averaging (D3).
+
+`nugget` is a variance of its own, not a share of the noise: Laplace has a
+rate, Huber a threshold, Student t a shape, and none of them splits into
+"nugget plus the rest".
+
+**D10 — How the nugget falls with support.** The nugget is a Gaussian
+field of a short range `nugget_range`, averaged over the support points
+with their extents through the same expected kernel: 1 at a point, falling
+smoothly, tending to Gy's `v₀/v` for supports much larger than the range.
+Drawn with that covariance among a support's points. Rejected: pure white
+noise (a jump between a point and the smallest support) and the `v₀/v`
+law itself (a special case for no gain). The micro-range keeps the door
+open for the grain-count law later.
+
+**D11 — When the nugget trains.** Opt-in: a likelihood built without
+`nugget` registers no parameter, so saves keep their meaning (parameters
+are stored by position) and the noise stays the conflated one. Declared, it
+trains only where the training data hold more than one support size; on one
+support it is fixed at its start with a warning saying why, since there the
+nugget and a Gaussian measurement error are one sum and the optimizer would
+split it arbitrarily. Field duplicates would also identify it; that is a
+separate feature.
+
+How the nugget meets each likelihood:
+
+| Likelihood | The nugget |
+|---|---|
+| Continuous families | Extra latent variance at a point, integrated by the existing quadrature against any family (a Gaussian convolved with the family); inside the draws on a support. |
+| `Mixture` (contamination) | Ground, so it stays in the value even where a component is declared contamination; only the measurement part is replaced. |
+| `LikelihoodMixture` | One `nugget` per population, as each has its own noise. |
+| `CensoredSimplex`, `PowerSimplex` | In each support point's draw, before the back-map and the closure. |
+| Categorical | Not offered (D14). |
+| Predictions | The value integrates the nugget (ground); inside a block it goes to `dispersion`; `noise_variance` becomes the measurement error alone. |
+
+**D12 — Block prediction.** One network row per block: `U`'s realizations
+(correlated between blocks through the averaged kernel), plus an
+independent within-support draw per block and realization. That gives the
+value, the quantiles, `dispersion` and the sub-block decisions `refine`
+reads (`divided`: the per-point means across realizations straddling a
+cut-off) with no fan-out. The support path becomes the only route for
+blocks; the fan-out code is deleted; the change, measured against a stored
+fan-out reference, goes in the changelog. Two consequences to carry into the
+build: the within-support normals are drawn per row, keyed by the row and
+the model's seed, so a block's answer does not depend on its batch; and a
+block's value becomes an average over draws rather than today's
+deterministic quadrature (QMC under `qmc_simulations`).
+
+**D13 — Deep trees.** Linear operations above the averaging GP (`Linear`,
+`Add`, `LinearCombination`, `Concatenate`, `Scale`, `Bias`) commute with an
+average and need nothing. Nonlinear ones (`Multiply`, `Exponentiation`,
+`GaussianMixture`, `ProductOfExperts`) refuse a support in this build with a
+message naming the node. Averaging the realizations point by point is
+exact for any node and is the roadmap's fallback.
+
+**D14 — Categorical data stay on point support.** A category measured over
+a volume is a mass fraction of the categories (the user's principle), which
+is a compositional variable, not an indicator. Recorded on the roadmap.
+
+**D15 — The support is a fact of the container.** `PointData` holds an
+optional support beside its coordinates (in `ArrayStore`: saved to Zarr,
+subset with its rows, carried by `copy_to`), read through
+`get_batched_support(rows)`, the sibling of `get_batched_variance`, and the
+read-only property `support`. Made in three ways: `DrillholeData`'s
+conversions write it, cut by `piece=` (a length in data units);
+`BlockSet3D` and the grids derive it from their own geometry on request and
+store none of it; a user passes one. A store with none opens as points.
+
+**D16 — Draw counts.** Training reuses `GPOptions.training_samples`,
+fresh every iteration under `fresh_training_draws`; prediction gives each
+stored realization its own within-support draw. No new option.
+
+**D17 — Names.** `_Inputs`, `_Support` (internal), `get_batched_support`,
+`support`, `piece`, `nugget`, `nugget_range`. User-facing words follow the
+glossary: support, support point, location uncertainty, nugget,
+measurement error. Not "sphere", "piece-point" or "volumetric input".
+
+## The cutting study (stage 0)
+
+How a container cuts a support decides the error, and overlap and gaps do
+not exist as such: a support point is a Gaussian blob to the expected
+kernel, which sees only each piece's mean and covariance. A segment of
+length `L` cut into `k` pieces spaced `h = L/k` with spread `σ`:
+
+- `σ² = h²/12` matches the segment's variance along the hole exactly
+  (`L²/12` in total);
+- larger `σ` overlaps the blobs, a smoother density with too much total
+  variance;
+- `σ = 0` is a set of points, the midpoint rule, with the O(h²) error the
+  old report measured (6% in `k(S,S)` at 4 pieces);
+- the equal-volume ball of a cube (radius 0.62h, variance 0.077h²) is close
+  to the cube's own 0.083h², so either is a defensible rule for blocks;
+- across the hole any `σ` is spurious (a core has no width at this scale),
+  which only shorter pieces reduce.
+
+Grid: `σ/h ∈ {0, 1/√12, equal volume, 0.5, 0.75}`, `k ∈ {2, 4, 8, 16}`,
+the Gaussian, exponential and Matérn 3/2 kernels, ranges from `0.5L` to
+`20L`, segments and blocks. Measured against the support's exact integral:
+`k(S,S)`, support-to-point and support-to-support covariances, and the
+within-support variance `1 − k(S,S)`. No model trained. Saved as
+`docs/benchmarks/support_cutting.py`; the chosen rule and the default for
+`piece` (proposed: a quarter of the shortest interval, between 4 and 16
+points an interval) are decided by its numbers and recorded here.
+
+## The gate
+
+Synthetic 2-D data, a known field, mixed supports (points, segments of
+several lengths, blocks), with:
+- a positive grade through `BoxCox` with a detection limit (the
+  `censoring` column of `censoring-and-em.md`);
+- a 4-part `PowerSimplex` composition with zeros (`CensoredSimplex`);
+- a planted nugget, so that it can be recovered where supports vary and
+  refused where they do not.
+
+Compared with training on the full-resolution sub-blocks (today's fan-out)
+and with compositing to one length. Measured: held-out scores at each
+support, block predictions against the truth's block averages, `dispersion`
+and the sub-block shares, the recovered nugget against the planted one, time
+and memory. The pass criteria are written down before the first run.
+
+## Stages
+
+0. The cutting study.
+1. `_Inputs` through every node, bit-identical, with the scan and
+   pass-through tests.
+2. `BasicInput` reads uncertainty and support; `GaussianInput` an empty
+   subclass.
+3. GP-node averaging (`k̄` against inducing points, `k(S,S)` at `n·m²`);
+   nonlinear operations refuse. Tested against closed forms (the Gaussian
+   kernel over a segment and a box).
+4. The container support: `PointData`, `ArrayStore`, Zarr, subsetting,
+   `DrillholeData(piece=)`, `BlockSet3D` and grids.
+5. Within-support draws and the effective latent in the samples path;
+   `nugget`, `nugget_range` and the identifiability rule.
+6. Blocks through the support; the fan-out deleted; `refine` reading the
+   decisions from the draws.
+7. The gate.
+8. Documentation: the conflation of nugget and measurement error stated
+   wherever the noise is described (reference pages, the manual's noise
+   passages, the skill), the catalogue's declarations for the new arguments
+   and parameters, a manual section on supports.
+
+Code starts only on the user's go-ahead after this record is read.
