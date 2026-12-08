@@ -410,3 +410,141 @@ Where the build departs from the decisions above, and why.
   `ProjectedVGP`, `predict_measurements` and `cross_validate`'s measurement
   scores; each refuses with a message. On the roadmap.
 
+## Next stages (planned 8 December 2026)
+
+What is left after stage 8. The user's requirement: **deep trees, walks
+and experts work with supports**; none of the three may stay on the
+fan-out. Three decisions (D18-D20) say how; the user confirmed all three
+on 8 December 2026, D18 with the first-order route through nonlinear
+operations.
+
+**The principle.** Every GP node answers a support with point-level moments
+and the posterior covariance among a row's points (`C`, D2 as built). A node
+reading another node's output on a support reads its points as *correlated*
+uncertain inputs: their means, their variances and `C`. That one fact is
+what deep trees and walks need, and what the first build did not pass on.
+
+**D18 — A GP node reading a GP node on a support (deep trees).**
+The parent's output at a row's points is a Gaussian vector: point means and
+variances, `C` among them, and its covariance with the parent's inducing
+points (the `_Joint` the expected kernel already carries). The child's
+averaged kernel against its own inducing points is the weighted sum of each
+point's expected kernel, which the joint propagation computes today for any
+uncertain input. Its support's own variance needs the expected kernel
+between two points of one row, `E[k(h_p, h_q)]`: for a Gaussian component
+of the kernel this depends on the difference `h_p - h_q`, Gaussian with
+variance `v_p + v_q - 2 C_pq` per input dimension, so it is closed in the
+kernel mixtures the expected kernel already uses (`_KERNEL_MIXTURES`).
+Linear operations between the two GP nodes (`Linear`, `Add`,
+`LinearCombination`, `Concatenate`, `Scale`, `Bias`, `Stack`) carry `C` as
+they carry a variance; a nonlinear one between two GP nodes (`Multiply`,
+`Exponentiation`, `GaussianMixture`, `ProductOfExperts`) carries it to
+first order through its own derivative.
+*Decided.* Rejected: treating the points as independent (drops `C`;
+the support's variance comes out too large, the more so the shorter the
+support against the parent's range), and drawing the parent's realizations
+at every point and reading each pathwise (exact, `n_sim` times the cost of
+the expected kernel, and the moments path would need Monte Carlo).
+*Decided (8 December 2026):* the first-order route through nonlinear
+operations; refusing them between GP nodes was the alternative.
+
+**D19 — A walk on a support.** `GPWalk` already returns each walker's
+sensitivity to its start, `a`, the Jacobian of where it ends against where
+it began. **Walk the row's centre only and carry the offsets through that
+Jacobian** (`offsets' = a offsets`): a support point ends where the centre's
+walk takes it, stretched and turned as the walk deforms the ground there,
+exact to first order in the support's size against the walked field's
+range, at the cost of one walker per row. The extents go through the same
+Jacobian (a ball becomes an ellipse; D6 keeps balls, so its smallest axis
+variance is kept, as for a piece). The child GP then reads the transported
+points as D18's correlated inputs, their `C` the walk's own uncertainty
+shared by all the row's points (one walker, so fully correlated) plus
+nothing between them.
+*Decided.* Rejected: walking every point (`m` times the walk, which is
+the dearest node in the package; the walkers' own normals `r` independent,
+which would scatter a short support's points apart).
+*To measure in stage 13:* the first-order error against walking every point
+on chapter 17's folded vein, at its holes' interval lengths and at a block
+model's sub-blocks.
+
+**D20 — Expert slots on a support.** `_supported` per slot: each slot's
+averaged kernel, the support's variance and the posterior among the points
+against that slot's inducing points, blended across a row's experts by the
+weights the prediction already uses for a variance (`_variance_weights`);
+under `"coverage"` weights each point's weights read at its own raw
+coordinates, as a point's are. In `train_by_expert` a row belongs to the
+experts its **centre** belongs to, and its support rides in that expert's
+batch. *Decided.* Rejected: assigning a row by any of its points (a long
+interval would belong to many experts at once and be counted in each).
+
+**Left refusing, on purpose.** `UncertainInputGP` (deprecated since 0.9.0)
+and `GradientConstrainedInput` (directional data are points). With D18-D20
+in, nothing else fans blocks out, and the fan-out code goes (D12 as
+decided), those two refusing a block model rather than fanning it out.
+
+### Stages 9-17
+
+9. **Why the nugget trains to half (G3, G4).** Experiments on the gate's
+   data, one variable changed at a time, each scored on the trained nugget
+   and a block's `dispersion`:
+   a. the bound profiled over fixed nuggets (0.05 to 0.6) with the noise
+      trained, under the integrated nugget: does its maximum sit at the
+      planted 0.44 or at 0.22?
+   b. the sub-block as 16 balls (as built), 64 points, and the equal-volume
+      overlapping balls of the cutting study;
+   c. 500, 2000 and 5000 iterations;
+   d. seeds 0, 1, 2;
+   e. the measurement error at 0.05, 0.1 and 0.3;
+   f. `nugget_range` declared at 0.5, 1 and 2 against the planted 1;
+   g. the planted nugget at 0.1 and 0.6.
+   Pass: the cause named and G4 within a factor of two, or the reason it
+   cannot be recorded with its numbers.
+10. **The gate over three seeds**, G1-G4 recorded per seed, with the stage 9
+    fix if there is one.
+11. **Expert slots (D20).** `_supported` under slots; `train_by_expert` and
+    `predict_by_expert` reading a support. Tests: every expert in the slots
+    gives the plain support path to 1e-9; one location's answer whatever its
+    batch and its slot; `train_by_expert` on supports trains, its bound at
+    one expert the `train_full` bound; `test_refinement_by_expert` restored
+    to the support route on both refinements.
+12. **Deep trees (D18).** The parent's `C` through every operation, and the
+    child's averaged kernel on correlated inputs. Tests: `E[k(h_p, h_q)]`
+    against Monte Carlo over the parent's joint draws for every kernel of
+    the mixtures; a support of one point equal to the point path; a GP on a
+    GP trains on supports with both trainers; a block predicted through its
+    support against the fan-out on a two-layer network (the stage 6
+    tolerance); every linear operation's `C` against brute force; the
+    nonlinear ones as D18 decides.
+13. **Walks (D19).** Offsets and extents through the walk's Jacobian. Tests:
+    the transported points against walking each point, converging as the
+    support shrinks; the error at chapter 17's interval lengths, recorded;
+    chapter 17's 2-D vein trained on its holes cut into pieces
+    (`piece="auto"`) against the same holes as points, held-out score by
+    hole; a walk network's blocks predicted through their support.
+14. **The fan-out removed.** Blocks go through their support everywhere;
+    `UncertainInputGP` and `GradientConstrainedInput` refuse a block model;
+    every test that pinned the fan-out moved to the support or deleted.
+    Measured on the Assen block model (908k blocks, internal): time and
+    memory of a prediction by the support against the fan-out on the
+    commit before, recorded in the changelog.
+15. **`CensoredSimplex` with a nugget.** A noise per row and part through
+    its shift and part integrals (`stats/censored.py`); tested against brute
+    force as its other rules are; the gate's parts arm then declares one.
+16. **Measurements over a support.** `measurement_samples` per support
+    point, averaged as a row is; `predict_measurements`, the `pit_*` columns
+    and `cross_validate`'s scores on a container holding a support;
+    prediction reading supports of unequal weights (the likelihood reducing
+    by the weights rather than the plain mean). Tests: a support of one
+    point gives the point's samples; the PITs of a supported validation set
+    uniform on data the model generated.
+17. **Real data and the release** (internal only, nothing from them in the
+    repository). A drillhole database with mixed interval lengths (the
+    GeoScape Macpass 03 project, read without touching it): raw intervals
+    with `piece="auto"` against the same holes composited to one length,
+    held-out scores by hole and the trained nugget; chapters 8, 16 and 17
+    run with supports where they have intervals or blocks. Then the full
+    suite through `run_parallel.py`, `test_manual`, the skill's sync and
+    the version bump.
+
+Stages 11, 12 and 13 are independent once 9 and 10 have run; 14 needs all
+three.

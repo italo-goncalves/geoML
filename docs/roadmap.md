@@ -49,11 +49,16 @@ integrals gather one noise variance per part; the nugget reaches a row as
 a variance of that row (`row_latent`), so the shift and part integrals
 need a noise per row and part. Supports it reads already.
 
-**S — Expert slots, GP-on-GP and walks reading a support** (from the
-support build). `predict_by_expert`, a GP reading another GP or a
-`GPWalk`, `UncertainInputGP` and `GradientConstrainedInput` keep fanning
-blocks out and refuse a stored support; training by expert and
-`train_sem` refuse a support.
+**M — Expert slots, deep trees and walks reading a support** (from the
+support build; planned as stages 11-14 of `docs/support.md`, D18-D20).
+`predict_by_expert`, a GP reading another GP or a `GPWalk` keep fanning
+blocks out and refuse a stored support, and training by expert refuses
+one; the user's requirement is that all three work. Deep trees pass the
+parent's covariance among a row's points to the child's expected kernel,
+a walk carries the offsets through its Jacobian at the row's centre, and
+slots read a support per slot. Then the fan-out goes; `UncertainInputGP`
+and `GradientConstrainedInput` refuse a block model. `train_sem` still
+refuses a support.
 
 **S — Measurements over a support** (from the support build).
 `predict_measurements`, the `pit_*` columns and `cross_validate`'s scores
