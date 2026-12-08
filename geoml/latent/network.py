@@ -1752,6 +1752,37 @@ def once_per_pass():
         _ONCE = previous
 
 
+# What a node's `propagate` stamps for the same sweep's `simulate`.
+_SWEEP_STATE = ("_sim_state", "_explained_var", "_input_jitter", "_path_state",
+                "_realization_gap", "_own_noise", "_residual_state",
+                "_moment_state")
+
+
+@_contextlib.contextmanager
+def _sweep_kept(node):
+    """A block asking `node` about other locations than the sweep's: what
+    it and its ancestors stamp is put back at the end. Every `propagate` in
+    it runs, since a call answered by `once_per_pass` stamps nothing, and
+    nothing it computes is kept for the pass, which would leave a later call
+    for the same locations with nothing stamped."""
+    global _ONCE
+    nodes = [node] + node.get_unique_parents()
+    kept = [{name: n.__dict__[name] for name in _SWEEP_STATE
+             if name in n.__dict__} for n in nodes]
+    previous = _ONCE
+    _ONCE = None
+    try:
+        yield
+    finally:
+        _ONCE = previous
+        for n, state in zip(nodes, kept):
+            for name in _SWEEP_STATE:
+                if name in state:
+                    n.__dict__[name] = state[name]
+                else:
+                    n.__dict__.pop(name, None)
+
+
 def _key_part(value):
     """An argument as part of a call's key: tensors and arrays by identity
     (the call's arguments are kept with its result, so no other object can
@@ -1918,13 +1949,18 @@ class _LatentVariable(_gpr.Parametric):
         they cannot see each other, so they may repeat a name, which `get_node`
         reports if it is ever asked for one.
         """
+        self._named_by_hand = name is not None
         if name is None:
-            taken = {node.name for node in self._connected_nodes()}
-            index = 1
-            while "%s_%d" % (self.__class__.__name__, index) in taken:
-                index += 1
-            name = "%s_%d" % (self.__class__.__name__, index)
+            name = self._free_name({node.name
+                                    for node in self._connected_nodes()})
         self.name = name
+
+    def _free_name(self, taken):
+        """The first `Class_k` not among the names `taken`."""
+        index = 1
+        while "%s_%d" % (self.__class__.__name__, index) in taken:
+            index += 1
+        return "%s_%d" % (self.__class__.__name__, index)
 
     def to_dot(self, legend=True, rankdir="BT"):
         """
@@ -2172,6 +2208,56 @@ class _LatentVariable(_gpr.Parametric):
                 "wrote" % self.name)
         return self._sim_state
 
+    def _pair_covariance(self, x1, x2=None):
+        """The posterior covariance between the node's outputs at two sets
+        of coordinates, `[n1, n2, size]`, or None where the node is certain;
+        with `x2` left out its diagonal at `x1`, `[n1, size]`.
+
+        What a `TaperedGP` reads from its tapers. Each output is taken as
+        independent of the others, as a chain takes them. The sweep's state
+        is left as it was (`_sweep_kept`).
+
+        Exact for a GP node on a certain input and the linear operations
+        over them, where the diagonal is the node's variance. For a GP node
+        on an uncertain input it is the expected kernel's, `E[k(h1, h2)] - l1
+        (K + D)^-1 l2`: positive semi-definite, its diagonal not the node's
+        variance, which is a mean of conditional variances plus the spread
+        of the mean over the input, and may read either side of it. So a
+        reader takes the diagonal from here too, or what it builds is not
+        positive semi-definite.
+
+        Parameters
+        ----------
+        x1, x2 : Tensor
+            Coordinates, `[n1, d]` and `[n2, d]`, as `propagate` takes them.
+        """
+        with _sweep_kept(self):
+            return self._blended_pair(x1, x2)
+
+    def _pair_parents(self):
+        """The nodes `_pair_rule` combines."""
+        raise NotImplementedError(
+            "%s (%s) has no covariance between locations: a taper is a GP "
+            "node, or a linear operation over them"
+            % (self.name, type(self).__name__))
+
+    def _pair_rule(self, pairs):
+        """The node's covariance from its parents', outputs last or None:
+        what its `propagate` does to a variance."""
+        raise NotImplementedError(
+            "%s (%s) has no covariance between locations: a taper is a GP "
+            "node, or a linear operation over them"
+            % (self.name, type(self).__name__))
+
+    def _blended_pair(self, x1, x2=None):
+        return self._pair_rule([p._blended_pair(x1, x2)
+                                for p in self._pair_parents()])
+
+    def _expert_pairs(self, x1, x2=None):
+        """`_blended_pair` expert by expert, for a GP node above to read."""
+        rows = zip(*[p._expert_pairs(x1, x2) for p in self._pair_parents()])
+        return tuple(self._pair_rule(list(row)) for row in rows)
+
     @staticmethod
     def add_offset(x):
         ones = _tf.ones([_tf.shape(x)[0], 1], _tf.float64)
@@ -2238,6 +2324,9 @@ class _FunctionalLatentVariable(_LatentVariable):
     def get_unique_parents(self):
         return [self.parent] + self.parent.get_unique_parents()
 
+    def _pair_parents(self):
+        return [self.parent]
+
     def set_parameter_limits(self, data):
         self.parent.set_parameter_limits(data)
 
@@ -2283,6 +2372,9 @@ class _Operation(_LatentVariable):
                 seen.add(id(node))
                 unique.append(node)
         return unique
+
+    def _pair_parents(self):
+        return self.parents
 
     def _common_size(self):
         """The parents' size, which the combining nodes require to be shared."""
@@ -2568,6 +2660,14 @@ class BasicInput(_RootLatentVariable):
         x_t = _tf.transpose(x_tr)
         return _tf.tile(x_t[:, :, None], [1, 1, n_sim])
 
+    def _blended_pair(self, x1, x2=None):
+        # exact coordinates, or under `GaussianInput` a variance of each
+        # location's own, unrelated to any other's
+        return None
+
+    def _expert_pairs(self, x1, x2=None):
+        return tuple(None for _ in _active_experts(self))
+
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
@@ -2711,6 +2811,9 @@ class Stack(_Operation):
         if self.propagates_inducing_points and _wants_joint(self):
             experts = _joined_chains(chains, [p.size for p in self.parents])
         return _Moments(mean, var, experts)
+
+    def _pair_rule(self, pairs):
+        return _side_by_side(pairs, [p.size for p in self.parents])
 
     def simulate(self, n_sim, seed=(0, 0)):
         return _tf.concat([lat.simulate(n_sim, seed)
@@ -3434,6 +3537,82 @@ class BasicGP(_GPNode):
             return (cov_cross, mu, var, explained_var) \
                 + ((None,) if with_second else ())
 
+    def _expert_pairs(self, x1, x2=None):
+        """Each active expert's `_pair_covariance`: `k12 - k1 (K + D)^-1 k2`,
+        the kernels expected over the parent's chain where it is uncertain."""
+        if _slots_of(self.root) is not None:
+            raise NotImplementedError(
+                "%s: the covariance between locations is not written for "
+                "training by expert" % self.name)
+        if not _JOINT_PROPAGATION and self.parent is not self.root:
+            raise NotImplementedError(
+                "%s: the covariance between locations over an uncertain "
+                "input is the expected kernel's, and this model is under "
+                "propagation='marginal'" % self.name)
+        ids = _active_experts(self.root)
+        ips, ipvs = self._parent_points(ids)
+        first = self.parent.propagate(x1)
+        chain = _chain_of(first)
+        certain = chain is None or _certain(chain)
+        if x2 is None:
+            # a location against itself: the kernel's own variance, one
+            if certain:
+                kernels = [self.covariance_matrix(first[0], ip, first[1], ipv)
+                           for ip, ipv in zip(ips, ipvs)]
+            else:
+                kernels = [self.expected_covariance(e.mean, e.variance, ip,
+                                                    ipv, e.covariance)
+                           for e, ip, ipv in zip(chain, ips, ipvs)]
+            return tuple(1.0 - _tf.einsum("nm,smj,nj->ns", k, inv, k)
+                         for k, inv in zip(kernels, self.cov_smooth_inv))
+        second = self.parent.propagate(x2)
+        if certain:
+            between = self.covariance_matrix(first[0], second[0], first[1],
+                                             second[1])
+            kernels = [(between,
+                        self.covariance_matrix(first[0], ip, first[1], ipv),
+                        self.covariance_matrix(second[0], ip, second[1], ipv))
+                       for ip, ipv in zip(ips, ipvs)]
+        else:
+            kernels = [
+                (self.expected_covariance(e1.mean, e1.variance, e2.mean,
+                                          e2.variance, pair),
+                 self.expected_covariance(e1.mean, e1.variance, ip, ipv,
+                                          e1.covariance),
+                 self.expected_covariance(e2.mean, e2.variance, ip, ipv,
+                                          e2.covariance))
+                for e1, e2, pair, ip, ipv in zip(
+                    chain, _chain_of(second),
+                    self.parent._expert_pairs(x1, x2), ips, ipvs)]
+        return tuple(
+            between[..., None]
+            - _tf.einsum("nm,smj,kj->nks", left, inv, right)
+            for (between, left, right), inv in zip(kernels,
+                                                   self.cov_smooth_inv))
+
+    def _blended_pair(self, x1, x2=None):
+        """The experts' covariances blended so that a location against
+        itself is `sum_e w_e C_e`, as `_blend` blends a variance:
+        `sum_e sqrt(w_e(x1) w_e(x2)) C_e`, positive semi-definite expert by
+        expert, the experts independent."""
+        pairs = self._expert_pairs(x1, x2)
+        if len(pairs) == 1:
+            return pairs[0]
+        self.propagate(x1)
+        weights1 = self._sim_state[2]
+        if x2 is None:
+            return _tf.reduce_sum(_tf.stack([
+                _tf.einsum("sn,ns->ns", w, pair)
+                for w, pair in zip(_tf.unstack(weights1, axis=0), pairs)],
+                axis=0), axis=0)
+        self.propagate(x2)
+        weights2 = self._sim_state[2]
+        return _tf.reduce_sum(_tf.stack([
+            _tf.einsum("sn,sk,nks->nks", _tf.sqrt(w1), _tf.sqrt(w2), pair)
+            for w1, w2, pair in zip(_tf.unstack(weights1, axis=0),
+                                    _tf.unstack(weights2, axis=0), pairs)],
+            axis=0), axis=0)
+
     def _blend(self, mu, var, explained_var, left=None):
         """The experts' moments blended by their weights: the weights, the
         mean `[size, n, 1]`, the variance and the explained variance.
@@ -3626,12 +3805,14 @@ class BasicGP(_GPNode):
         return frequencies, phases, _tf.convert_to_tensor(constant,
                                                           _tf.float64), total
 
-    def _features(self, points, basis):
-        """The features at `points` `[..., p, d]`, scaled by the ranges:
-        `[..., p, J + 1]`, the last column the constant's."""
+    def _features(self, points, basis, ranges=None):
+        """The features at `points` `[..., p, d]`, scaled by the ranges, the
+        node's own if none are given: `[..., p, J + 1]`, the last column the
+        constant's."""
         frequencies, phases, constant, total = basis
-        scaled = points / _tf.reshape(
-            self.parameters["ranges"].get_value(), [-1])
+        if ranges is None:
+            ranges = self.parameters["ranges"].get_value()
+        scaled = points / _tf.reshape(ranges, [-1])
         n_features = int(frequencies.shape[0])
         cosines = _tf.sqrt(2.0 * total / n_features) * _tf.cos(
             _tf.einsum("...pd,jd->...pj", scaled, frequencies) + phases)
@@ -4510,6 +4691,11 @@ class UncertainInputGP(BasicGP):
             nodes, _np.full_like(nodes, -10.0), _np.full_like(nodes, 10.0),
             fixed=True))
 
+    def _expert_pairs(self, x1, x2=None):
+        raise NotImplementedError(
+            "%s (UncertainInputGP) has no covariance between locations: it "
+            "integrates over its input's marginal alone" % self.name)
+
     def _feature_kernel(self):
         # deprecated, and its `simulate` is its own: the 0.9.3 realizations
         return False
@@ -4694,6 +4880,13 @@ class Linear(_FunctionalLatentVariable):
         return _Moments(_tf.transpose(mu[:, :, 0]), _tf.transpose(var),
                         experts)
 
+    def _pair_rule(self, pairs):
+        (pair,) = pairs
+        if pair is None:
+            return None
+        weights = self.parameters["weights"].get_value()
+        return _tf.einsum("...s,st->...t", pair, weights ** 2)
+
     def simulate(self, n_sim, seed=(0, 0)):
         weights = self.parameters["weights"].get_value()
         sims = self.parent.simulate(n_sim, seed)
@@ -4757,6 +4950,11 @@ class SelectInput(_FunctionalLatentVariable):
         experts = _map_chain(_chain_of(parent), pick, pick) \
             if _wants_joint(self) else None
         return _Moments(mean, var, experts)
+
+    def _pair_rule(self, pairs):
+        (pair,) = pairs
+        return None if pair is None else _tf.gather(pair, self.columns,
+                                                    axis=-1)
 
     def simulate(self, n_sim, seed=(0, 0)):
         return _tf.gather(self.parent.simulate(n_sim, seed),
@@ -4902,6 +5100,9 @@ class LinearCombination(_Operation):
             self.inducing_points_covariance = _combined_covariances(
                 _aligned_covariances(self.parents, self.root),
                 lambda row: _added(row, per_parent, 2))
+
+    def _pair_rule(self, pairs):
+        return _added(pairs, self._parent_weights(), 2)
 
     def _parent_weights(self):
         """Each parent's weight, as a scalar or one per output, to act on
@@ -5480,6 +5681,9 @@ class Add(_Operation):
             self.inducing_points_covariance = _combined_covariances(
                 _aligned_covariances(self.parents, self.root), _added)
 
+    def _pair_rule(self, pairs):
+        return _added(pairs)
+
     def propagate(self, x, x_var=None):
         all_mu = []
         all_var = []
@@ -5578,6 +5782,9 @@ class Bias(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
+    def _pair_rule(self, pairs):
+        return pairs[0]
+
     def propagate(self, x, x_var=None):
         bias = self.parameters["bias"].get_value()
         parent = self.parent.propagate(x, x_var)
@@ -5631,6 +5838,11 @@ class Scale(_FunctionalLatentVariable):
 
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
+
+    def _pair_rule(self, pairs):
+        (pair,) = pairs
+        return None if pair is None \
+            else pair * self.parameters["scale"].get_value()
 
     def propagate(self, x, x_var=None):
         scale = self.parameters["scale"].get_value()
@@ -6687,6 +6899,447 @@ class MultiStructureGP(BasicGP):
                     weights[n])]
 
 
+def _taper_refusal(node):
+    """Why `node` cannot taper a `TaperedGP`, or None. It needs a covariance
+    between locations (`_pair_covariance`) and, for the realizations,
+    realizations that carry the whole of its variance, which leaves out the
+    GP nodes with no random features of their kernel: `_feature_kernel` says
+    which but for `AdditiveGP`, whose features are those of a product of its
+    dimensions' kernels, not of their mean."""
+    for n in [node] + node.get_unique_parents():
+        if isinstance(n, TaperedGP):
+            return "%s is a TaperedGP, whose moments between locations are " \
+                   "not written" % n.name
+        if isinstance(n, _GPNode):
+            if not (isinstance(n, BasicGP) and n._feature_kernel()) \
+                    or isinstance(n, AdditiveGP):
+                return ("%s (%s, %s kernel) leaves part of its variance out "
+                        "of its realizations"
+                        % (n.name, type(n).__name__, type(n.kernel).__name__))
+        elif not isinstance(n, BasicInput) \
+                and type(n)._pair_rule is _LatentVariable._pair_rule:
+            return ("%s (%s) has no covariance between locations"
+                    % (n.name, type(n).__name__))
+    return None
+
+
+class TaperedGP(MultiStructureGP):
+    """
+    A sum of stationary structures, each with its covariance multiplied by a
+    taper another node gives.
+
+    For output `m` the covariance is `sum_j a_j^2 k_j(x, x') T_mj(x, x')`, with
+
+    `T_mj = (offset_j + mu_mj(x) mu_mj(x') + C_mj(x, x')) / (d_mj(x) d_mj(x'))`,
+
+    `mu_mj` and `C_mj` the mean and the covariance of column `j` of taper `m`,
+    and `d_mj` what makes `T_mj` one at a location against itself. So the node
+    keeps a `BasicGP`'s unit variance, and only its correlations move. It is
+    the covariance of `sum_j a_j g_mj f_j`, with stationary `f_j` and `g_mj =
+    (sqrt(offset_j) xi_j + w_mj) / d_mj`, and of a Gaussian process with the
+    same two moments, which is what this node is: inducing points pass through
+    it and nodes stack on it, where a `Multiply` of the same weights and values
+    is not Gaussian and passes nothing on.
+
+    A taper acts as a soft domain. Locations where it is confident of one sign
+    share information, locations where it is confident of opposite signs are
+    anticorrelated, and where it knows nothing the correlation falls to
+    `offset / (offset + 1)`. A large `offset` takes a structure back to
+    stationary. A taper is read through its moments and independently of the
+    structures, as a `Multiply` takes its parents, even where the two share an
+    ancestor.
+
+    The realizations are the product itself, updated to the data: they have
+    the node's two moments, and the product's heavy tails where the tapers are
+    unsure, which the node's Gaussian moments do not state.
+
+    Parameters
+    ----------
+    parent
+        The node the structures read, which must be certain, and through which
+        inducing points must pass.
+    tapers
+        One node per output, each with one column per structure, so that the
+        node's size is their number and its number of structures their size.
+        A taper may grow from any root, with any number of experts, and is a
+        GP node with random features or a linear operation over such nodes.
+    kernel
+        The structures' kernel, one with random features. A Gaussian if left
+        out.
+    fix_range : bool
+        Whether to hold the structures' ranges fixed.
+    weight_concentration
+        The prior on the structures' shares, as in `MultiStructureGP`.
+    range_prior : float
+        The prior on the ranges, as in `MultiStructureGP`.
+    name : str
+        The node's name, numbered within the tree.
+    bias : bool
+        Whether the prior mean is trained, as in `BasicGP`. Off by default.
+
+    Notes
+    -----
+    The structures' ranges follow the axes of what `parent` gives, so a
+    structure that follows a fold needs a parent with directions of its own: a
+    `Linear` wider than the coordinates, with `unit_norm=False`. Directly on the
+    coordinates the node can do no better than a stationary model.
+
+    Training can settle at a poorer fit, which the bound shows among starts of
+    the same network. The bound does not choose between networks: with few data
+    the node can reach a higher one than a stationary model while drawing
+    domains the data do not support, so compare the two on held-out data.
+    """
+
+    def __init__(self, parent, tapers, kernel=None, fix_range=False,
+                 weight_concentration="staircase", range_prior=2.0, name=None,
+                 bias=False):
+        tapers = list(tapers)
+        if len(tapers) == 0:
+            raise ValueError("a TaperedGP needs at least one taper")
+        sizes = [t.size for t in tapers]
+        if not all(s == sizes[0] for s in sizes):
+            raise SizeIncompatibilityError(
+                "a TaperedGP's tapers each have one column per structure, so "
+                "all must have one size. Found %s."
+                % ", ".join("%s (size %d)" % (t.name, t.size) for t in tapers))
+        for taper in tapers:
+            refusal = _taper_refusal(taper)
+            if refusal is not None:
+                raise ValueError("%s cannot taper a TaperedGP: %s"
+                                 % (taper.name, refusal))
+        # before the name is chosen, which looks among the connected nodes
+        self.tapers = tapers
+        super().__init__(parent, len(tapers), kernel, fix_range, sizes[0],
+                         weight_concentration, range_prior, name, bias)
+        if type(self.kernel) not in (_kr.Gaussian, _kr.RationalQuadratic) \
+                + tuple(_KERNEL_MIXTURES):
+            raise ValueError(
+                "%s: a %s kernel has no random features, which a TaperedGP's "
+                "realizations are drawn with"
+                % (self.name, type(self.kernel).__name__))
+        for taper in tapers:
+            self._register(taper)
+            taper.children.append(self)
+        ones = _np.ones(self.n_structures)
+        self._add_parameter("offset", _gpr.PositiveParameter(
+            ones, ones * 1e-4, ones * 1e4))
+        self._settle_names()
+
+    def _settle_names(self):
+        """Tell apart the nodes of the trees this one has just joined, which
+        were numbered without seeing each other. A name seeds its node's
+        draws, so two GP nodes under one name of one size would draw the same
+        normals, and a taper would follow what it tapers. Numbered names give
+        way, the node's own tree first in keeping its; two given by hand on GP
+        nodes are refused, being the user's to change."""
+        connected = self._connected_nodes()
+        ancestors = {id(n) for n in self.get_unique_parents()}
+        ordered = [self] + [n for n in self.get_unique_parents()] \
+            + [n for n in connected if id(n) not in ancestors]
+        taken = {n.name for n in ordered}
+        seen = {}
+        for node in ordered:
+            first = seen.get(node.name)
+            if first is None:
+                seen[node.name] = node
+            elif not node._named_by_hand:
+                node.name = node._free_name(taken)
+                taken.add(node.name)
+                seen[node.name] = node
+            elif isinstance(node, _GPNode) and isinstance(first, _GPNode):
+                raise ValueError(
+                    "two GP nodes under a TaperedGP are named %s: a name "
+                    "seeds a node's draws, so give them different names"
+                    % node.name)
+
+    def get_unique_parents(self):
+        unique, seen = [], set()
+        for node in [self.parent] + self.parent.get_unique_parents() \
+                + [n for t in self.tapers
+                   for n in [t] + t.get_unique_parents()]:
+            if id(node) not in seen:
+                seen.add(id(node))
+                unique.append(node)
+        return unique
+
+    def set_parameter_limits(self, data):
+        super().set_parameter_limits(data)
+        for taper in self.tapers:
+            taper.set_parameter_limits(data)
+
+    def _structures(self, x, y):
+        """Each structure's share of the kernel at certain points, `[n, m,
+        structures]`."""
+        weights = self.parameters["weights"].get_value()
+        return _tf.stack([
+            weights[j] * self.kernel.kernelize(_plain_distance(
+                x, y, self.parameters[f"ranges_{j}"].get_value()))
+            for j in range(self.n_structures)], axis=-1)
+
+    def _taper_scale(self, taper, mean, x):
+        """`d`, `[n, structures]`: from the taper's own covariance, whose
+        diagonal is not its variance everywhere, or `T` would be neither one
+        at a location against itself nor positive semi-definite."""
+        square = self.parameters["offset"].get_value() + mean ** 2
+        diagonal = taper._pair_covariance(x)
+        return _tf.sqrt(square if diagonal is None else square + diagonal)
+
+    def _taper_factor(self, taper, mean, scale, x, y, mean_y, scale_y):
+        """`T` between `x` and `y`, `[n, m, structures]`."""
+        total = self.parameters["offset"].get_value() \
+            + _tf.einsum("nj,mj->nmj", mean, mean_y)
+        cross = taper._pair_covariance(x, y)
+        if cross is not None:
+            total = total + cross
+        return total / (scale[:, None, :] * scale_y[None, :, :])
+
+    def refresh(self, jitter=1e-6):
+        with _tf.name_scope("tapered_refresh"):
+            self.parent.refresh(jitter)
+            for taper in self.tapers:
+                taper.refresh(jitter)
+            if _slots_of(self.root) is not None:
+                raise NotImplementedError(
+                    "%s: a TaperedGP is not written for training by expert"
+                    % self.name)
+            ids = _active_experts(self.root)
+            ips, _ = self._parent_points(ids)
+            base = self.root.get_root_inducing_points()[0]
+
+            cov, means, scales = [], [], []
+            for p in range(len(ids)):
+                structures = self._structures(ips[p], ips[p])
+                factors, mean_row, scale_row = [], [], []
+                for taper in self.tapers:
+                    # a question at other locations than the sweep's
+                    with _sweep_kept(taper):
+                        mean = taper.propagate(base[p])[0]
+                    scale = self._taper_scale(taper, mean, base[p])
+                    factors.append(self._taper_factor(
+                        taper, mean, scale, base[p], base[p], mean, scale))
+                    mean_row.append(mean)
+                    scale_row.append(scale)
+                tapered = _tf.reduce_sum(
+                    structures[None] * _tf.stack(factors, axis=0), axis=-1)
+                eye = _tf.eye(tapered.shape[-1], dtype=_tf.float64)
+                cov.append(tapered + eye * jitter)
+                means.append(_tf.stack(mean_row, axis=0))
+                scales.append(_tf.stack(scale_row, axis=0))
+            self.cov = tuple(cov)
+            # read at the data by the sweep's `propagate`
+            self.taper_means = tuple(means)
+            self.taper_scales = tuple(scales)
+
+            delta = tuple(self.parameters[f"delta_{i}"].get_value()
+                          for i in ids)
+            white = tuple(self.parameters[f"alpha_white_{i}"].get_value()
+                          for i in ids)
+            # one `K` per output: each its own stack, of one output
+            factors = [
+                [part[:, 0] if k > 0 else part for k, part in enumerate(
+                    self._posterior_factors(c, d[:, None], a[:, None],
+                                            jitter))]
+                for c, d, a in zip(self.cov, delta, white)]
+            (self.cov_chol, self.cov_smooth_chol, self.cov_smooth_inv,
+             self.chol_r, self.alpha) = (
+                tuple(part) for part in zip(*factors))
+            self.joint_gain = tuple(
+                inv * d[:, None, :]
+                for inv, d in zip(self.cov_smooth_inv, delta)
+            ) if _wants_joint(self) else None
+
+            self.inducing_points_covariance = None
+            if len(self.children) > 0:
+                bias = [self.parameters[f"bias_{i}"].get_value() for i in ids]
+                self.inducing_points = []
+                self.inducing_points_variance = []
+                covariances = []
+                for p in range(len(ids)):
+                    k = self.cov[p] - _tf.eye(
+                        self.cov[p].shape[-1], dtype=_tf.float64) * jitter
+                    mean = _tf.matmul(k, self.alpha[p]) + bias[p]
+                    self.inducing_points.append(
+                        _tf.transpose(mean[:, :, 0]))
+                    if self.joint_gain is None:
+                        pred_var = 1.0 - _tf.reduce_sum(
+                            _tf.matmul(k, self.cov_smooth_inv[p]) * k, axis=2)
+                        self.inducing_points_variance.append(
+                            _tf.transpose(pred_var))
+                        continue
+                    c = _tf.matmul(k, self.joint_gain[p])
+                    c = 0.5 * (c + _tf.transpose(c, [0, 2, 1]))
+                    self.inducing_points_variance.append(
+                        _tf.transpose(_tf.linalg.diag_part(c)))
+                    covariances.append(_tf.transpose(c, [1, 2, 0]))
+                if covariances:
+                    self.inducing_points_covariance = tuple(covariances)
+
+    def propagate(self, x, x_var=None):
+        # the tapers read the coordinates; the parent's output is another
+        # thing, and all `_expert_moments` is handed
+        rows, scale_row = [], []
+        for m, taper in enumerate(self.tapers):
+            mean = taper.propagate(x)[0]
+            scale = self._taper_scale(taper, mean, x)
+            scale_row.append(scale)
+            rows.append([self._taper_factor(
+                taper, mean, scale, x, base, means[m], scales[m])
+                for base, means, scales in zip(
+                    self.root.get_root_inducing_points()[0],
+                    self.taper_means, self.taper_scales)])
+        self._taper_cross = [_tf.stack(row, axis=0) for row in zip(*rows)]
+        self._taper_scale_at = _tf.stack(scale_row, axis=0)
+        return super().propagate(x, x_var)
+
+    def _expert_moments(self, x, x_var=None, chain=None, with_second=False):
+        """As `BasicGP._expert_moments`, each output with its own covariance
+        with the inducing points, `[size, n, m]`."""
+        ids = _active_experts(self.root)
+        ips, _ = self._parent_points(ids)
+        cov_cross = [
+            _tf.reduce_sum(self._structures(x, ip)[None] * factor, axis=-1)
+            for ip, factor in zip(ips, self._taper_cross)]
+        bias = [self.parameters[f"bias_{i}"].get_value() for i in ids]
+        mu = [_tf.einsum("snm,smc->snc", k, a) + b
+              for k, a, b in zip(cov_cross, self.alpha, bias)]
+        explained = [_tf.einsum("snm,smj,snj->sn", k, inv, k)
+                     for k, inv in zip(cov_cross, self.cov_smooth_inv)]
+        var = _tf.stack([_tf.maximum(1.0 - v, 0.0) for v in explained], axis=0)
+        return (cov_cross, mu, var, explained) \
+            + ((None,) if with_second else ())
+
+    def _chain(self, cov_cross, mu, var):
+        return tuple(
+            _Joint(_tf.transpose(mu[p][:, :, 0]), _tf.transpose(var[p]),
+                   _tf.einsum("snb,sbc->ncs", cov_cross[p],
+                              self.joint_gain[p]))
+            for p in range(len(mu)))
+
+    def _certain_gap(self, cov_cross, var, weights):
+        seen = _tf.stack([
+            _tf.reduce_sum(_tf.einsum("snm,smj->snj", k, r) ** 2, axis=-1)
+            for k, r in zip(cov_cross, self.chol_r)], axis=0)
+        return _tf.reduce_sum(_tf.maximum(var - seen, 0.0) * weights, 0)
+
+    def expert_kl_terms(self):
+        all_kl = []
+        for p, i in enumerate(_active_experts(self.root)):
+            tr = _tf.reduce_sum(self.cov_smooth_inv[p] * self.cov[p])
+            fit = _tf.reduce_sum(
+                self.parameters[f"alpha_white_{i}"].get_value() ** 2)
+            det_1 = 2 * _tf.reduce_sum(_tf.math.log(
+                _tf.linalg.diag_part(self.cov_smooth_chol[p])))
+            det_2 = _tf.reduce_sum(_tf.math.log(
+                self.parameters[f"delta_{i}"].get_value()))
+            all_kl.append(0.5 * (- tr + fit + det_1 - det_2))
+        return all_kl
+
+    def _feature_kernel(self):
+        # the kernel was checked at construction, and `simulate` draws its
+        # own residual
+        return True
+
+    def _tapers_drawn(self, n_sim, seed):
+        """Each taper's realizations at the sweep's locations and at the
+        inducing points, `[size, structures, n, S]` and `[size, structures,
+        m, S]`: the whole of them, whichever pass this is."""
+        global _SMOOTH_DRAWS
+        base = self.root.get_root_inducing_points()[0][0]
+        previous = _SMOOTH_DRAWS
+        _SMOOTH_DRAWS = False
+        try:
+            at_x, at_z = [], []
+            for taper in self.tapers:
+                at_x.append(taper.simulate(n_sim, seed))
+                with _sweep_kept(taper):
+                    taper.propagate(base)
+                    at_z.append(taper.simulate(n_sim, seed))
+        finally:
+            _SMOOTH_DRAWS = previous
+        return _tf.stack(at_x, axis=0), _tf.stack(at_z, axis=0)
+
+    def _prior_draws(self, x, z, n_sim, seed):
+        """The product at the sweep's locations and at the inducing points,
+        `sum_j a_j g_j f_j`, `[size, n, S]` and `[size, m, S]`: `g_j` from the
+        tapers' realizations and one intercept a realization, `f_j` a random
+        feature draw of each output and structure of its own."""
+        tapers_x, tapers_z = self._tapers_drawn(n_sim, seed)
+        offset = self.parameters["offset"].get_value()
+        shares = self.parameters["weights"].get_value()
+        intercepts = _simulation_normals(
+            [self.size, self.n_structures, n_sim], seed,
+            key="%s/intercepts" % self.name)
+        common = _tf.sqrt(offset)[None, :, None] * intercepts
+        g_x = (common[:, :, None, :] + tapers_x) \
+            / _tf.transpose(self._taper_scale_at, [0, 2, 1])[..., None]
+        g_z = (common[:, :, None, :] + tapers_z) \
+            / _tf.transpose(self.taper_scales[0], [0, 2, 1])[..., None]
+
+        basis = self._feature_basis(int(self.parent.size), seed,
+                                    self._feature_count())
+        n_features = int(basis[0].shape[0]) + 1
+        prior_x, prior_z = 0.0, 0.0
+        for j in range(self.n_structures):
+            ranges = self.parameters[f"ranges_{j}"].get_value()
+            draws = _tf.concat([
+                _simulation_normals(
+                    [1, n_features, n_sim], seed,
+                    key="%s/feature_weights/%d/%d" % (self.name, m, j))
+                for m in range(self.size)], axis=0)            # [size, J+1, S]
+            f_x = _tf.einsum("nf,sfS->snS",
+                             self._features(x, basis, ranges), draws)
+            f_z = _tf.einsum("mf,sfS->smS",
+                             self._features(z, basis, ranges), draws)
+            amplitude = _tf.sqrt(shares[j])
+            prior_x = prior_x + amplitude * g_x[:, j] * f_x
+            prior_z = prior_z + amplitude * g_z[:, j] * f_z
+        return prior_x, prior_z
+
+    def simulate(self, n_sim, seed=(0, 0)):
+        """Realizations by Matheron's rule on the product: what the inducing
+        points explain, `mean + k R eta`, and the prior draw's residual, `z(x)
+        - k K^-1 z(Z)`. Their covariance is the node's, the second moments of
+        the product being the kernel. Under `smooth_draws` the first alone,
+        the second's variance being `_own_noise`. `[size, n, S]`."""
+        if _MARGINAL_DRAWS and getattr(self, "_moment_state", None) is not None:
+            return super().simulate(n_sim, seed)
+        cov_cross, mu, _ = self._swept()
+        k, mean = cov_cross[0], mu[0]
+        i = _active_experts(self.root)[0]
+        rnd = _simulation_normals([self.size, self.root.n_ip[i], n_sim], seed,
+                                  key=_expert_key(self.name, i))
+        smooth = mean + _tf.einsum("snm,smj,sjS->snS", k, self.chol_r[0], rnd)
+        if getattr(self, "_residual_state", None) is None or _SMOOTH_DRAWS:
+            return smooth
+        z = self._parent_points((i,))[0][0]
+        prior_x, prior_z = self._prior_draws(self._residual_state, z, n_sim,
+                                             seed)
+        return smooth + prior_x - _tf.einsum(
+            "snm,smS->snS", k,
+            _tf.linalg.cholesky_solve(self.cov_chol[0], prior_z))
+
+    def covariance_matrix(self, x, y, var_x=None, var_y=None):
+        raise NotImplementedError(
+            "%s: a TaperedGP's covariance depends on each output's taper, and "
+            "is read through its own `_expert_moments`" % self.name)
+
+    def expected_covariance(self, mean_x, var_x, mean_y, var_y, cov=None,
+                            gradient=False):
+        raise NotImplementedError(
+            "%s: a TaperedGP's covariance depends on each output's taper, and "
+            "is read through its own `_expert_moments`" % self.name)
+
+    def _plain_covariance(self, x, y):
+        raise NotImplementedError(
+            "%s: a TaperedGP's covariance depends on each output's taper, and "
+            "is read through its own `_expert_moments`" % self.name)
+
+    def _expert_pairs(self, x1, x2=None):
+        raise NotImplementedError(
+            "%s (TaperedGP) has no covariance between locations yet"
+            % self.name)
+
+
 class GradientConstrainedInput(_RootLatentVariable):
     """
     Inputs constrained by structural data.
@@ -7059,6 +7712,15 @@ MultiStructureGP._catalogue = _declared(
     weight_concentration={"type": "json"},
     **{k: v for k, v in _GP.items() if k != "isotropic"})
 
+TaperedGP._catalogue = _declared(
+    "latent", [{"param": "parent", "min": 1, "max": 1},
+               {"param": "tapers", "min": 1, "max": None}],
+    {"rule": "len", "param": "tapers"}, "parents", requires=True,
+    label="Tapered GP", stability="experimental", parent={"type": "node"},
+    tapers={"type": "node[]"}, kernel={"type": "ref:kernel"},
+    fix_range={"type": "bool"}, weight_concentration={"type": "json"},
+    range_prior=_PRIOR, bias={"type": "bool"})
+
 Linear._catalogue = _declared(
     "function", _ONE_PARENT, {"rule": "param", "param": "size"}, "parents",
     parent={"type": "node"}, size=_SIZE, unit_norm={"type": "bool"},
@@ -7131,6 +7793,11 @@ for _class, _trained in (
         (UncertainInputGP, [_RANGES]),
         (MultiStructureGP, [
             dict(_RANGES, name="ranges_{i}", per="n_structures"), "weights"]),
+        # as many structures as each taper has columns
+        (TaperedGP, [
+            dict(_RANGES, name="ranges_{i}",
+                 per={"param": "tapers", "rule": "size"}),
+            "weights", "offset"]),
         # two columns over one are the two sides of a binary split, 1 and -1
         (Linear, [{"name": "weights",
                    "fixed_when": {"parent_size": 1, "argument": "size",

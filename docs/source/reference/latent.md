@@ -31,6 +31,8 @@ The constructors' own arguments are documented in their docstrings.
    :show-inheritance:
 .. autoclass:: MultiStructureGP
    :show-inheritance:
+.. autoclass:: TaperedGP
+   :show-inheritance:
 ```
 
 ## Combining and reshaping

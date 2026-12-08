@@ -290,6 +290,9 @@ def _calls(cls):
                latent.ProductOfExperts, latent.Multiply):
         return [((_gp(root, 2), _gp(root, 2)), {}),
                 ((_gp(root, 3), _gp(root, 3), _gp(root, 3)), {})]
+    if cls is latent.TaperedGP:
+        return [((root, [_gp(root, 2)]), {}),
+                ((root, [_gp(root, 3) for _ in range(3)]), {})]
     if cls is latent.GaussianMixture:
         return [((_gp(root, 2), [_gp(root, 1), _gp(root, 1)]), {}),
                 ((_gp(root, 3), [_gp(root, 2) for _ in range(3)]), {})]
@@ -737,7 +740,7 @@ def _conditioned_builds():
     built true and false. The facts are what no argument says."""
     builds = []
     for cls in (latent.BasicGP, latent.AdditiveGP, latent.UncertainInputGP,
-                latent.MultiStructureGP):
+                latent.MultiStructureGP, latent.TaperedGP):
         for fixed in (True, False):
             args, kwargs = _calls(cls)[0]
             builds.append((cls, args, dict(kwargs, fix_range=fixed), {}))
@@ -816,7 +819,15 @@ def test_every_condition_declared_is_what_the_class_does(built):
 def test_a_family_counts_what_it_says(built):
     args, kwargs = _calls(latent.MultiStructureGP)[0]
     kwargs = dict(kwargs, n_structures=3)
-    cases = [(latent.MultiStructureGP, args, kwargs), (wp.Spline, (2,), {})]
+    cases = [(latent.MultiStructureGP, args, kwargs), (wp.Spline, (2,), {}),
+             (latent.TaperedGP,) + _calls(latent.TaperedGP)[0]]
+
+    def count(per, arguments):
+        if isinstance(per, dict):
+            assert per["rule"] == "size"
+            return arguments[per["param"]][0].size
+        return arguments[per]
+
     for cls, args, kwargs in cases:
         obj = cls(*args, **kwargs)
         arguments = _bound(cls, args, kwargs)
@@ -824,7 +835,7 @@ def test_a_family_counts_what_it_says(built):
                  if "per" in i]
         assert items
         for item in items:
-            assert len(_matches(item, obj)) == arguments[item["per"]]
+            assert len(_matches(item, obj)) == count(item["per"], arguments)
     families = {cls for cls in OFFERED for item in built["classes"][
         catalogue.path(cls)]["trainable"] if "per" in item}
     assert families == {case[0] for case in cases}

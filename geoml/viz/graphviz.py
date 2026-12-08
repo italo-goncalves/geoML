@@ -58,7 +58,9 @@ def _parents(node):
     if parents is not None:
         return list(parents)
     parent = getattr(node, "parent", None)
-    return [] if parent is None else [parent]
+    # a `TaperedGP`'s tapers feed it as its parent does
+    return ([] if parent is None else [parent]) \
+        + list(getattr(node, "tapers", ()))
 
 
 def _label(node, coordinates=None):

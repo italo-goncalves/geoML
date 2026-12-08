@@ -1066,6 +1066,12 @@ class VGPNetwork(_GPModel):
         self._refresh_graph = None
         if getattr(self.options, "propagation", "marginal") == "joint":
             self._check_expected_kernel()
+        else:
+            for node in self._nodes():
+                if isinstance(node, _latent.network.TaperedGP):
+                    raise ValueError(
+                        "%s (TaperedGP) reads its tapers under the expected "
+                        "kernel: set propagation='joint'" % node.name)
         if self._full_variance():
             self._warn_explained_only()
 
@@ -1371,6 +1377,23 @@ class VGPNetwork(_GPModel):
 
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
+            if isinstance(node, network.TaperedGP):
+                if isinstance(node.parent, random) or any(
+                        isinstance(p, random)
+                        for p in node.parent.get_unique_parents()):
+                    raise ValueError(
+                        "%s reads an uncertain input, which is not written "
+                        "yet: its parent must be certain" % name)
+                if not isinstance(node.root, network.BasicInput) \
+                        or len(node.root.n_ip) > 1:
+                    raise ValueError(
+                        "%s takes one expert, on a BasicInput; its tapers "
+                        "may have any number" % name)
+            if isinstance(node, network.GPWalk) \
+                    and isinstance(node.field, network.TaperedGP):
+                raise ValueError(
+                    "%s walks a field by its kernel's slope, which a "
+                    "TaperedGP does not have" % name)
             if isinstance(node, network._GPNode):
                 kernel = node.kernel
                 if isinstance(kernel, _kr.Cosine):

@@ -26,6 +26,34 @@ since folds again. Chapter 17's 0.8.0 model is identical from 0.8.0 to
 rule undoes to the digit. The report in `docs/reports/deep_second_moment`
 has the numbers.
 
+## The offset taper on the drilled vein (2026-10-31)
+
+`fold_tapered.py` is the gate of roadmap item "the offset taper": the design of
+`fold_drillholes.py` (same truth, holes and likelihood, a `BasicGP` at range 20
+for the waste) with `latent.TaperedGP` for the ore, its tapers a `BasicGP` of
+four columns on a 7 x 9 grid of its own at range 6, 500 steps, seeds 1 to 6. The
+rows are in `figures/tapered_fold_results.jsonl`, the `GPWalk` rows the research
+project's at `fcd2a02` (5 and 4 seeds).
+
+| Holes | Ore node | IoU | Brier | Log score | Bodies | Beats stationary on all three |
+|---|---|---|---|---|---|---|
+| 5 | stationary | 0.790 | 0.0458 | 0.172 | 1.0 | |
+| 5 | on the coordinates | 0.782 | 0.0473 | 0.174 | 1.0 | 0 of 6 |
+| 5 | `Linear(4, unit_norm=False)` | 0.864 | 0.0316 | 0.167 | 1.2 | 5 of 6 |
+| 5 | `Linear(4)`, unit norm | 0.767 | 0.0493 | 0.180 | 1.5 | 1 of 6 |
+| 5 | `GPWalk` | 0.859 | 0.0287 | 0.101 | 1.0 | 5 of 5 |
+| 3 | stationary | 0.701 | 0.0676 | 0.306 | 1.0 | |
+| 3 | on the coordinates | 0.688 | 0.0706 | 0.308 | 1.0 | 0 of 6 |
+| 3 | `Linear(4, unit_norm=False)` | 0.681 | 0.0796 | 0.448 | 2.2 | 0 of 6 |
+| 3 | `Linear(4)`, unit norm | 0.500 | 0.1484 | 0.787 | 2.8 | 0 of 6 |
+| 3 | `GPWalk` | 0.733 | 0.0544 | 0.239 | 1.0 | 4 of 4 |
+
+With 5 holes and free weights the five good seeds reach bounds of -74.8 to -80.7
+and IoU 0.880 to 0.888; seed 3 reaches -99.3 and 0.759. With 3 holes the node's
+bound (-58 to -64) is above the stationary model's (-66.7) with worse scores. Run
+with the research project's prototype (`Deep taper/experiments/tapered_node.py`),
+seed 1 gives the node's bound to the third decimal over 100 steps.
+
 ## The folded vein drilled (2026-10-22)
 
 `fold_drillholes.py` asks the question the three symmetric holes could not

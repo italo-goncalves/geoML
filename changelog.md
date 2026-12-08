@@ -1,4 +1,22 @@
 ## version 0.9.13
+* **`latent.TaperedGP`, experimental, unfinished.** A `MultiStructureGP` with
+each structure's covariance multiplied by a taper that other nodes give, one
+node per output, so that a spatially varying combination stays a Gaussian
+process: inducing points pass through it, nodes stack on it, and it trains
+without draws. Its realizations are the product itself updated to the data, so
+they have the node's two moments and the product's heavy tails where the tapers
+are unsure. Its parent must be certain and it takes one expert for now. Its
+tapers may grow from any root, with any number of experts, read through a new
+`_pair_covariance` on the nodes. **On the folded vein** (hierarchical indicator,
+waste a `BasicGP`, 500 steps, six seeds, 5 holes), with a `Linear(size=4,
+unit_norm=False)` as its parent, it beats a stationary model on five seeds of six
+on IoU, Brier and log score together (means 0.864, 0.0316, 0.167 against 0.790,
+0.0458, 0.172; `GPWalk` 0.859, 0.0287, 0.101); the sixth settles at a bound 20
+nats lower, with IoU 0.759. Directly on the coordinates it loses on all six
+(0.782, 0.0473, 0.174), and with a unit-norm `Linear` on five (0.767). With 3
+holes it loses to the stationary model on all six (0.681, 0.0796, 0.448, 2.2
+bodies, against 0.701, 0.0676, 0.306, 1), at a higher bound
+(`docs/benchmarks/fold_regression/fold_tapered.py`).
 * **The catalogue lists what each class trains** (GeoScape's item 47), so a
 program can offer to hold a parameter fixed before any fit. Every class on
 offer has `trainable`, one object per parameter under the name
