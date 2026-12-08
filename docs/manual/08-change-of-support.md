@@ -165,6 +165,29 @@ and chapter 14 to the reporting figures.
 > `models.refine` as the driver. Design and measurements:
 > `docs/variable-block-models.md`.
 
+## 8.4 Samples of different sizes
+
+A core one metre long and one ten metres long are not two readings of the
+same thing: the longer one averages more of the ground, and varies less
+from its neighbours. A `PointData` can say what each of its rows stands for
+with `set_support(offsets, weights, extents)`: the points a sample is cut
+into, relative to its location, their weights, and the variance of the
+small ball each point stands for. `DrillholeData.as_point_data(piece=)`
+cuts every interval into pieces of that length along its hole (`"auto"`
+takes an eighth of the shortest interval); a block model's support is its
+sub-blocks and needs no declaration. Training then reads each row as the
+average of the ground over its support, taken in data units, so a
+censored grade or a composition is scored on an interval exactly as it is
+at a point, and a block is predicted as one row rather than fanned out
+into its sub-blocks.
+
+This is also what lets the nugget and the measurement error come apart
+(section 4.2): a likelihood built with `nugget=` and `nugget_range=`
+trains its nugget from the way the scatter falls with the sample's size.
+On a synthetic test with points, segments and blocks mixed, reading the
+supports improved the blocks' rmse by 4% and CRPS by 10%, and recovered the
+nugget to within a factor of two (`docs/support.md`).
+
 ## Further reading
 
 Journel & Huijbregts (1978) and Chilès & Delfiner (2012) for the change of

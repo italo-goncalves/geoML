@@ -388,6 +388,10 @@ Where the build departs from the decisions above, and why.
 - **The nugget is integrated, not drawn (D3, D9, D10).** See the gate's
   first run above; the nugget's covariance among a support's points is
   D10's, used for the draws that measure what it leaves on a row.
+- **Nonlinear operations do not refuse (D13).** A GP node answers a
+  support point by point, so every operation above it acts point by point
+  and the likelihood averages the realizations, which is exact for any
+  node. What refuses is a GP node reading another GP node or a `GPWalk`.
 - **`dispersion` takes the nugget as uncorrelated inside a block.** Its
   spread at every point, in data units, is added to the spread of the
   points' values; its range being short against a block, the correlation

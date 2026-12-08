@@ -1497,6 +1497,34 @@ class Gaussian(_ContinuousLikelihood):
 
     Equivalent to a squared error model. The latent variable maps to the mean,
     while the noise variance is a parameter.
+
+    Without a `nugget` the noise holds the measurement error and the
+    variation of the ground below the data's spacing as one variance, as
+    every likelihood did before 0.11.0: on samples of one support the two
+    are one sum. Declared, the nugget is a latent variance of its own, the
+    ground's, which falls as a sample's support grows; it trains only where
+    the training data hold supports of more than one size, and is held at
+    its start, with a warning, where they do not. A prediction integrates it
+    into the value and a block's `dispersion`, and `noise_variance` is then
+    the measurement error alone.
+
+    Parameters
+    ----------
+    warping
+        The map from the data to the latent scale.
+    sharpness
+        Data augmentation: each row counts this many times.
+    nugget
+        The nugget's starting variance, on the latent scale; None for no
+        nugget.
+    nugget_range
+        The reach of the nugget's field, in the data's coordinates: how far
+        apart two points of one support must be before they stop sharing
+        it. Required with `nugget`.
+
+    See Also
+    --------
+    geoml.data.PointData.set_support : what a row stands for.
     """
     _WIDTH_PARAMETERS = {"noise": 2}   # a variance
 
@@ -1529,6 +1557,9 @@ class Laplace(_ContinuousLikelihood):
 
     Equivalent to a linear error model. The latent variable maps to the mean,
     while the distribution's scale factor is a parameter.
+
+    `nugget` and `nugget_range` declare a nugget apart from the noise, as
+    in `Gaussian`.
     """
     _WIDTH_PARAMETERS = {"scale": 1}
 
@@ -1559,6 +1590,9 @@ class Gamma(_ContinuousLikelihood):
     Used for strictly positive variables. The latent variable is shifted by a
     parameter and then mapped to the distribution's shape. The rate parameter
     is fixed at 1.0.
+
+    `nugget` and `nugget_range` declare a nugget apart from the noise, as
+    in `Gaussian`.
     """
     def __init__(self, warping: "_warp._Warping | None" = None,
                  sharpness: int = 1, nugget: "float | None" = None,
@@ -1588,6 +1622,9 @@ class StudentT(_ContinuousLikelihood):
 
     A heavy-tailed distribution. The latent variable maps to the mean,
     while the scale and degrees of freedom are parameters.
+
+    `nugget` and `nugget_range` declare a nugget apart from the noise, as
+    in `Gaussian`.
     """
     _WIDTH_PARAMETERS = {"scale": 1}   # `df` is shape, not width
 
@@ -1629,6 +1666,9 @@ class EpsilonInsensitive(_ContinuousLikelihood):
     Similar to the Laplace likelihood, with an addition `epsilon` parameter,
     below which error are not penalized. Can be used to obtain a model similar
     to the Support Vector Machine.
+
+    `nugget` and `nugget_range` declare a nugget apart from the noise, as
+    in `Gaussian`.
     """
     # `c_rate` is a rate -- the tail decays as exp(-c_rate * z) -- so the
     # width goes with its inverse, while `epsilon` is in the data's own units
@@ -1671,6 +1711,9 @@ class Huber(_ContinuousLikelihood):
     Huber's likelihood.
 
     Based on the Huber loss.
+
+    `nugget` and `nugget_range` declare a nugget apart from the noise, as
+    in `Gaussian`.
     """
     # `threshold` is measured in units of `std`, so widening moves the scale
     # alone and the shape of the loss is preserved
@@ -4224,12 +4267,16 @@ GradientIndicator._catalogue = {
 # noise is not listed: no program can reach it by a name of its own.
 _SHIFTS = {"name": "bias", "start": None,
            "exists_when": {"argument": "bias", "equals": True}}
+# the nugget, where one is declared (`docs/support.md`); held by the model,
+# not by an argument, where the training data hold one support size
+_NUGGET = {"name": "nugget",
+           "exists_when": {"argument": "nugget", "differs": None}}
 for _class, _trained in (
-        (Gaussian, ["noise"]), (CensoredSimplex, ["noise"]),
-        (Laplace, ["scale"]), (Gamma, ["mean_alpha"]),
-        (StudentT, ["scale", "df"]),
-        (EpsilonInsensitive, ["epsilon", "c_rate"]),
-        (Huber, ["threshold", "std"]),
+        (Gaussian, ["noise", _NUGGET]), (CensoredSimplex, ["noise"]),
+        (Laplace, ["scale", _NUGGET]), (Gamma, ["mean_alpha", _NUGGET]),
+        (StudentT, ["scale", "df", _NUGGET]),
+        (EpsilonInsensitive, ["epsilon", "c_rate", _NUGGET]),
+        (Huber, ["threshold", "std", _NUGGET]),
         (Mixture, ["weights"]),
         (LikelihoodMixture, [
             {"name": "weights",

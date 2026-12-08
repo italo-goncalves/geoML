@@ -106,6 +106,35 @@ held out 0.28) at a fifteenth of its time and within a seed spread of its
 CRPS, keeping the rows past `max_hidden`; a mixing link helps under
 correlated noise (CRPS 0.0233 to 0.0210) without reaching the exact route
 there (0.0174). `Gaussian` on the zero-free rows predicts half the zeros.
+* **Samples of any size, one row each** (design record `docs/support.md`).
+A `PointData` holds a support per row (`set_support(offsets, weights,
+extents)`; Zarr and subsets carry it), `DrillholeData.as_point_data(piece=)`
+cuts intervals into pieces along the hole, and a block model's support is
+its sub-blocks. The network reads the support beside the coordinates
+(`latent.inputs._Inputs`); a GP node averages its kernel over the support's
+points against its inducing points, answers point by point with the points
+drawn from their posterior given the inducing points, and every operation
+above it acts point by point. Training (`train_full`, `train_svi`) scores
+each row as the average of its points in data units, so censored grades
+and compositions train on intervals exactly as at a point. Blocks are
+predicted as one row each through their support wherever every GP node
+can read one; deep trees, walks, expert slots and the uncertain-input
+nodes keep the sub-block fan-out. Block predictions move slightly: the
+value is an average over draws inside the block rather than over fixed
+sub-blocks (within 2% on the tests that pinned the fan-out).
+* **The nugget and the measurement error come apart** (opt-in). Until now
+a likelihood's `noise` held both. A continuous likelihood built with
+`nugget=` and `nugget_range=` carries the nugget as a latent variance of
+its own: a field of that range, averaged over each sample's support and
+integrated inside the noise law (in closed form for `Gaussian`, by
+quadrature otherwise), trained only where the data hold supports of more
+than one size and held with a warning where they do not. In a prediction
+it is ground: it goes into the value and a block's `dispersion`, and
+`noise_variance` is the measurement error alone. `CensoredSimplex` takes
+no nugget yet. Measured on the support gate (synthetic, points, segments
+and blocks mixed): block rmse 4% and CRPS 10% better than training at the
+centroids, the nugget recovered to a factor of two, a block's dispersion
+still a third of the ground's (roadmap).
 * **The catalogue lists `train_sem`** under `fit.train`, and each
 likelihood says what it does with it (`train_sem`: `never`, `when_mixing`,
 or `only_when_mixing` for `CensoredSimplex`).

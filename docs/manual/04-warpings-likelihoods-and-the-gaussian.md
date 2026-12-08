@@ -97,6 +97,19 @@ The nugget of chapter 2 is now visible for what it is: the `noise`
 parameter of the likelihood, measurement error plus sub-resolution
 variability, sitting on the latent scale and *outside* the ground.
 
+**Two things share that one number.** The measurement error is the
+laboratory's, the same for a short core as for a long one; the nugget is
+ground that varies over distances shorter than any sample, and averages
+away as the sample grows. On samples of one size nothing can tell them
+apart, and every model before 0.11.0 held them as one `noise`. A
+continuous likelihood can now carry them apart: `nugget` (a latent
+variance) and `nugget_range` (how far its field reaches) declare the
+nugget, which trains only where the data hold samples of more than one
+size (section 8.4), and is held at its start, with a warning, where they
+do not. Declared, the nugget belongs to the ground: it goes into the
+predicted value and a block's `dispersion`, and `noise_variance` is the
+measurement error alone.
+
 **A value below detection is a limit, not a number.** A variable can carry
 a `censoring` column beside its measurements: -1 where the laboratory
 reported only that the value lies below the number held (`<0.01`), +1

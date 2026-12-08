@@ -89,7 +89,10 @@ _Avoid_: nugget (the nugget is ground, not measurement)
 Variation of the ground over distances shorter than any support the data
 have, so that two locations, however close, share none of it. Part of the
 ground, unlike the noise variance: it shrinks smoothly as the support
-grows, and only a point carries all of it.
+grows, and only a point carries all of it. Until 0.11.0 a likelihood held
+the nugget and the measurement error as one `noise`, and a likelihood built
+without a `nugget` still does: on samples of one support the two are one
+sum, and nothing can tell them apart.
 _Avoid_: noise, measurement error, micro-scale variance
 
 ## Containers and what they hold

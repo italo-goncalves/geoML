@@ -19,7 +19,8 @@ file is for the cross-cutting ones. Design records for finished work are the
 ## 1. Modelling and inference
 
 **L — Supports of any size, one row each** (agreed 2026-12-08; design
-record `docs/support.md`, not started). A row carries its support as
+record `docs/support.md`; built 2026-12-08 on `feat/support`, its gate's
+G1-G3 passed and G4 failed, the follow-ups below). A row carries its support as
 weighted support points with their own small extents; the network averages
 its kernel over them at the last GP node, and the likelihood sees the
 support's value through draws made inside it (within-support simulation),
@@ -30,12 +31,34 @@ today are one parameter: an opt-in `nugget` (with `nugget_range`) on the
 likelihood, trained only where the data hold more than one support. Nine
 stages, the first a numerical study of how to cut a support.
 
-**M — Average realizations through nonlinear operations on a support**
-(from `docs/support.md`, D13). The first build refuses a support under
-`Multiply`, `Exponentiation`, `GaussianMixture` and `ProductOfExperts`,
-which do not commute with an average. Averaging the realizations point by
-point, before the likelihood, is exact for any node; its moments are what
-would need the Monte Carlo.
+**Done — Average realizations through nonlinear operations on a support**
+(from `docs/support.md`, D13). Resolved by the build itself: a GP node
+answers a support point by point, so every operation above it acts point
+by point and the likelihood averages the realizations; nothing refuses.
+
+**M — A block's dispersion reads the nugget at half** (from the support
+gate, G4, 2026-12-08). The trained nugget came out at 0.219 against a
+planted 0.443 (G3, a factor of two), and through a log grade's
+back-transform that leaves a block's `dispersion` at a third of the
+ground's. Four antithetic pairs instead of one moved it to 0.226, so the
+pair's scatter is not why. Untried: the ball approximation of a sub-block
+(an extent per point), more iterations, other seeds.
+
+**S — `CensoredSimplex` with a nugget** (from the support build). Its
+integrals gather one noise variance per part; the nugget reaches a row as
+a variance of that row (`row_latent`), so the shift and part integrals
+need a noise per row and part. Supports it reads already.
+
+**S — Expert slots, GP-on-GP and walks reading a support** (from the
+support build). `predict_by_expert`, a GP reading another GP or a
+`GPWalk`, `UncertainInputGP` and `GradientConstrainedInput` keep fanning
+blocks out and refuse a stored support; training by expert and
+`train_sem` refuse a support.
+
+**S — Measurements over a support** (from the support build).
+`predict_measurements`, the `pit_*` columns and `cross_validate`'s scores
+refuse a container holding a support, and a prediction refuses supports of
+unequal weights (a drillhole cut into different numbers of pieces).
 
 **M — A category over a volume as a mass fraction** (from
 `docs/support.md`, D14). A rock type logged over an interval or reported
