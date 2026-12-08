@@ -12,7 +12,7 @@ the research report *ToS-CoDA-nugget* (`report/main.tex`: the Hermite
 change-of-support section, and the "Supports as weighted pieces" section of
 commit db88df5, removed in 1a5beec) and replaces the roadmap item *Samples
 of different volume (support)* for everything but the grain-count law, which
-is left out on purpose. Status: **not started**. Nothing below is built.
+is left out on purpose. Status: **in progress** (stage 0 done 8 December 2026).
 
 ## Why
 
@@ -103,7 +103,8 @@ rows.
 - `weights` `[n, m]`, each row summing to one, zero for padding (ragged
   supports padded to the row with the most points, the padded-slot
   pattern);
-- `extents` `[n, m]`, each point's own variance as a ball, data units².
+- `extents` `[n, m]`, each point's own variance as a ball, data units²
+  (the smallest axis variance of its piece; stage 0).
 
 A point is `m = 1`, offset 0, extent 0. Any shape is approximated by its
 points: a long core by a string of them, a block by a packing.
@@ -241,12 +242,38 @@ length `L` cut into `k` pieces spaced `h = L/k` with spread `σ`:
 
 Grid: `σ/h ∈ {0, 1/√12, equal volume, 0.5, 0.75}`, `k ∈ {2, 4, 8, 16}`,
 the Gaussian, exponential and Matérn 3/2 kernels, ranges from `0.5L` to
-`20L`, segments and blocks. Measured against the support's exact integral:
-`k(S,S)`, support-to-point and support-to-support covariances, and the
-within-support variance `1 − k(S,S)`. No model trained. Saved as
-`docs/benchmarks/support_cutting.py`; the chosen rule and the default for
-`piece` (proposed: a quarter of the shortest interval, between 4 and 16
-points an interval) are decided by its numbers and recorded here.
+`20L`, segments and blocks. Measured against the support's exact integral
+(Gauss-Legendre over the offset's triangular or uniform law, split at the
+kinks): `k(S,S)`, support-to-point and support-to-support covariances, and
+the within-support variance `1 − k(S,S)`, the approximations computed by
+the network's own `_expected_kernel`. No model trained. Saved as
+`docs/benchmarks/support_cutting.py` (24 s; table in
+`figures/support_cutting.csv`).
+
+**Result (8 December 2026).** The two shapes want opposite rules.
+
+![Relative error of the within-support variance against the number of support points, for segments and cubes, three kernels, range equal to the support's length](benchmarks/figures/support_cutting.png)
+
+- **Cubes: balls of the piece's own variance, `h²/12`.** The within
+  variance is right to 1e-4 at 4 points per axis (worst over every kernel
+  and range: 1e-4 at 4, 5e-4 at 3, 2.5e-3 at 2), against 6% for points
+  (the midpoint rule's Sheppard error, as the old report found) and 0.5%
+  for the equal-volume ball. Overlapping balls (0.5h, 0.75h) are worse than
+  points at every count: the extra variance is never compensated.
+- **Segments: points.** A ball adds a width across the hole that the core
+  does not have, and that error dominates: worst within-variance error 2.5%
+  at 8 points, 0.6% at 16, against 5% and 2% for balls of the piece's
+  variance. Overlap is worse again.
+
+**The rule adopted: a support point's extent is the smallest of its
+piece's axis variances.** That is the ball inscribed in the piece's
+covariance, which adds variance in no direction: `h²/12` for a cube
+sub-block, 0 for a piece of a segment, `(h_z)²/12` for a flat sub-block
+(`discretization=[2, 2, 1]`), whose remaining axes then carry part of the
+midpoint error. **The default for `piece`** is an eighth of the shortest
+interval, with at least 8 and at most 32 points an interval: 2.5% at worst
+on the within variance at the shortest interval, less on every longer one.
+Blocks use their sub-blocks, whose counts are the lattice's.
 
 ## The gate
 
