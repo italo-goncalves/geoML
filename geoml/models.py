@@ -1221,6 +1221,7 @@ class VGPNetwork(_GPModel):
 
         self.var_lengths = [data.variables[v].length for v in self.variables]
 
+        self._check_support(data)
         self.y, self.has_value, self.censoring, self._per_column = \
             self._stacked_measurements(data)
         # a variable rather than a number: the traced bound scales a batch
@@ -1779,13 +1780,14 @@ class VGPNetwork(_GPModel):
     def _training_elbo(self, x, y, has_value, training_inputs,
                        x_dir=None, directions=None, y_dir=None,
                        has_value_directions=None, x_var=None,
-                       samples=20, seed=0, jitter=1e-6, censoring=None):
+                       samples=20, seed=0, jitter=1e-6, censoring=None,
+                       support=None):
         self._refresh(jitter)
 
         # ELBO
         elbo = self._log_lik(x, y, has_value, training_inputs,
                              x_var=x_var, samples=samples, seed=seed,
-                             censoring=censoring)
+                             censoring=censoring, support=support)
 
         # ELBO for directions
         if x_dir is not None:
@@ -1807,11 +1809,11 @@ class VGPNetwork(_GPModel):
         return elbo - kl + log_prior
 
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0, censoring=None):
+                 samples=20, seed=0, censoring=None, support=None):
         with _tf.name_scope("batched_elbo"):
             elbo = self._data_log_lik(x, y, has_value, training_inputs,
                                       x_var=x_var, samples=samples, seed=seed,
-                                      censoring=censoring)
+                                      censoring=censoring, support=support)
 
             # batch weight
             batch_size = _tf.reduce_sum(has_value)
@@ -1820,12 +1822,17 @@ class VGPNetwork(_GPModel):
             return elbo
 
     def _data_log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                      samples=20, seed=0, censoring=None):
+                      samples=20, seed=0, censoring=None, support=None):
         """The expected log-likelihood summed over the rows given, unscaled;
         `_log_lik` scales it to the whole data set. Not traced on its own,
         so a caller tracing it under an expert subset gets that subset.
         `censoring` holds the rows' codes beside `y` (`_censoring_codes`),
-        read by the likelihoods scored column by column."""
+        read by the likelihoods scored column by column. `support`, the
+        rows' `(offsets, weights, extents)`, makes every row the average of
+        its support points: the leaves answer point by point and each
+        likelihood scores the average (`row_latent`)."""
+        if support is not None:
+            support = _latent.inputs._Support(*support)
         with _tf.name_scope("data_log_lik"):
             # prediction, one leaf at a time, then handed to the likelihoods
             # each leaf serves
@@ -1836,7 +1843,7 @@ class VGPNetwork(_GPModel):
             with _latent.once_per_pass(),                     (_latent.marginal_draws() if self._full_variance()
                      else _contextlib.nullcontext()):
                 predicted = [leaf.predict(x, x_var=x_var, n_sim=samples,
-                                          seed=[seed, 0])
+                                          seed=[seed, 0], support=support)
                              for leaf in self.leaves]
             for mu, var, sims, _ in predicted:
                 mus.append(_tf.transpose(mu[:, :, 0]))
@@ -1853,11 +1860,20 @@ class VGPNetwork(_GPModel):
                 else _tf.split(censoring, self.var_lengths, axis=1)
 
             elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, gaussian, \
-                    c_i in zip(self.likelihoods, mu, var, y_s, hv, sims,
-                               training_inputs, self._latent_gaussian,
-                               codes):
-                if not gaussian and likelihood._MONTE_CARLO:
+            for k, (likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp,
+                    gaussian, c_i) in enumerate(zip(
+                        self.likelihoods, mu, var, y_s, hv, sims,
+                        training_inputs, self._latent_gaussian, codes)):
+                if support is not None or likelihood._nugget() is not None:
+                    # the row's latent with the nugget drawn at its points
+                    # and, on a support, averaged over them: realizations,
+                    # read as samples whatever the leaf
+                    sim_i = likelihood.row_latent(sim_i, support,
+                                                  seed=[seed, k + 1])
+                    mu_i = _tf.reduce_mean(sim_i, axis=2)
+                    var_i = _tf.math.reduce_variance(sim_i, axis=2)
+                    inp = dict(inp, latent_gaussian=False)
+                elif not gaussian and likelihood._MONTE_CARLO:
                     inp = dict(inp, latent_gaussian=False)
                 if inp.get("per_column") and c_i is not None:
                     inp = dict(inp, censoring=c_i)
@@ -1895,6 +1911,76 @@ class VGPNetwork(_GPModel):
             elbo = elbo * self.total_data_dir / batch_size
 
             return elbo
+
+    def _check_support(self, data):
+        """Refuses a supported container where the model cannot read it.
+
+        A support is read by the likelihoods that score a value through a
+        warping (`_TAKES_SUPPORT`); a category over a support is a
+        proportion, not a label, and a mixture of likelihoods picks a
+        population per point (docs/support.md, D13-D14).
+        """
+        self._check_nugget(data)
+        if data.get_batched_support([0] if data.n_data else []) is None:
+            return
+        refused = [type(lik).__name__ for lik in self.likelihoods
+                   if not lik._TAKES_SUPPORT]
+        if refused:
+            raise ValueError(
+                "the data carry a support, which %s cannot read: model "
+                "them as points (a container without a support)"
+                % ", ".join(refused))
+
+    def _check_nugget(self, data):
+        """Fixes a declared nugget where the data cannot tell it apart.
+
+        On supports of one size the nugget and a Gaussian measurement error
+        are one sum, and the optimizer would split it arbitrarily; the
+        nugget is then held at its start. A support's size is its points'
+        spread about their mean, extents included; a bare point's is zero.
+        """
+        for lik in self.likelihoods:
+            for part in getattr(lik, "components", ()):
+                if part._nugget() is not None:
+                    raise ValueError(
+                        "a nugget is read on a likelihood's own rows, not "
+                        "on a LikelihoodMixture's populations")
+        nugget = [lik.parameters["nugget"] for lik in self.likelihoods
+                  if lik._nugget() is not None]
+        if not nugget:
+            return
+        support = data.get_batched_support()
+        if support is None:
+            sizes = _np.zeros(1)
+        else:
+            offsets, weights, extents = support
+            centre = _np.einsum("nm,nmd->nd", weights, offsets)
+            spread = _np.sum((offsets - centre[:, None, :]) ** 2, axis=2) \
+                + offsets.shape[2] * extents
+            sizes = _np.einsum("nm,nm->n", weights, spread)
+        scale = max(float(_np.max(_np.abs(sizes))), 1e-300)
+        varied = _np.ptp(sizes) > 1e-6 * scale
+        if not varied:
+            for parameter in nugget:
+                parameter.fix()
+            warnings.warn(
+                "the training data hold supports of one size, where the "
+                "nugget and the measurement error are one sum: the nugget "
+                "is held at its start", stacklevel=3)
+
+    def _batch_support(self, rows=None):
+        """The training rows' support as tensors, or None for points."""
+        support = self.data.get_batched_support(rows)
+        if support is None:
+            return None
+        return tuple(_tf.constant(a, _tf.float64) for a in support)
+
+    def _refuse_support(self, what):
+        if self.data.get_batched_support([0] if self.data.n_data else []) \
+                is not None:
+            raise NotImplementedError(
+                "%s does not read a support yet: train with train_full or "
+                "train_svi" % what)
 
     def _stacked_measurements(self, data):
         """The measurements of every modelled variable side by side, the
@@ -1970,6 +2056,7 @@ class VGPNetwork(_GPModel):
             raise ValueError(
                 "the new data's variables have lengths %s where the model's "
                 "have %s" % (lengths, self.var_lengths))
+        self._check_support(data)
         self.data = data
         self.y, self.has_value, self.censoring, per_column = \
             self._stacked_measurements(data)
@@ -2103,6 +2190,7 @@ class VGPNetwork(_GPModel):
         asymptotic results. *Bernoulli* 6(3), 457-489.
         doi:10.2307/3318671.
         """
+        self._refuse_support("train_sem")
         if method not in ("full", "svi", "expert"):
             raise ValueError("method is 'full', 'svi' or 'expert', not %r"
                              % (method,))
@@ -2420,11 +2508,11 @@ class VGPNetwork(_GPModel):
         objective = _tf.function(self._training_elbo)
 
         @_tf.function(reduce_retracing=True)
-        def step(x, y, has_value, censoring, x_var):
+        def step(x, y, has_value, censoring, x_var, support=None):
             with _tf.GradientTape() as tape:
                 loss = - objective(
                     x, y, has_value, training_inputs, x_var=x_var,
-                    censoring=censoring,
+                    censoring=censoring, support=support,
                     samples=self.options.training_samples,
                     jitter=self.options.jitter,
                     seed=self._training_seed(),
@@ -2477,6 +2565,7 @@ class VGPNetwork(_GPModel):
         has_value = _tf.constant(self.has_value, _tf.float64)
         censoring = _tf.constant(self.censoring, _tf.float64)
         x_var = _tf.constant(self.data.get_batched_variance()[0], _tf.float64)
+        support = self._batch_support()
 
         # the propagation rule is read when the step traces (and re-traces),
         # which happens inside the loop
@@ -2486,7 +2575,7 @@ class VGPNetwork(_GPModel):
                 self._propagation(rows=self.data.n_data), \
                 _progress.reporting("train", max_iter, "iteration") as report:
             for i in range(max_iter):
-                step(x, y, has_value, censoring, x_var)
+                step(x, y, has_value, censoring, x_var, support)
 
                 for pr in self._all_parameters:
                     pr.refresh()
@@ -2581,7 +2670,8 @@ class VGPNetwork(_GPModel):
                          _tf.constant(self.has_value[idx], _tf.float64),
                          _tf.constant(self.censoring[idx], _tf.float64),
                          _tf.constant(self.data.get_batched_variance(idx)[0],
-                                      _tf.float64))
+                                      _tf.float64),
+                         self._batch_support(idx))
 
                     for pr in self._all_parameters:
                         pr.refresh()
@@ -3905,6 +3995,7 @@ class VGPNetwork(_GPModel):
             weight the first and the last quarter of the batches have for
             their own expert.
         """
+        self._refuse_support("train_by_expert")
         if global_update not in ("batch", "round", "epoch"):
             raise ValueError("global_update is 'batch', 'round' or 'epoch', "
                              "got %r" % (global_update,))
@@ -6954,7 +7045,9 @@ class Normalizer(_GPModel):
 
 class ProjectedVGP(VGPNetwork):
     def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0, censoring=None):
+                 samples=20, seed=0, censoring=None, support=None):
+        if support is not None:
+            raise NotImplementedError("ProjectedVGP does not read a support")
         with _tf.name_scope("batched_elbo"):
             # prediction, per leaf
             per_leaf = [leaf.predict(x, n_sim=samples, seed=[seed, 0])

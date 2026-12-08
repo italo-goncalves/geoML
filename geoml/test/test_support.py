@@ -350,3 +350,177 @@ def test_auto_pieces_take_an_eighth_of_the_shortest_interval_up_to_32():
     assert np.array_equal((weights > 0).sum(axis=1), [8, 32, 32])
     with pytest.raises(ValueError, match="positive"):
         _hole().as_point_data(piece=0)
+
+
+# --------------------------------------------------------------------------- #
+# training on supports (stage 5)
+# --------------------------------------------------------------------------- #
+def test_the_support_latent_is_the_average_taken_in_data_units():
+    rng = np.random.default_rng(4)
+    n, m, s = 3, 4, 5
+    sims = tf.constant(rng.normal(size=(n * m, 1, s)), tf.float64)
+    weights = tf.constant(rng.dirichlet(np.ones(m), size=n), tf.float64)
+
+    # an affine warping: the average of the latents
+    support = _Support(tf.zeros([n, m, 1], tf.float64), weights,
+                       tf.zeros([n, m], tf.float64))
+    lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
+    got = lik.row_latent(sims, support).numpy()
+    want = np.einsum("nm,nms->ns", weights.numpy(),
+                     sims.numpy().reshape(n, m, s))
+    assert np.allclose(got[:, 0, :], want)
+
+    # a nonlinear one: back, averaged, forward
+    warp = geoml.warping.Log(1)
+    lik = geoml.likelihood.Gaussian(warp)
+    got = lik.row_latent(sims, support).numpy()
+    grades = np.exp(sims.numpy().reshape(n, m, s))
+    want = np.log(np.einsum("nm,nms->ns", weights.numpy(), grades))
+    # to the warping's own shift off zero
+    assert np.allclose(got[:, 0, :], want, atol=1e-5)
+
+
+def _supported_model(support=None, likelihood=None, n=40, seed=2):
+    geoml.set_seed(seed)
+    rng = np.random.default_rng(seed)
+    data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
+    data.add_continuous_variable("v", np.sin(data.coordinates[:, 0] / 20)
+                                 + 0.1 * rng.normal(size=n))
+    if support is not None:
+        data.set_support(*support(n))
+    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 15,
+                                                             seed=0),
+                             transform=geoml.transform.Isotropic(25.0))
+    leaf = latent.BasicGP(root, size=1)
+    lik = likelihood or geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
+    return geoml.models.VGPNetwork(
+        data, "v", lik, leaf,
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+
+
+def _bound(model, samples):
+    model._step = None
+    with model._propagation(rows=model.data.n_data):
+        model._refresh(model.options.jitter)
+        return float(model._data_log_lik(
+            tf.constant(model.data.coordinates, tf.float64),
+            tf.constant(model.y, tf.float64),
+            tf.constant(model.has_value, tf.float64),
+            model._training_inputs(),
+            x_var=tf.constant(model.data.get_batched_variance()[0],
+                              tf.float64),
+            samples=samples, seed=0,
+            censoring=tf.constant(model.censoring, tf.float64),
+            support=model._batch_support()))
+
+
+def test_a_support_of_one_point_scores_as_the_point_does():
+    one = lambda n: (np.zeros((n, 1, 2)),)
+    points = _bound(_supported_model(), 1)
+    supported = _bound(_supported_model(one), 4000)
+    assert supported == pytest.approx(points, rel=2e-2)
+
+
+def test_a_model_trains_on_supports_with_both_trainers():
+    segment = lambda n: (np.broadcast_to(
+        np.stack([np.linspace(-5, 5, 6), np.zeros(6)], axis=1),
+        (n, 6, 2)).copy(),)
+    model = _supported_model(segment)
+    model.train_full(5)
+    model.train_svi(1)
+    assert np.all(np.isfinite(model.training_log))
+    with pytest.raises(NotImplementedError, match="train_by_expert"):
+        model.train_by_expert(1)
+
+
+def test_a_likelihood_that_cannot_read_a_support_is_refused():
+    geoml.set_seed(0)
+    data = geoml.data.PointData.from_array(
+        np.random.default_rng(0).uniform(0, 100, (10, 2)))
+    data.add_categorical_variable("r", ["a", "b"],
+                                  measurements=np.array(["a", "b"] * 5))
+    data.set_support(np.zeros((10, 2, 2)))
+    root = latent.BasicInput(data, transform=geoml.transform.Isotropic(25.0))
+    with pytest.raises(ValueError, match="cannot read"):
+        geoml.models.VGPNetwork(
+            data, "r", geoml.likelihood.CategoricalGaussianIndicator(2),
+            latent.BasicGP(root, size=2),
+            options=geoml.models.GPOptions(verbose=False))
+
+
+# --------------------------------------------------------------------------- #
+# the nugget (stage 5)
+# --------------------------------------------------------------------------- #
+def test_a_likelihood_without_a_nugget_registers_nothing_new():
+    lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
+    assert "nugget" not in lik.parameters and lik._nugget() is None
+    with pytest.raises(ValueError, match="nugget_range"):
+        geoml.likelihood.Gaussian(geoml.warping.ZScore(1), nugget=0.1)
+    lik = geoml.likelihood.Laplace(geoml.warping.ZScore(1), nugget=0.1,
+                                   nugget_range=2.0)
+    assert lik._nugget().shape == (1, 1, 1)
+
+
+def test_the_nugget_field_has_its_covariance_among_a_supports_points():
+    lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1), nugget=0.3,
+                                    nugget_range=2.0)
+    offsets = np.array([[[0.0, 0.0], [2.0, 0.0]]])
+    support = _Support(tf.constant(offsets), tf.constant([[0.5, 0.5]],
+                                                         tf.float64),
+                       tf.constant([[0.0, 1.0]], tf.float64))
+    draws = lik._nugget_draws(tf.zeros([2, 1, 40000], tf.float64), support,
+                              seed=[3, 4]).numpy()[:, 0, :]
+    # the second point is a ball of variance 1 per axis: its variance and
+    # its covariance with the first are the expected Gaussian kernel's
+    scale = 4.0 + np.array([[0.0, 1.0], [1.0, 2.0]])
+    want = 0.3 * (4.0 / scale) * np.exp(
+        -np.array([[0.0, 4.0], [4.0, 0.0]]) / (2 * scale))
+    assert np.allclose(np.cov(draws), want, atol=0.01)
+
+
+def test_a_point_prediction_integrates_the_nugget_into_the_value():
+    sims = tf.constant(np.random.default_rng(0).normal(size=(5, 1, 3)),
+                       tf.float64)
+    mu = tf.zeros([5, 1], tf.float64)
+    with_nugget = geoml.likelihood.Gaussian(
+        geoml.warping.Log(1), nugget=0.4, nugget_range=1.0)
+    plain = geoml.likelihood.Gaussian(geoml.warping.Log(1))
+    got = with_nugget.predict(mu, mu, sims, mu)
+    want = plain.predict(mu, mu, sims, mu,
+                         jitter=tf.fill([5, 1], tf.constant(0.4, tf.float64)))
+    for key in ("simulations", "noise_variance", "dispersion"):
+        assert np.allclose(got[key], want[key], equal_nan=True), key
+
+
+def test_the_nugget_is_held_where_the_data_hold_one_support_size():
+    nugget = lambda: geoml.likelihood.Gaussian(
+        geoml.warping.ZScore(1), nugget=0.1, nugget_range=2.0)
+    with pytest.warns(UserWarning, match="one size"):
+        model = _supported_model(likelihood=nugget())
+    assert model.likelihoods[0].parameters["nugget"].fixed
+
+    def mixed(n):
+        offsets = np.zeros((n, 4, 2))
+        offsets[n // 2:, :, 0] = np.linspace(-6, 6, 4)
+        return (offsets,)
+    model = _supported_model(mixed, likelihood=nugget())
+    nug = model.likelihoods[0].parameters["nugget"]
+    assert not nug.fixed
+    start = np.array(nug.get_value())
+    model.train_full(5)
+    assert np.all(np.isfinite(model.training_log))
+    assert not np.array_equal(nug.get_value(), start)
+
+
+def test_a_model_with_a_nugget_saves_and_opens(tmp_path):
+    model = _supported_model(
+        lambda n: (np.zeros((n, 2, 2)) + [[[-3, 0], [3, 0]]],),
+        likelihood=geoml.likelihood.Gaussian(
+            geoml.warping.ZScore(1), nugget=0.2, nugget_range=3.0))
+    model.likelihoods[0].parameters["nugget"].set_value(
+        np.full([1, 1, 1], 0.15))
+    model.save(tmp_path / "m.zarr")
+    back = geoml.models.VGPNetwork.open(tmp_path / "m.zarr")
+    assert back.likelihoods[0].nugget_range == 3.0
+    assert np.allclose(back.likelihoods[0]._nugget(), 0.15)
+    assert back.data.support is not None

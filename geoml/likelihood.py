@@ -372,6 +372,10 @@ class _Likelihood(_gpr.Parametric):
     # Gaussian needs (`latent_gaussian=False`). The categorical likelihoods
     # integrate over the moments only.
     _MONTE_CARLO = False
+    # whether a row may stand for a support: its value is then the average
+    # of the field over the support's points, which only a likelihood
+    # scoring a value through its warping can read (`row_latent`)
+    _TAKES_SUPPORT = False
 
     # Whether the data reach the latent space through one `warping` of this
     # likelihood's own, which the model reads for the warped values it
@@ -654,6 +658,12 @@ class _Likelihood(_gpr.Parametric):
         """
         self.warping.refresh()
         noise = self._measurement_values(n_nodes, shift)
+        if self._nugget() is not None:
+            # a sample reads the ground at its own scale, nugget included;
+            # its draws turned apart from the noise's where no jitter's are
+            if jitter_shift is None and shift is not None:
+                jitter_shift = _tf.math.floormod(shift[:, :1, :] + 0.5, 1.0)
+            jitter = self._with_nugget(jitter, sims)
         if jitter is not None:
             spread = _tf.sqrt(jitter)[:, :, None] \
                 * self._jitter_draws(n_nodes, jitter_shift)
@@ -690,6 +700,94 @@ class _Likelihood(_gpr.Parametric):
         values = _tf.reshape(values,
                              [shape[2], shape[0], self.warping.size_in])
         return _tf.transpose(values, [1, 2, 0])
+
+    def _nugget(self):
+        """The nugget's variance, ``[1, size, 1]``, or None without one."""
+        nugget = self.parameters.get("nugget")
+        return None if nugget is None else nugget.get_value()
+
+    def _with_nugget(self, jitter, like):
+        """`jitter` with the nugget added: a latent variance of the ground,
+        integrated into a value as the jitter is. `like`, ``[n, size,
+        ...]``, gives the rows."""
+        nugget = self._nugget()
+        if nugget is None:
+            return jitter
+        nugget = _tf.broadcast_to(nugget[:, :, 0], _tf.shape(like)[:2])
+        return nugget if jitter is None else jitter + nugget
+
+    def _nugget_draws(self, sims, support, seed):
+        """`sims` with a draw of the nugget added at every point: one
+        variance at a bare point, the nugget field's covariance among a
+        support's points (a Gaussian kernel of `nugget_range`, averaged over
+        each point's extent)."""
+        nugget = self._nugget()
+        shape = _tf.shape(sims)
+        if support is None:
+            normals = _tf.random.stateless_normal(shape, seed,
+                                                  dtype=_tf.float64)
+            return sims + _tf.sqrt(nugget) * normals
+        offsets, extents = support.offsets, support.extents
+        n, m = _tf.shape(offsets)[0], _tf.shape(offsets)[1]
+        d = _tf.cast(_tf.shape(offsets)[2], _tf.float64)
+        scale = self.nugget_range ** 2 + extents[:, :, None] \
+            + extents[:, None, :]                          # [n, m, m]
+        distance = _tf.reduce_sum(
+            (offsets[:, :, None, :] - offsets[:, None, :, :]) ** 2, axis=3)
+        cov = (self.nugget_range ** 2 / scale) ** (d / 2) \
+            * _tf.exp(-distance / (2 * scale))
+        cov = cov + 1e-8 * _tf.eye(m, dtype=_tf.float64)[None]
+        chol = _tf.linalg.cholesky(cov)
+        normals = _tf.random.stateless_normal(
+            [n, m, shape[1] * shape[2]], seed, dtype=_tf.float64)
+        draws = _tf.reshape(_tf.matmul(chol, normals), shape)
+        return sims + _tf.sqrt(nugget) * draws
+
+    def row_latent(self, sims, support=None, seed=(0, 0)):
+        """The latent a row is scored on, with the nugget and its support.
+
+        The nugget is drawn at every point first (a support's points share
+        its short-range field). Then, on a support, the value is the
+        weighted average of the field's values at its support points, in
+        data units: each point's realization is taken out of the latent
+        space, averaged, and the average taken back in, so the likelihood
+        scores the row exactly as it scores a point. A nonlinear warping is
+        why the average is taken in data units: the latent's average is not
+        the grade's.
+
+        Parameters
+        ----------
+        sims : tf.Tensor
+            ``[n * m, size, n_sim]``, the realizations at every support
+            point, support-major (point ``p`` of row ``i`` at ``i * m + p``),
+            or ``[n, size, n_sim]`` at bare points.
+        support : geoml.latent.inputs._Support, optional
+            The rows' support; None at bare points.
+        seed : tuple of int
+            The nugget's draws.
+
+        Returns
+        -------
+        latent : tf.Tensor
+            ``[n, size, n_sim]``.
+        """
+        if self._nugget() is not None:
+            sims = self._nugget_draws(sims, support, seed)
+        if support is None:
+            return sims
+        weights = support.weights
+        self.warping.refresh()
+        values = self._back_transform(sims)               # [n*m, w, S]
+        n, m = _tf.shape(weights)[0], _tf.shape(weights)[1]
+        width = self.warping.size_in
+        n_sim = _tf.shape(sims)[2]
+        values = _tf.reshape(values, [n, m, width, n_sim])
+        average = _tf.reduce_sum(weights[:, :, None, None] * values, axis=1)
+        flat = _tf.reshape(_tf.transpose(average, [2, 0, 1]),
+                           [n_sim * n, width])
+        latent, _ = self.warping.forward(flat)
+        latent = _tf.reshape(latent, [n_sim, n, self.size])
+        return _tf.transpose(latent, [1, 2, 0])
 
     def _values_and_noise(self, sims, include_noise, jitter=None):
         """What a prediction reports, and how far a sample of it would fall.
@@ -874,6 +972,7 @@ class _ContinuousLikelihood(_Likelihood):
     row rather than one per component).
     """
     _MONTE_CARLO = True
+    _TAKES_SUPPORT = True
     warped = True
     _SINGLE_WARPING = True
 
@@ -893,7 +992,8 @@ class _ContinuousLikelihood(_Likelihood):
         return None
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
         """
         Initializer for continuous likelihoods.
 
@@ -906,12 +1006,37 @@ class _ContinuousLikelihood(_Likelihood):
         sharpness : int
             Data augmentation. The weight of the data is multiplied by this
             factor.
+        nugget : float, optional
+            The start of the nugget, a latent variance of the ground at
+            scales below `nugget_range`, kept apart from the measurement
+            error, which the family's own parameters are. Without it the
+            two are one noise, as they always were. Trained where the
+            training data hold supports of more than one size; on one size
+            the two cannot be told apart, and it is fixed at its start.
+        nugget_range : float, optional
+            The nugget's range, in data units, required with `nugget`: a
+            support much larger than it averages the nugget down by the
+            ratio of their sizes.
         """
         if warping is None:
             warping = _warp.ZScore(1)
         super().__init__(warping.size_out)
         self.warping = self._register(warping)
         self.sharpness = sharpness
+        # registered only when given: a save stores its parameters by
+        # position, and a likelihood without a nugget keeps the old ones
+        self.nugget_range = None
+        if nugget is not None:
+            if nugget_range is None or not float(nugget_range) > 0:
+                raise ValueError("a nugget needs a positive nugget_range, "
+                                 "in data units")
+            self.nugget_range = float(nugget_range)
+            self._add_parameter(
+                "nugget",
+                _gpr.PositiveParameter(
+                    _np.ones([1, self.size, 1]) * nugget,
+                    _np.ones([1, self.size, 1]) * 1e-6,
+                    _np.ones([1, self.size, 1]) * 10))
 
     @property
     def data_size(self) -> int:
@@ -1006,13 +1131,17 @@ class _ContinuousLikelihood(_Likelihood):
         # part of the spread that refining cannot resolve: a block's
         # dispersion is the ground's, and a block straddling a cut-off really
         # does straddle it.
-        values, noise = self._values_and_noise(sims, include_noise, jitter)
+        # the nugget is ground: integrated into the value, as a jitter is,
+        # and not into the noise variance, which is the measurement's
+        values, noise = self._values_and_noise(
+            sims, include_noise, self._with_nugget(jitter, sims))
         # the prediction from the same realizations without the nodes' own
         # residuals, that residual's variance integrated beside the noise:
         # the realizations carry everything, the prediction takes the
         # residual analytically rather than by Monte Carlo
         smooth_values = None if smooth is None else \
-            self._values_and_noise(smooth, include_noise, own)[0]
+            self._values_and_noise(smooth, include_noise,
+                                   self._with_nugget(own, smooth))[0]
 
         # taken from the sub-blocks, so before they are averaged away; one
         # value per realization, then the mean over them, which is the
@@ -1239,8 +1368,9 @@ class Gaussian(_ContinuousLikelihood):
     _WIDTH_PARAMETERS = {"noise": 2}   # a variance
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "noise",
             _gpr.PositiveParameter(
@@ -1264,8 +1394,9 @@ class Laplace(_ContinuousLikelihood):
     _WIDTH_PARAMETERS = {"scale": 1}
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "scale",
             _gpr.PositiveParameter(
@@ -1291,8 +1422,9 @@ class Gamma(_ContinuousLikelihood):
     is fixed at 1.0.
     """
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "mean_alpha",
             _gpr.RealParameter(
@@ -1318,8 +1450,9 @@ class StudentT(_ContinuousLikelihood):
     _WIDTH_PARAMETERS = {"scale": 1}   # `df` is shape, not width
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "scale",
             _gpr.PositiveParameter(
@@ -1360,8 +1493,9 @@ class EpsilonInsensitive(_ContinuousLikelihood):
     _WIDTH_PARAMETERS = {"c_rate": -1, "epsilon": 1}
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "epsilon",
             _gpr.PositiveParameter(
@@ -1401,8 +1535,9 @@ class Huber(_ContinuousLikelihood):
     _WIDTH_PARAMETERS = {"std": 1}
 
     def __init__(self, warping: "_warp._Warping | None" = None,
-                 sharpness: int = 1):
-        super().__init__(warping, sharpness)
+                 sharpness: int = 1, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._add_parameter(
             "threshold",
             _gpr.PositiveParameter(
@@ -3724,8 +3859,9 @@ class CensoredSimplex(Gaussian):
     _SEM_ONLY_WHEN_MIXING = True
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
-                 max_hidden: int = 3):
-        super().__init__(warping, sharpness)
+                 max_hidden: int = 3, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._simplex, self._links = _simplex_and_links(warping)
         self.max_hidden = int(max_hidden)
         self._rule = _censored.Rule()
