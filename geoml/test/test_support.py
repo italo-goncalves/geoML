@@ -78,3 +78,133 @@ def test_a_support_with_a_location_uncertainty_is_refused_for_now():
     with pytest.raises(NotImplementedError, match="location uncertainty"):
         root.propagate(_Inputs(x, tf.ones_like(x),
                                _segment_support(4, 3, 10.0)))
+
+
+def _posterior_gp(seed=5, experts=1):
+    """A Gaussian-kernel GP with a posterior that is not its prior."""
+    geoml.set_seed(seed)
+    pts = _points(30, seed)
+    ips = [pts] if experts == 1 else geoml.data.inducing.experts(pts,
+                                                                 experts)
+    root = latent.BasicInput(ips, transform=geoml.transform.Isotropic(25))
+    gp = latent.BasicGP(root, size=1, kernel=geoml.kernels.Gaussian())
+    rng = np.random.default_rng(seed)
+    for i in range(root.n_experts):
+        a = gp.parameters["alpha_white_%d" % i]
+        a.set_value(rng.normal(size=a.get_value().shape))
+        d = gp.parameters["delta_%d" % i]
+        d.set_value(rng.uniform(0.05, 0.5, size=d.get_value().shape))
+    gp.refresh(1e-6)
+    return root, gp
+
+
+def _reference(root, gp, x, support):
+    """The support's moments from the plain kernel at its points: the
+    points' covariance `K`, their covariance with the inducing points `k`,
+    and the posterior's `(K + D)^-1` and `alpha`, one expert."""
+    pts = (x[:, None, :] + support.offsets).numpy().reshape(-1, 2)
+    p_tr = root.transform(tf.constant(pts) - root.center)
+    ip = root.transform(root.base_inducing_points[0] - root.center)
+    k = gp.covariance_matrix(p_tr, ip).numpy()
+    K = gp.covariance_matrix(p_tr, p_tr).numpy()
+    inv = gp.cov_smooth_inv[0].numpy()[0]
+    alpha = gp.alpha[0].numpy()[0, :, 0]
+    bias = gp.parameters["bias_0"].get_value().numpy()
+    return k, K, inv, alpha, bias
+
+
+def test_the_support_means_are_the_points_posterior_means():
+    root, gp = _posterior_gp()
+    x = _x()
+    support = _segment_support(4, 5, 12.0, angle=0.3)
+    mean, var = gp.propagate(_Inputs(x, support=support))
+    k, K, inv, alpha, bias = _reference(root, gp, x, support)
+    np.testing.assert_allclose(mean.numpy()[:, 0], k @ alpha + bias,
+                               rtol=1e-10, atol=1e-12)
+    # and a support of one point is that point, to the bit of the kernel
+    single = _segment_support(4, 1, 0.0)
+    mean_1, var_1 = gp.propagate(_Inputs(x, support=single))
+    mean_0, var_0 = gp.propagate(_Inputs(x))
+    np.testing.assert_allclose(mean_1.numpy(), mean_0.numpy(), rtol=1e-12)
+    np.testing.assert_allclose(var_1.numpy(), var_0.numpy(), rtol=1e-9,
+                               atol=1e-12)
+
+
+def test_the_realizations_inside_a_support_have_the_planned_law():
+    root, gp = _posterior_gp()
+    x = _x()
+    m = 4
+    support = _segment_support(4, m, 20.0, angle=1.1)
+    k, K, inv, alpha, bias = _reference(root, gp, x, support)
+    n_sim = 20000
+    with latent.network.marginal_draws():
+        mean, var = gp.propagate(_Inputs(x, support=support))
+        sims = gp.simulate(n_sim, seed=[7, 0]).numpy()[0]  # [n*m, S]
+    w = np.full(m, 1.0 / m)
+    for row in range(4):
+        rows = slice(row * m, (row + 1) * m)
+        Kr, kr = K[rows, rows], k[rows]
+        k_ss = w @ Kr @ w
+        var_s = w @ (Kr - kr @ inv @ kr.T) @ w
+        r = Kr @ w / k_ss
+        expected = Kr + np.outer(r, r) * (var_s - k_ss)
+        z = sims[rows]
+        np.testing.assert_allclose(np.cov(z), expected, atol=0.03)
+        np.testing.assert_allclose(z.mean(axis=1), kr @ alpha + bias,
+                                   atol=0.03)
+        # the marginal the moments report is the law's
+        np.testing.assert_allclose(var.numpy()[rows, 0], np.diag(expected),
+                                   rtol=1e-8, atol=1e-10)
+        # the support's average is the row's draw: nothing of V reaches it
+        avg = w @ z
+        assert abs(avg.var() - var_s) < 0.05 * var_s + 1e-3
+
+
+def test_a_supports_realizations_do_not_depend_on_its_batch():
+    root, gp = _posterior_gp()
+    x = _x(6)
+    support = _segment_support(6, 3, 8.0)
+    with latent.network.marginal_draws():
+        gp.propagate(_Inputs(x, support=support))
+        whole = gp.simulate(5, seed=[3, 0]).numpy()
+        part = _Support(support.offsets[2:4], support.weights[2:4],
+                        support.extents[2:4])
+        gp.propagate(_Inputs(x[2:4], support=part))
+        some = gp.simulate(5, seed=[3, 0]).numpy()
+    np.testing.assert_allclose(some, whole[:, 6:12], rtol=1e-12)
+
+
+def test_operations_above_a_gp_act_point_by_point():
+    root, gp = _posterior_gp()
+    other = latent.BasicGP(root, size=1)
+    other.refresh(1e-6)
+    top = latent.Multiply(gp, other)
+    top.refresh(1e-6)
+    x = _x()
+    support = _segment_support(4, 3, 10.0)
+    mean, var = top.propagate(_Inputs(x, support=support))
+    assert mean.shape == (12, 1)
+    sims = top.simulate(4, seed=[1, 0])
+    assert sims.shape == (1, 12, 4)
+
+
+def test_a_gp_reading_a_gp_refuses_a_support():
+    root, gp = _posterior_gp()
+    deep = latent.BasicGP(gp, size=1)
+    deep.refresh(1e-6)
+    with pytest.raises(NotImplementedError, match="reads"):
+        deep.propagate(_Inputs(_x(), support=_segment_support(4, 3, 10.0)))
+
+
+def test_several_experts_and_the_pathwise_realizations_take_a_support():
+    root, gp = _posterior_gp(experts=3)
+    x = _x()
+    support = _segment_support(4, 3, 10.0)
+    mean, var = gp.propagate(_Inputs(x, support=support))
+    sims = gp.simulate(200, seed=[2, 0]).numpy()[0]
+    assert np.all(np.isfinite(sims)) and sims.shape == (12, 200)
+    assert np.all(var.numpy() > 0)
+    # the realizations scatter about the means the moments report
+    z = (sims.mean(axis=1) - mean.numpy()[:, 0]) \
+        / np.sqrt(var.numpy()[:, 0] / 200)
+    assert np.all(np.abs(z) < 5)

@@ -2759,6 +2759,9 @@ class _GPNode(_FunctionalLatentVariable):
         with _tf.name_scope("gp_prediction"):
             coords = inputs.x
             parent = self.parent.propagate(inputs)
+            if inputs.support is not None:
+                return self._supported(inputs.support, parent, coords)
+            self._support_state = None
             x, x_var = parent
             jitter = None
             if not self._READS_CHAIN:
@@ -2835,7 +2838,48 @@ class _GPNode(_FunctionalLatentVariable):
         """Whether the node draws its residual by random features."""
         return False
 
+    def _supported(self, support, parent, coords):
+        """The moments at a support's points, the kernel averaged over
+        them (`BasicGP`); nodes that cannot refuse."""
+        raise NotImplementedError(
+            "%s (%s) does not take a support" % (self.name,
+                                                 type(self).__name__))
+
     def simulate(self, n_sim, seed=(0, 0)):
+        if getattr(self, "_support_state", None) is not None:
+            return self._support_simulate(n_sim, seed)
+        return self._row_draws(n_sim, seed)
+
+    def _support_simulate(self, n_sim, seed):
+        """Realizations at every support point: the support's average
+        drawn as a row is (`_row_draws`), then the points inside it given
+        that average, from the prior (`docs/support.md`, D2) --
+        `z_p = mu_p + r_p (U - mu_S) + V_p`, `V` a prior draw at the points
+        less what it says of their average (Matheron's rule). Each row's
+        normals are keyed by its location, so a support's realizations do
+        not depend on its batch. `[size, n * m, n_sim]`."""
+        mu_pt, mu_s, gap, r, chol, w, coords = self._support_state
+        size = self.size
+        n, m = _tf.shape(w)[0], int(w.shape[1])
+        with _tf.name_scope("gp_support_simulation"):
+            u = self._row_draws(n_sim, seed)                   # [size, n, S]
+            if not _MARGINAL_DRAWS:
+                # what the row's realizations leave out of its variance,
+                # added as noise of its own (marginal draws carry it all)
+                noise = _tf.reshape(_location_normals(
+                    coords, size * n_sim, seed, "%s/support-gap" % self.name),
+                    [-1, size, n_sim])
+                u = u + _tf.sqrt(_tf.maximum(gap, 0.0))[:, :, None]                     * _tf.transpose(noise, [1, 0, 2])
+            eps = _tf.reshape(_location_normals(
+                coords, size * m * n_sim, seed, "%s/support" % self.name),
+                [-1, size, m, n_sim])                          # [n, s, m, S]
+            f = _tf.einsum("npq,nsqk->nspk", chol, eps)
+            f_s = _tf.einsum("nm,nsmk->nsk", w, f)
+            v = f - r[:, None, :, None] * f_s[:, :, None, :]
+            z = mu_pt[:, :, :, None]                 + r[None, :, :, None] * (u - mu_s[:, :, None])[:, :, None, :]                 + _tf.transpose(v, [1, 0, 2, 3])
+            return _tf.reshape(z, [size, n * m, n_sim])
+
+    def _row_draws(self, n_sim, seed=(0, 0)):
         state = getattr(self, "_moment_state", None)
         if _MARGINAL_DRAWS and state is not None:
             # a bound summed over rows reads each row alone: its marginal
@@ -3933,6 +3977,100 @@ class BasicGP(_GPNode):
             var = _tf.stack([_tf.maximum(1.0 - v, 0.0) for v in explained_var], axis=0)
             return (cov_cross, mu, var, explained_var) \
                 + ((None,) if with_second else ())
+
+    # the jitter on a support's own covariance at its points, which is
+    # nearly singular where the points are close against the range
+    _SUPPORT_JITTER = 1e-8
+
+    def _supported(self, support, parent, coords):
+        """The moments at every support point of `support`, `[n * m,
+        size]`, with the kernel averaged over each row's points.
+
+        The posterior is taken once per row, at the support's average `U`:
+        its covariance with the inducing points is the weighted mean of its
+        points' (each point a ball, read through the expected kernel), and
+        its prior variance `k(S, S)` the weighted double sum over its
+        points. A point's own value is then `mu_p + r_p (U - mu_S) + V_p`,
+        the variation inside the support following the prior given the
+        average (`docs/support.md`, D2), whose marginal is what is returned:
+        the point's posterior mean, and the variance
+        `k_pp - r_p² (k(S, S) - var_S)`. `_support_simulate` draws it.
+        """
+        if _slots_of(self.root) is not None:
+            raise NotImplementedError(
+                "%s: a support while training by expert is not available "
+                "yet" % self.name)
+        deep = [p.name for p in self.get_unique_parents()
+                if isinstance(p, (_GPNode, GPWalk))]
+        if deep:
+            raise NotImplementedError(
+                "%s reads %s: a support through a GP node that reads another "
+                "GP node's output is not available yet (docs/support.md)"
+                % (self.name, ", ".join(deep)))
+        with _tf.name_scope("gp_support"):
+            x, ext = parent
+            w = support.weights
+            m = int(support.size)
+            n = _tf.shape(w)[0]
+            ids = _active_experts(self.root)
+            ips, ipvs = self._parent_points(ids)
+            # each point against the inducing points, then the support's
+            # average against them
+            k_pts = [self.expected_covariance(x, ext, ip, ip_var)
+                     for ip, ip_var in zip(ips, ipvs)]
+            k_bar = [_tf.einsum("nm,nmj->nj", w, _tf.reshape(k, [n, m, -1]))
+                     for k in k_pts]
+            # the points against each other: a point against itself is two
+            # independent draws from its ball
+            x_r = _tf.reshape(x, [n, m, -1])
+            e_r = _tf.reshape(ext, [n, m, -1])
+            k_pq = self.expected_covariance(x_r, e_r, x_r, e_r)
+            k_ps = _tf.einsum("npq,nq->np", k_pq, w)
+            k_ss = _tf.einsum("np,np->n", k_ps, w)
+
+            bias = [self.parameters[f'bias_{i}'].get_value() for i in ids]
+            mu = [_tf.einsum("ab,sbc->sac", k, a) + b
+                  for k, a, b in zip(k_bar, self.alpha, bias)]
+            explained = [
+                _tf.reduce_sum(_tf.einsum("ab,sbc->sac", k, inv) * k[None],
+                               axis=2)
+                for k, inv in zip(k_bar, self.cov_smooth_inv)]
+            var = _tf.stack([_tf.maximum(k_ss[None, :] - e, 0.0)
+                             for e in explained], axis=0)
+            weights, w_mu, w_var, w_exp_var = self._blend(
+                mu, var, explained, None, coords)
+
+            # every point's posterior mean, blended by its row's weights
+            mu_pts = _tf.stack([_tf.einsum("ab,sbc->sac", k, a)[..., 0] + b
+                                for k, a, b in zip(k_pts, self.alpha, bias)],
+                               axis=0)                      # [E, s, n*m]
+            mu_pt = _tf.reduce_sum(mu_pts * _tf.repeat(weights, m, axis=2),
+                                   axis=0)
+            mu_pt = _tf.reshape(mu_pt, [self.size, n, m])
+            r = k_ps / k_ss[:, None]                         # [n, m]
+            explained_s = _tf.maximum(k_ss[None, :] - w_var, 0.0)
+            seen = r[None] ** 2 * explained_s[:, :, None]    # [s, n, m]
+            var_pt = _tf.maximum(
+                _tf.linalg.diag_part(k_pq)[None] - seen, 0.0)
+            chol = _tf.linalg.cholesky(
+                k_pq + self._SUPPORT_JITTER * _tf.eye(m, dtype=_tf.float64))
+
+            self._sim_state = (k_bar, mu, weights)
+            self._moment_state = (coords, w_mu, w_var)
+            self._explained_var = _tf.reshape(seen, [self.size, -1])
+            self._input_jitter = None
+            self._path_state = None
+            self._residual_state = None
+            self._realization_gap = None
+            self._own_noise = None
+            self._support_state = (
+                mu_pt, w_mu[:, :, 0], self._certain_gap(k_bar, var, weights),
+                r, chol, w, coords)
+            return _Moments(_tf.transpose(_tf.reshape(mu_pt,
+                                                      [self.size, -1])),
+                            _tf.transpose(_tf.reshape(var_pt,
+                                                      [self.size, -1])),
+                            None)
 
     def _blend(self, mu, var, explained_var, left=None, coords=None):
         """The experts' moments blended by their weights: the weights, the
@@ -5265,6 +5403,11 @@ class UncertainInputGP(BasicGP):
         self._add_parameter("nodes", _gpr.RealParameter(
             nodes, _np.full_like(nodes, -10.0), _np.full_like(nodes, 10.0),
             fixed=True))
+
+    def _supported(self, support, parent, coords):
+        raise NotImplementedError(
+            "%s integrates over its own input's marginal and does not take "
+            "a support; a BasicGP does" % self.name)
 
     def _feature_kernel(self):
         # deprecated, and its `simulate` is its own: the 0.9.3 realizations
@@ -7783,6 +7926,9 @@ class GradientConstrainedInput(_RootLatentVariable):
         self.covariance.set_limits(data)
 
     def propagate(self, inputs):
+        if inputs.support is not None:
+            raise NotImplementedError(
+                "%s does not take a support; a BasicInput does" % self.name)
         x = inputs.x
         with _tf.name_scope("constrained_root_prediction"):
             cov_cross = [
