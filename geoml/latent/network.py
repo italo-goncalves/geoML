@@ -22,6 +22,7 @@ import geoml.transform as _tr
 import geoml.math.interpolate as _gint
 import geoml.data as _data
 import geoml.stats.random as _rnd
+import geoml.latent.inputs as _inputs
 
 import numpy as _np
 import tensorflow as _tf
@@ -2162,6 +2163,10 @@ def _key_part(value):
     take their identity during the pass), anything else by value."""
     if _tf.is_tensor(value) or isinstance(value, _np.ndarray):
         return ("id", id(value))
+    if isinstance(value, _inputs._Inputs):
+        # bundled twice (once by each leaf's `predict`), the same tensors
+        # are one input
+        return ("inputs",) + value.key()
     try:
         hash(value)
     except TypeError:
@@ -2179,6 +2184,16 @@ def _once(method):
         if key not in _ONCE:
             _ONCE[key] = (method(self, *args, **kwargs), args, kwargs)
         return _ONCE[key][0]
+    return wrapped
+
+
+def _bundled(method):
+    """`propagate` taking an `_Inputs`, or the locations and their
+    uncertainty, bundled on the way in: the one place the old two-argument
+    call is still taken."""
+    @_functools.wraps(method)
+    def wrapped(self, inputs, x_var=None):
+        return method(self, _inputs.as_inputs(inputs, x_var))
     return wrapped
 
 
@@ -2206,6 +2221,8 @@ class _LatentVariable(_gpr.Parametric):
         for name in ("refresh", "propagate"):
             if name in cls.__dict__:
                 setattr(cls, name, _once(cls.__dict__[name]))
+        if "propagate" in cls.__dict__:
+            cls.propagate = _bundled(cls.__dict__["propagate"])
 
     def __init__(self):
         super().__init__()
@@ -2474,7 +2491,7 @@ class _LatentVariable(_gpr.Parametric):
     def get_unique_parents(self):
         raise NotImplementedError
 
-    def predict(self, x, x_var=None, n_sim=1, seed=(0, 0)):
+    def predict(self, x, x_var=None, n_sim=1, seed=(0, 0), support=None):
         """
         Prediction on this node's latent variables.
 
@@ -2485,13 +2502,15 @@ class _LatentVariable(_gpr.Parametric):
         Parameters
         ----------
         x : Tensor
-            Mean of the input.
+            The locations, `[n, d]` (or an `_Inputs` carrying everything).
         x_var : Tensor
-            Variance of the input.
+            Their location uncertainty, a variance per coordinate.
         n_sim : int
             Number of simulations to draw. At least 1.
         seed : tuple
             A set of two seeds for the random number generator.
+        support : _Support
+            The locations' supports, or None for points.
 
         Returns
         -------
@@ -2508,7 +2527,7 @@ class _LatentVariable(_gpr.Parametric):
             raise ValueError(
                 "n_sim must be at least 1: the moments alone come from "
                 "propagate(), and simulations are what predict adds to them")
-        mu, var = self.propagate(x, x_var)
+        mu, var = self.propagate(_inputs.as_inputs(x, x_var, support))
         sims = self.simulate(n_sim, seed)
         mu = _tf.transpose(mu)[:, :, None]
         var = _tf.transpose(var)
@@ -2521,7 +2540,7 @@ class _LatentVariable(_gpr.Parametric):
     def kl_divergence(self):
         raise NotImplementedError
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         """
         Propagates mean and variance to the next node.
 
@@ -2533,10 +2552,11 @@ class _LatentVariable(_gpr.Parametric):
 
         Parameters
         ----------
-        x : Tensor
-            Mean of the input.
-        x_var : Tensor
-            Variance of the input.
+        inputs : _Inputs
+            What the root reads: the locations, their location uncertainty
+            and their supports. Locations alone (and their uncertainty
+            beside them) are bundled on the way in. Only the input nodes and
+            the GP nodes open it; every other node passes it on.
 
         Returns
         -------
@@ -2735,10 +2755,10 @@ class _GPNode(_FunctionalLatentVariable):
         """
         raise NotImplementedError
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         with _tf.name_scope("gp_prediction"):
-            coords = x
-            parent = self.parent.propagate(x, x_var)
+            coords = inputs.x
+            parent = self.parent.propagate(inputs)
             x, x_var = parent
             jitter = None
             if not self._READS_CHAIN:
@@ -2975,7 +2995,8 @@ class BasicInput(_RootLatentVariable):
                                          for ip in base)
             self.inducing_points_variance = variance
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
+        x = inputs.x
         x_tr = self.transform(x - self.center)
         self._sim_state = (x_tr,)
         self._explained_var = _tf.zeros_like(_tf.transpose(x_tr))
@@ -3063,7 +3084,8 @@ class GaussianInput(BasicInput):
     geoml.data.GaussianData : the container carrying a variance per
         coordinate.
     """
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
+        x, x_var = inputs.x, inputs.uncertainty
         x_c = x - self.center
         x_tr = self.transform(x_c)
         if x_var is None:
@@ -3113,10 +3135,10 @@ class Stack(_Operation):
         super().__init__(*latent_variables, name=name)
         self._size = sum([p.size for p in self.parents])
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         means, variances, exp_vars, chains = [], [], [], []
         for lat in self.parents:
-            moments = lat.propagate(x, x_var)
+            moments = lat.propagate(inputs)
             m, v = moments
             means.append(m)
             variances.append(v)
@@ -5366,10 +5388,10 @@ class Linear(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         weights = self.parameters["weights"].get_value()
 
-        parent = self.parent.propagate(x, x_var)
+        parent = self.parent.propagate(inputs)
         mean, var = parent
         mu = _tf.einsum("xab,xy->yab", _tf.transpose(mean)[:, :, None],
                         weights)
@@ -5433,8 +5455,8 @@ class SelectInput(_FunctionalLatentVariable):
         self.columns = _tf.constant(columns)
         self._size = len(columns)
 
-    def propagate(self, x, x_var=None):
-        parent = self.parent.propagate(x, x_var)
+    def propagate(self, inputs):
+        parent = self.parent.propagate(inputs)
         mean, var = parent
         mean = _tf.gather(mean, self.columns, axis=1)
         var = _tf.gather(var, self.columns, axis=1)
@@ -5608,14 +5630,14 @@ class LinearCombination(_Operation):
         weights = self.parameters["weights"].get_value()
         return [weights[i] for i in range(len(self.parents))]
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         all_mu = []
         all_var = []
         all_explained_var = []
         chains = []
 
         for v in self.parents:
-            moments = v.propagate(x, x_var)
+            moments = v.propagate(inputs)
             mean, var = moments
             chains.append(_chain_of(moments))
             all_mu.append(_tf.transpose(mean)[:, :, None])
@@ -5734,13 +5756,13 @@ class ProductOfExperts(_Operation):
         for lat in self.parents:
             lat.refresh(jitter)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         all_mu = []
         all_var = []
         all_explained_var = []
 
         for p in self.parents:
-            mean, var = p.propagate(x, x_var)
+            mean, var = p.propagate(inputs)
             all_mu.append(_tf.transpose(mean)[:, :, None])
             all_var.append(_tf.transpose(var))
             all_explained_var.append(p._explained_var)
@@ -5845,12 +5867,12 @@ class Exponentiation(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         with _tf.name_scope("exponentiation_prediction"):
             amp_mean = self.parameters["amp_mean"].get_value()
             amp_scale = self.parameters["amp_scale"].get_value()
 
-            mean, var = self.parent.propagate(x, x_var)
+            mean, var = self.parent.propagate(inputs)
             mu = _tf.transpose(mean)[:, :, None]
             var = _tf.transpose(var)
             explained_var = self.parent._explained_var
@@ -5904,13 +5926,13 @@ class Multiply(_Operation):
         for lat in self.parents:
             lat.refresh(jitter)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         all_mu = []
         all_var = []
         all_explained_var = []
 
         for v in self.parents:
-            mean, var = v.propagate(x, x_var)
+            mean, var = v.propagate(inputs)
             all_mu.append(_tf.transpose(mean)[:, :, None])
             all_var.append(_tf.transpose(var))
             all_explained_var.append(v._explained_var)
@@ -6098,16 +6120,16 @@ class GaussianMixture(_Operation):
             + _tf.einsum("nkk,knp->np", second, c_var)
         return mean, _tf.maximum(raw - mean ** 2, 0.0)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         with _tf.name_scope("gaussian_mixture_prediction"):
             amplitude = self.parameters["amplitude"].get_value()
-            w_mu, w_var = self.weights.propagate(x, x_var)
+            w_mu, w_var = self.weights.propagate(inputs)
             w_mu = w_mu * _tf.sqrt(amplitude)
             w_var = w_var * amplitude
             w_exp = _tf.transpose(self.weights._explained_var) * amplitude
             c_mu, c_var, c_exp = [], [], []
             for c in self.components:
-                mean, var = c.propagate(x, x_var)
+                mean, var = c.propagate(inputs)
                 c_mu.append(mean)
                 c_var.append(var)
                 c_exp.append(_tf.transpose(c._explained_var))
@@ -6179,14 +6201,14 @@ class Add(_Operation):
             self.inducing_points_covariance = _combined_covariances(
                 _aligned_covariances(self.parents, self.root), _added)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         all_mu = []
         all_var = []
         all_explained_var = []
         chains = []
 
         for v in self.parents:
-            moments = v.propagate(x, x_var)
+            moments = v.propagate(inputs)
             mean, var = moments
             chains.append(_chain_of(moments))
             all_mu.append(_tf.transpose(mean)[:, :, None])
@@ -6287,9 +6309,9 @@ class Bias(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         bias = self.parameters["bias"].get_value()
-        parent = self.parent.propagate(x, x_var)
+        parent = self.parent.propagate(inputs)
         mean, var = parent
         self._explained_var = self.parent._explained_var
         self._input_jitter = self.parent._input_jitter
@@ -6341,9 +6363,9 @@ class Scale(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         scale = self.parameters["scale"].get_value()
-        parent = self.parent.propagate(x, x_var)
+        parent = self.parent.propagate(inputs)
         mean, var = parent
         self._explained_var = self.parent._explained_var * scale[:, None]
         jitter = self.parent._input_jitter
@@ -6479,8 +6501,8 @@ class RadialTrend(_FunctionalLatentVariable):
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
-    def propagate(self, x, x_var=None):
-        mean, _ = self.parent.propagate(x, x_var)
+    def propagate(self, inputs):
+        mean, _ = self.parent.propagate(inputs)
         trend = self.compute_trend(_tf.transpose(mean))
         self._sim_state = (trend,)
         self._explained_var = _tf.zeros_like(trend)
@@ -6864,7 +6886,9 @@ class GPWalk(_FunctionalLatentVariable):
         return v
 
     def _joint_propagate(self, x, x_var):
-        walker = self.walker.propagate(x, x_var)
+        inputs = _inputs.as_inputs(x, x_var)
+        x = inputs.x
+        walker = self.walker.propagate(inputs)
         chain = _chain_of(walker)
         if chain is None:
             chain = _held_by_all(self, walker[0])
@@ -7096,10 +7120,10 @@ class GPWalk(_FunctionalLatentVariable):
         return _chunked_map(walk, [starts, coef, u, _tf.convert_to_tensor(
             bias, _tf.float64), mask, step, ranges], n_chunks)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
         if _JOINT_PROPAGATION:
-            return self._joint_propagate(x, x_var)
-        walker_mu, walker_var = self._walk(x, x_var)
+            return self._joint_propagate(inputs, None)
+        walker_mu, walker_var = self._walk(inputs)
         self._sim_state = (walker_mu, walker_var)
         self._explained_var = _tf.zeros_like(_tf.transpose(walker_var))
         return walker_mu, walker_var
@@ -7723,7 +7747,8 @@ class GradientConstrainedInput(_RootLatentVariable):
     def set_parameter_limits(self, data):
         self.covariance.set_limits(data)
 
-    def propagate(self, x, x_var=None):
+    def propagate(self, inputs):
+        x = inputs.x
         with _tf.name_scope("constrained_root_prediction"):
             cov_cross = [
                 _tf.concat([
