@@ -2771,15 +2771,20 @@ class VGPNetwork(_GPModel):
             % refusal)
         return answer
 
-    def _forward(self, x, x_var, n_sim, seed):
+    def _forward(self, x, x_var, n_sim, seed, support=None):
         """The leaves at `x`, per likelihood: `(mu, var, sim, exp_var,
         jitter, smooth, own)`, each a list in likelihood order, `smooth` and
         `own` lists of None where no node has a residual of its own. What
-        the prediction reads, and the measurement samples."""
+        the prediction reads, and the measurement samples. With `support`,
+        the rows' `(offsets, weights, extents)`, every row answers at each
+        of its support points, support-major, as a block's sub-blocks
+        always came."""
         mus, vars_, sims, exp_vars, jitters = [], [], [], [], []
+        if support is not None:
+            support = _latent.inputs._Support(*support)
         with _latent.once_per_pass():
             per_leaf = [leaf.predict(x, x_var=x_var, n_sim=n_sim,
-                                     seed=[seed, 0])
+                                     seed=[seed, 0], support=support)
                         for leaf in self.leaves]
             # the realizations carry each node's own residual; the
             # prediction integrates it analytically from the same draws
@@ -2835,14 +2840,16 @@ class VGPNetwork(_GPModel):
 
     def _predict_raw(self, x_new, variable_inputs, x_var=None,
                      n_sim=1, seed=0, include_noise=True, n_splits=None,
-                     draws=False):
+                     draws=False, support=None):
         # The posterior is refreshed once by `predict` and snapshotted into
         # Variables; this cached graph reads that state, so it is not recomputed
         # per batch. Under `draws`, the answer comes with what the
         # measurement samples are drawn from (`_measured_draws`), so that
-        # `predict` checks the measured rows without a second pass.
+        # `predict` checks the measured rows without a second pass. Under
+        # `support` the leaves answer at the support points and the
+        # likelihoods reduce them over `n_splits` rows.
         with _tf.name_scope("Prediction"):
-            forward = self._forward(x_new, x_var, n_sim, seed)
+            forward = self._forward(x_new, x_var, n_sim, seed, support)
             output = []
             for mu, var, sim, exp_var, jitter, smooth_sim, own, lik, \
                     v_inp in zip(*forward, self.likelihoods,
@@ -4714,7 +4721,7 @@ class VGPNetwork(_GPModel):
         check = self._measurement_check(newdata, where) \
             if check_measurements else None
 
-        def batch_pred(x, x_var, n_splits, rows):
+        def batch_pred(x, x_var, n_splits, rows, support=None):
             answer = self.predict_raw(
                 x,
                 variable_inputs,
@@ -4723,7 +4730,8 @@ class VGPNetwork(_GPModel):
                 n_sim=n_sim,
                 include_noise=include_noise,
                 n_splits=n_splits,
-                **({} if check is None else {"draws": True})
+                **({} if check is None else {"draws": True}),
+                **({} if support is None else {"support": support})
             )
             if check is None:
                 return answer, None
@@ -4898,11 +4906,23 @@ class VGPNetwork(_GPModel):
             # once batch `i - 1` has landed in the container.
             _progress.emit("predict", i, total, "batch")
 
-            data_coords, splits = newdata.get_batched_coordinates(batch)
-            data_var, _ = newdata.get_batched_variance(batch)
+            extra = {}
+            support = self._predicted_support(newdata, batch)
+            if support is None:
+                data_coords, splits = newdata.get_batched_coordinates(batch)
+                data_var, _ = newdata.get_batched_variance(batch)
+                x_var = _tf.constant(data_var, _tf.float64)
+                n_rows = len(data_coords)
+            else:
+                # the centres, each answering at its support points: what a
+                # block's fan-out was, drawn inside the block given its mean
+                data_coords = _np.asarray(newdata.coordinates[batch])
+                splits, x_var = len(batch), None
+                n_rows = len(batch) * support[1].shape[1]
+                extra["support"] = tuple(
+                    _tf.constant(a, _tf.float64) for a in support)
 
             x = _tf.constant(data_coords, _tf.float64)
-            x_var = _tf.constant(data_var, _tf.float64)
             # the second batch, the first carrying the call's setup, and the
             # third, at the size the second gave: a small batch's peak counts
             # its fixed part as if it were per row, and on a GeoScape network
@@ -4919,8 +4939,8 @@ class VGPNetwork(_GPModel):
             # default against a refresh made under the model's
             try:
                 with self._propagation(rows=prediction_rows):
-                    out = call(x, x_var, splits, batch) if with_rows \
-                        else call(x, x_var, splits)
+                    out = call(x, x_var, splits, batch, **extra) \
+                        if with_rows else call(x, x_var, splits, **extra)
             except _tf.errors.ResourceExhaustedError as error:
                 # TensorFlow has retried each allocation before failing, which
                 # on a graph of many branches can take minutes; what the
@@ -4931,11 +4951,11 @@ class VGPNetwork(_GPModel):
                     "a prediction batch of %d locations (%d rows) ran out of "
                     "the device's memory; set a smaller "
                     "GPOptions(prediction_batch_size=...)%s"
-                    % (len(batch), len(data_coords),
+                    % (len(batch), n_rows,
                        "" if by_expert else ", or predict by expert")
                 ) from error
             if measuring:
-                size = self._measured_batch(base, len(data_coords),
+                size = self._measured_batch(base, n_rows,
                                             cap, per_location)
                 measure = i < 2
                 if grouped:
@@ -4953,6 +4973,58 @@ class VGPNetwork(_GPModel):
 
         if self.options.verbose:
             print("\n")
+
+    def _reads_support(self):
+        """Whether every GP node of the network averages its kernel over
+        a support (`docs/support.md`): not where a GP node reads another or
+        a walk, nor a node that takes no support, nor while predicting by
+        expert slots."""
+        network = _latent.network
+        if network._slots_key() is not None:
+            return False
+        for node in self._nodes():
+            if isinstance(node, network.GradientConstrainedInput):
+                return False
+            if not isinstance(node, network._GPNode):
+                continue
+            if type(node)._supported is network._GPNode._supported \
+                    or isinstance(node, network.UncertainInputGP):
+                return False
+            if any(isinstance(p, (network._GPNode, network.GPWalk))
+                   for p in node.get_unique_parents()):
+                return False
+        return True
+
+    def _predicted_support(self, newdata, rows):
+        """The support `predict` reads at `rows` of `newdata`, or None.
+
+        A block model's comes from its sub-blocks; where the network cannot
+        read a support, its blocks fan out into their sub-blocks as points,
+        as they always did. A support the container holds is refused there
+        instead, since its points are not the container's to lay out. The
+        likelihoods reduce a support's points by their plain mean, the
+        reduction a block's sub-blocks always took, so a support of unequal
+        weights -- a drillhole's intervals cut into a varying number of
+        pieces -- is refused rather than averaged wrongly.
+        """
+        stored = getattr(newdata, "_support", None) is not None
+        if not stored and newdata.rows_per_location == 1:
+            return None
+        if not self._reads_support():
+            if stored:
+                raise NotImplementedError(
+                    "this network does not read a support yet "
+                    "(docs/support.md): predict at the points")
+            return None
+        support = newdata.get_batched_support(rows)
+        weights = support[1]
+        if not _np.allclose(weights, 1.0 / weights.shape[1], rtol=0,
+                            atol=1e-12):
+            raise NotImplementedError(
+                "%s holds supports of unequal weights, which a prediction "
+                "does not read yet; predict at the points or on a block "
+                "model" % type(newdata).__name__)
+        return support
 
     def _chunked_by_rows(self):
         """Whether a GP node sizes a quadrature or pathwise chunk by the

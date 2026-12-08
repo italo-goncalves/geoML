@@ -144,10 +144,10 @@ def test_the_realizations_inside_a_support_have_the_planned_law():
     for row in range(4):
         rows = slice(row * m, (row + 1) * m)
         Kr, kr = K[rows, rows], k[rows]
-        k_ss = w @ Kr @ w
-        var_s = w @ (Kr - kr @ inv @ kr.T) @ w
-        r = Kr @ w / k_ss
-        expected = Kr + np.outer(r, r) * (var_s - k_ss)
+        # the posterior among the support's points: the law exactly, the
+        # support's average included
+        expected = Kr - kr @ inv @ kr.T
+        var_s = w @ expected @ w
         z = sims[rows]
         np.testing.assert_allclose(np.cov(z), expected, atol=0.03)
         np.testing.assert_allclose(z.mean(axis=1), kr @ alpha + bias,
@@ -298,6 +298,7 @@ def test_a_block_models_support_is_its_sub_blocks(make):
     else:
         sides = blocks.block_size / 2
     want = np.min(sides, axis=1) ** 2 / 12
+    assert extents.shape == weights.shape
     assert np.allclose(extents, np.broadcast_to(want[:, None], extents.shape))
 
 
@@ -524,3 +525,79 @@ def test_a_model_with_a_nugget_saves_and_opens(tmp_path):
     assert back.likelihoods[0].nugget_range == 3.0
     assert np.allclose(back.likelihoods[0]._nugget(), 0.15)
     assert back.data.support is not None
+
+
+# --------------------------------------------------------------------------- #
+# predicting blocks through their support (stage 6)
+# --------------------------------------------------------------------------- #
+def _blocks():
+    return geoml.data.Blocks2D([10, 10], [5, 4], [20, 20],
+                               discretization=[3, 3])
+
+
+def _fanned(model, target):
+    """The prediction the network gave before: each block fanned out into
+    its sub-blocks as points."""
+    model._reads_support = lambda: False
+    try:
+        model.predict(target, n_sim=8)
+    finally:
+        del model._reads_support
+
+
+def test_a_block_is_predicted_from_its_centre_and_support():
+    model = _supported_model()
+    model.train_full(3)
+    supported, fanned = _blocks(), _blocks()
+    model.predict(supported, n_sim=8)
+    _fanned(model, fanned)
+    a, b = supported.variables["v"], fanned.variables["v"]
+    # a support point's posterior mean is the point's, read through a ball
+    # of its sub-block's variance, so the block's latent mean is the
+    # fan-out's but for that smoothing; its realizations now carry the
+    # variance the support leaves inside the block given its mean
+    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    assert 0 < np.max(np.abs(diff)) < 2e-3
+    sims = np.asarray(a.simulations)
+    assert sims.shape == (20, 8) and np.all(np.isfinite(sims))
+    assert np.all(np.asarray(a.dispersion.values) > 0)
+
+
+def test_a_blocks_answer_does_not_depend_on_its_batch():
+    model = _supported_model()
+    whole, parts = _blocks(), _blocks()
+    model.predict(whole, n_sim=4)
+    keep = np.zeros(whole.n_data, dtype=bool)
+    keep[[1, 7, 13]] = True
+    model.predict(parts, n_sim=4, where=keep)
+    assert np.allclose(np.asarray(whole.variables["v"].simulations)[keep],
+                       np.asarray(parts.variables["v"].simulations)[keep])
+
+
+def test_a_network_that_cannot_read_a_support_fans_blocks_out():
+    geoml.set_seed(0)
+    data = _supported_model().data
+    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
+                                                             seed=0),
+                             transform=geoml.transform.Isotropic(25.0))
+    first = latent.BasicGP(root, size=1)
+    leaf = latent.BasicGP(latent.Concatenate(root, first), size=1)
+    model = geoml.models.VGPNetwork(
+        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+    assert not model._reads_support()
+    blocks = _blocks()
+    model.predict(blocks, n_sim=2)
+    assert np.all(np.isfinite(np.asarray(blocks.variables["v"].simulations)))
+
+
+def test_points_holding_a_support_are_predicted_over_it():
+    model = _supported_model()
+    target = _points(6)
+    target.set_support(np.zeros((6, 3, 2)) + [[[-4, 0], [0, 0], [4, 0]]])
+    model.predict(target, n_sim=3)
+    assert np.all(np.isfinite(np.asarray(target.variables["v"].simulations)))
+    uneven = _points(6)
+    uneven.set_support(np.zeros((6, 2, 2)), [[0.25, 0.75]] * 6)
+    with pytest.raises(NotImplementedError, match="unequal weights"):
+        model.predict(uneven, n_sim=3)

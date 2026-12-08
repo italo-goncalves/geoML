@@ -622,6 +622,9 @@ def test_refinement_by_expert():
                                        prediction_batch_size=200,
                                        expert_weights="variance"))
     model.train_full(max_iter=10)
+    # slots cannot read a block's support yet (roadmap), so the by-expert
+    # refinement fans the blocks out; the plain one is held to the same route
+    model._reads_support = lambda: False
     blocks = geoml.data.BlockSet3D([0, 0, 0], [4, 4, 4], [20.0] * 3,
                                    discretization=(2, 2, 2), max_levels=2)
     a = geoml.models.refine(model, blocks, n_sim=4)

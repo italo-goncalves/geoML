@@ -148,7 +148,9 @@ def test_the_simulations_follow_the_model_seed():
 
 
 def test_the_blocks_still_average_their_sub_blocks():
-    """Aggregation is unchanged: a block is the mean of its sub-blocks."""
+    """Aggregation is unchanged: a block is the mean of its sub-blocks --
+    each read now as a ball of its sub-block's variance rather than a bare
+    point, which smooths it a little (`docs/support.md`)."""
     model = _model()
     blocks = _blocks()
     model.options.prediction_batch_size = 10 ** 9
@@ -162,14 +164,18 @@ def test_the_blocks_still_average_their_sub_blocks():
 
     k = int(np.prod(blocks.discretization))
     assert np.allclose(mean, sub.reshape(blocks.n_data, k).mean(axis=1),
-                       atol=1e-8)
+                       rtol=0.02, atol=1e-4)
 
 
 # --------------------------------------------------------------------------- #
 # within-block dispersion
 # --------------------------------------------------------------------------- #
-def _dispersed(model, n_sim=8, discretization=(3, 3)):
+def _dispersed(model, n_sim=8, discretization=(3, 3), fanned=False):
     """A block model, and its own sub-blocks predicted as points.
+
+    `fanned` predicts the blocks as a network that reads no support does,
+    each fanned out into its sub-blocks as points, whose realizations are
+    then exactly the points' own.
 
     With the noise on, as it is by default: the two paths see the same field,
     because integrating the noise out is a deterministic function of the
@@ -180,7 +186,12 @@ def _dispersed(model, n_sim=8, discretization=(3, 3)):
     """
     blocks = _blocks(discretization)
     model.options.prediction_batch_size = 10 ** 9
-    model.predict(blocks, n_sim=n_sim)
+    if fanned:
+        model._reads_support = lambda: False
+    try:
+        model.predict(blocks, n_sim=n_sim)
+    finally:
+        model.__dict__.pop("_reads_support", None)
 
     points = geoml.data.PointData.from_array(
         blocks.get_batched_coordinates(np.arange(blocks.n_data))[0])
@@ -193,9 +204,11 @@ def _dispersed(model, n_sim=8, discretization=(3, 3)):
 
 def test_the_dispersion_is_the_spread_of_the_sub_blocks():
     """What the column claims: the variance over a block's own sub-blocks,
-    averaged over realizations."""
+    averaged over realizations. Checked on the fan-out, where the
+    sub-blocks' realizations can be had as points; a support's are drawn
+    inside the block given its mean and cannot."""
     model = _model()
-    blocks, grouped = _dispersed(model)
+    blocks, grouped = _dispersed(model, fanned=True)
 
     # the block value being the mean of its sub-blocks is what says both
     # predictions saw the same field; without it the comparison below proves

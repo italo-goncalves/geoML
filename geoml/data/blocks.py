@@ -116,7 +116,8 @@ def _fanned_support(blocks, index, sides):
     centres = _np.asarray(blocks.coordinates[index], dtype=float)
     offsets = coords.reshape(n, m, -1) - centres[:, None, :]
     weights = _np.full([n, m], 1.0 / m)
-    extents = _np.repeat(_np.min(sides, axis=1)[:, None] ** 2 / 12, m, axis=1)
+    extents = _np.broadcast_to(_np.min(sides, axis=1)[:, None] ** 2 / 12,
+                               (n, m)).copy()
     return offsets, weights, extents
 
 

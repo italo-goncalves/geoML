@@ -2859,8 +2859,10 @@ class _GPNode(_FunctionalLatentVariable):
         normals are keyed by its location, so a support's realizations do
         not depend on its batch. `[size, n * m, n_sim]`."""
         mu_pt, mu_s, gap, r, chol, w, coords = self._support_state
+        # r [size, n, m], chol [size, n, m, m]: the posterior among the
+        # support's points, per output
         size = self.size
-        n, m = _tf.shape(w)[0], int(w.shape[1])
+        n, m = _tf.shape(w)[0], _tf.shape(w)[1]
         with _tf.name_scope("gp_support_simulation"):
             u = self._row_draws(n_sim, seed)                   # [size, n, S]
             if not _MARGINAL_DRAWS:
@@ -2869,14 +2871,18 @@ class _GPNode(_FunctionalLatentVariable):
                 noise = _tf.reshape(_location_normals(
                     coords, size * n_sim, seed, "%s/support-gap" % self.name),
                     [-1, size, n_sim])
-                u = u + _tf.sqrt(_tf.maximum(gap, 0.0))[:, :, None]                     * _tf.transpose(noise, [1, 0, 2])
+                u = u + _tf.sqrt(_tf.maximum(gap, 0.0))[:, :, None] \
+                    * _tf.transpose(noise, [1, 0, 2])
             eps = _tf.reshape(_location_normals(
                 coords, size * m * n_sim, seed, "%s/support" % self.name),
                 [-1, size, m, n_sim])                          # [n, s, m, S]
-            f = _tf.einsum("npq,nsqk->nspk", chol, eps)
+            f = _tf.einsum("snpq,nsqk->nspk", chol, eps)
             f_s = _tf.einsum("nm,nsmk->nsk", w, f)
-            v = f - r[:, None, :, None] * f_s[:, :, None, :]
-            z = mu_pt[:, :, :, None]                 + r[None, :, :, None] * (u - mu_s[:, :, None])[:, :, None, :]                 + _tf.transpose(v, [1, 0, 2, 3])
+            v = f - _tf.transpose(r, [1, 0, 2])[:, :, :, None] \
+                * f_s[:, :, None, :]
+            z = mu_pt[:, :, :, None] \
+                + r[:, :, :, None] * (u - mu_s[:, :, None])[:, :, None, :] \
+                + _tf.transpose(v, [1, 0, 2, 3])
             return _tf.reshape(z, [size, n * m, n_sim])
 
     def _row_draws(self, n_sim, seed=(0, 0)):
@@ -3059,7 +3065,8 @@ class BasicInput(_RootLatentVariable):
             # variance along every coordinate
             n_dim = x.shape[1]
             x = _tf.reshape(x[:, None, :] + support.offsets, [-1, n_dim])
-            x_var = _tf.reshape(support.extents, [-1, 1])                 * _tf.ones_like(x)
+            x_var = _tf.reshape(support.extents, [-1, 1]) \
+                * _tf.ones_like(x)
             return self._propagate_uncertain(x, x_var, gap=False)
         if x_var is None:
             x_tr = self.transform(x - self.center)
@@ -3991,10 +3998,13 @@ class BasicGP(_GPNode):
         points' (each point a ball, read through the expected kernel), and
         its prior variance `k(S, S)` the weighted double sum over its
         points. A point's own value is then `mu_p + r_p (U - mu_S) + V_p`,
-        the variation inside the support following the prior given the
-        average (`docs/support.md`, D2), whose marginal is what is returned:
-        the point's posterior mean, and the variance
-        `k_pp - r_p² (k(S, S) - var_S)`. `_support_simulate` draws it.
+        the variation inside the support following the posterior given the
+        average (`docs/support.md`, D2): with `C` the posterior covariance
+        among the support's points, `k_pq - k_p S k_q` blended over the
+        experts as a variance is, `r = C w / w'C w` and `V` a draw of `C`
+        less what it says of the average (Matheron's rule). Its marginal is
+        what is returned: the point's posterior mean and variance.
+        `_support_simulate` draws it.
         """
         if _slots_of(self.root) is not None:
             raise NotImplementedError(
@@ -4010,8 +4020,9 @@ class BasicGP(_GPNode):
         with _tf.name_scope("gp_support"):
             x, ext = parent
             w = support.weights
-            m = int(support.size)
-            n = _tf.shape(w)[0]
+            # a graph traced for one count of support points serves another
+            # (`reduce_retracing` relaxes it), so the count is read at run time
+            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
             ids = _active_experts(self.root)
             ips, ipvs = self._parent_points(ids)
             # each point against the inducing points, then the support's
@@ -4047,13 +4058,24 @@ class BasicGP(_GPNode):
             mu_pt = _tf.reduce_sum(mu_pts * _tf.repeat(weights, m, axis=2),
                                    axis=0)
             mu_pt = _tf.reshape(mu_pt, [self.size, n, m])
-            r = k_ps / k_ss[:, None]                         # [n, m]
-            explained_s = _tf.maximum(k_ss[None, :] - w_var, 0.0)
-            seen = r[None] ** 2 * explained_s[:, :, None]    # [s, n, m]
-            var_pt = _tf.maximum(
-                _tf.linalg.diag_part(k_pq)[None] - seen, 0.0)
+            # what the inducing points explain among the support's points,
+            # blended as the variance is: the posterior covariance there is
+            # the prior's less it
+            held = _variance_weights(weights)               # [E, s, n]
+            seen_pq = _tf.add_n([
+                h[:, :, None, None] * _tf.einsum(
+                    "npj,sjk,nqk->snpq", _tf.reshape(k, [n, m, -1]), inv,
+                    _tf.reshape(k, [n, m, -1]))
+                for h, k, inv in zip(_tf.unstack(held, axis=0), k_pts,
+                                     self.cov_smooth_inv)])  # [s, n, m, m]
+            post = k_pq[None] - seen_pq
+            post_s = _tf.einsum("snpq,nq->snp", post, w)
+            r = post_s / _tf.maximum(
+                _tf.einsum("snp,np->sn", post_s, w), 1e-300)[:, :, None]
+            seen = _tf.linalg.diag_part(seen_pq)            # [s, n, m]
+            var_pt = _tf.maximum(_tf.linalg.diag_part(post), 0.0)
             chol = _tf.linalg.cholesky(
-                k_pq + self._SUPPORT_JITTER * _tf.eye(m, dtype=_tf.float64))
+                post + self._SUPPORT_JITTER * _tf.eye(m, dtype=_tf.float64))
 
             self._sim_state = (k_bar, mu, weights)
             self._moment_state = (coords, w_mu, w_var)

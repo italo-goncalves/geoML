@@ -133,6 +133,10 @@ def test_a_refinement_names_itself_over_the_predictions_it_makes():
         options=geoml.models.GPOptions(verbose=False,
                                        prediction_batch_size=200))
     model.train_full(max_iter=3)
+    # the pass count below is a Monte Carlo fact of this three-iteration
+    # model at four realizations, recorded on the sub-block fan-out; the
+    # support route draws other normals and settles in fewer passes
+    model._reads_support = lambda: False
 
     blocks = geoml.data.BlockSet3D([0, 0, 0], [4, 4, 4], [20.0, 20.0, 20.0],
                                    discretization=(2, 2, 2), max_levels=2)

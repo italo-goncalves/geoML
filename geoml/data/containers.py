@@ -1608,6 +1608,11 @@ class PointData(_PointBased):
                 for store in self._support)
         return new_obj
 
+    @property
+    def rows_per_location(self):
+        # a support answers at each of its points, as a block's sub-blocks
+        return 1 if self._support is None else self._support[1].shape[1]
+
     def set_support(self, offsets, weights=None, extents=None):
         """
         Declares the support every row stands for.
