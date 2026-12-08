@@ -122,7 +122,8 @@ def test_as_float_skips_float32():
     # tensors and variables are cast as they are
     variable = tf.Variable(np.float64(1.7))
     assert gtf.as_float(variable).numpy() == 1.7
-    assert gtf.as_float(tf.constant(1.7, tf.float32)).numpy()         == np.float64(np.float32(1.7))
+    assert (gtf.as_float(tf.constant(1.7, tf.float32)).numpy()
+            == np.float64(np.float32(1.7)))
 
 
 def test_cutoffs_given_as_python_floats_stay_double():
