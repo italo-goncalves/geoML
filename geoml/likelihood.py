@@ -1094,6 +1094,22 @@ class _ContinuousLikelihood(_Likelihood):
                     _np.ones([1, self.size, 1]) * 1e-6,
                     _np.ones([1, self.size, 1]) * 10))
 
+    def _start_error_narrow(self):
+        """With a nugget declared, start the measurement error at a tenth of
+        its usual variance, each width parameter moved by the power it
+        carries the width with (`_WIDTH_PARAMETERS`).
+
+        At points the nugget and the error are one sum; only supports of
+        other sizes tell them apart, and the bound changes little along the
+        ridge between them. From an error as wide as the nugget, training
+        crept along it and stopped at half the planted nugget; from a
+        narrow error it reached the nugget (`docs/support.md`, stage 9)."""
+        if self.nugget_range is None:
+            return
+        for name, power in self._WIDTH_PARAMETERS.items():
+            parameter = self.parameters[name]
+            parameter.set_value(parameter.get_value() * 0.1 ** (power / 2))
+
     @property
     def data_size(self) -> int:
         return self.warping.size_in
@@ -1540,6 +1556,7 @@ class Gaussian(_ContinuousLikelihood):
                 _np.ones([1, self.size, 1]) * 10
             )
         )
+        self._start_error_narrow()
 
     def _make_distribution(self, loc):
         return _tfd.Normal(loc, _tf.sqrt(self.parameters["noise"].get_value()))
@@ -1575,6 +1592,7 @@ class Laplace(_ContinuousLikelihood):
                 _np.ones([1, self.size, 1]) * 10
             )
         )
+        self._start_error_narrow()
 
     def _make_distribution(self, loc):
         return _tfd.Laplace(loc, self.parameters["scale"].get_value())
@@ -1648,6 +1666,7 @@ class StudentT(_ContinuousLikelihood):
                 _np.ones([1, self.size, 1]) * 50.0
             )
         )
+        self._start_error_narrow()
 
     def _make_distribution(self, loc):
         return _tfd.StudentT(
@@ -1694,6 +1713,7 @@ class EpsilonInsensitive(_ContinuousLikelihood):
                 _np.ones([1, self.size, 1]) * 1e3
             )
         )
+        self._start_error_narrow()
 
     def _make_distribution(self, loc):
         return _gmp.EpsilonInsensitive(
@@ -1737,6 +1757,7 @@ class Huber(_ContinuousLikelihood):
                 _np.ones([1, self.size, 1]) * 1e-3,
                 _np.ones([1, self.size, 1]) * 10)
         )
+        self._start_error_narrow()
 
     def _make_distribution(self, loc):
         return _gmp.Huber(

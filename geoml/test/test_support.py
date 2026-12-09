@@ -462,6 +462,23 @@ def test_a_likelihood_without_a_nugget_registers_nothing_new():
     assert lik._nugget().shape == (1, 1, 1)
 
 
+@pytest.mark.parametrize("cls", [
+    geoml.likelihood.Gaussian, geoml.likelihood.Laplace,
+    geoml.likelihood.StudentT, geoml.likelihood.EpsilonInsensitive,
+    geoml.likelihood.Huber])
+def test_beside_a_nugget_the_measurement_error_starts_narrow(cls):
+    # a tenth of the variance: each width moved by the power it carries
+    plain = cls(geoml.warping.ZScore(1))
+    narrow = cls(geoml.warping.ZScore(1), nugget=0.1, nugget_range=1.0)
+    for name, power in cls._WIDTH_PARAMETERS.items():
+        ratio = narrow.parameters[name].get_value() \
+            / plain.parameters[name].get_value()
+        np.testing.assert_allclose(ratio, 0.1 ** (power / 2))
+    for name in set(plain.parameters) - set(cls._WIDTH_PARAMETERS):
+        np.testing.assert_array_equal(narrow.parameters[name].get_value(),
+                                      plain.parameters[name].get_value())
+
+
 def test_the_nugget_field_has_its_covariance_among_a_supports_points():
     lik = geoml.likelihood.Gaussian(geoml.warping.ZScore(1), nugget=0.3,
                                     nugget_range=2.0)
@@ -578,6 +595,9 @@ def test_a_point_prediction_integrates_the_nugget_into_the_value():
     with_nugget = geoml.likelihood.Gaussian(
         geoml.warping.Log(1), nugget=0.4, nugget_range=1.0)
     plain = geoml.likelihood.Gaussian(geoml.warping.Log(1))
+    # the same measurement error, which starts narrower beside a nugget
+    plain.parameters["noise"].set_value(
+        with_nugget.parameters["noise"].get_value())
     got = with_nugget.predict(mu, mu, sims, mu)
     want = plain.predict(mu, mu, sims, mu,
                          jitter=tf.fill([5, 1], tf.constant(0.4, tf.float64)))
@@ -592,6 +612,9 @@ def test_a_blocks_dispersion_holds_the_nugget_inside_its_points():
     with_nugget = geoml.likelihood.Gaussian(
         geoml.warping.Log(1), nugget=0.4, nugget_range=1.0)
     plain = geoml.likelihood.Gaussian(geoml.warping.Log(1))
+    # the same measurement error, which starts narrower beside a nugget
+    plain.parameters["noise"].set_value(
+        with_nugget.parameters["noise"].get_value())
     got = with_nugget.predict(mu, mu, sims, mu, n_splits=2)
     want = plain.predict(mu, mu, sims, mu, n_splits=2,
                          jitter=tf.fill([4, 1], tf.constant(0.4, tf.float64)))

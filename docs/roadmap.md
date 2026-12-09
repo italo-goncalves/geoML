@@ -36,13 +36,14 @@ stages, the first a numerical study of how to cut a support.
 answers a support point by point, so every operation above it acts point
 by point and the likelihood averages the realizations; nothing refuses.
 
-**M — A block's dispersion reads the nugget at half** (from the support
-gate, G4, 2026-12-08). The trained nugget came out at 0.219 against a
-planted 0.443 (G3, a factor of two), and through a log grade's
-back-transform that leaves a block's `dispersion` at a third of the
-ground's. Four antithetic pairs instead of one moved it to 0.226, so the
-pair's scatter is not why. Untried: the ball approximation of a sub-block
-(an extent per point), more iterations, other seeds.
+**Done — A block's dispersion reads the nugget at half** (from the
+support gate, G4, 2026-12-08; stage 9 of `docs/support.md`). The start:
+at a point the nugget and the measurement error are one sum, and from an
+error as wide as the nugget training crept along the ridge between them
+(half at 500 iterations, seven tenths at 5000, while the exact likelihood
+and Titsias's bound recover the planted value). Beside a nugget the error
+now starts at a tenth of its usual variance: 0.83 to 0.98 of the nugget on
+three seeds, a median block's dispersion at the ground's.
 
 **S — `CensoredSimplex` with a nugget** (from the support build). Its
 integrals gather one noise variance per part; the nugget reaches a row as
@@ -2903,6 +2904,20 @@ fold, which say whether the rare categories are found or only over-called.
 The theme is measured rather than assumed: **training does not leave the
 basin it starts in**, so where a start can be computed rather than guessed,
 it should be.
+
+**M — The bound prefers a basin that covers 0.7 of a 90% interval**
+(from stage 9 of `docs/support.md`, 2026-12-08). On the support gate's
+grade (`BoxCox -> ZScore`, a Gaussian noise, 80 inducing points), training
+past 500 iterations settles where the ZScore's scale is small -- the
+smooth field's variance a third of the truth -- and the blocks' 90%
+interval covers 0.65 to 0.74, with or without supports and a nugget (the
+points arm falls from 0.86 to 0.71 between 500 and 2000 iterations).
+Started from a narrow measurement error, the same model lands where the
+scale is right, covers 0.85 to 0.89 and scores better on two seeds of
+three, at a bound 22 to 33 nats lower. Untried: whether the ZScore's
+scale and the GP's unit prior variance trade along a ridge of their own
+(an amplitude on the GP, the scale fixed at its start), and whether it
+shows outside this synthetic ground.
 
 **M — Gradient-free training experiments.** Closed against three conditions
 in 2026-09-03 (see below) and kept here only for the part that survived: the

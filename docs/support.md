@@ -352,6 +352,71 @@ shares) where the noise is, within 2e-3 nats of brute force on a Laplace
 noise either way. Four pairs instead of one moved the nugget from 0.219 to
 0.226: the remaining shortfall is not the pair's scatter.
 
+**Why the nugget trained to half (stage 9, 8 December 2026).** The grade
+arm with one thing changed at a time (`docs/benchmarks/support_nugget.py`;
+the exact references in `support_nugget_exact.py`). The ratio is the
+trained nugget over the planted one, both in the model's latent units.
+
+| Changed | Ratio | Noise (planted) | Bound | 90% |
+|---|---|---|---|---|
+| nothing, 500 iterations (the gate) | 0.49 | 0.114 (0.015) | 14.0 | 0.84 |
+| 2000 iterations | 0.70 | 0.066 (0.022) | 53.4 | 0.74 |
+| 5000 iterations | 0.72 | 0.058 (0.023) | 55.6 | 0.74 |
+| seeds 1 and 2, 500 iterations | 0.54, 0.47 | 0.12, 0.10 | | |
+| blocks cut into 64 points, not 16 balls | 0.50 | 0.112 | 15.6 | 0.84 |
+| 30 / 200 inducing points, 2000 | 0.67 / 0.71 | 0.098 / 0.047 | | |
+| error 0.05 / 0.3, 2000 | 0.68 / 0.74 | | | |
+| planted 0.1 / 0.6, 2000 | 0.75 / 0.68 | | | |
+| `nugget_range` 0.5 / 2 (planted 1), 2000 | 0.77 / 0.53 | | | |
+| the ground on a linear scale, 2000 | 0.78 | 0.060 (0.022) | -146.6 | 0.73 |
+| linear, nugget and error fixed at the truth | -- | -- | **-136.7** | 0.73 |
+| linear, the nugget started at 1.0 | 0.94 | 0.022 (0.027) | **-135.5** | 0.71 |
+| the nugget started at 1.0, 2000 | 0.82 | 0.032 (0.025) | 60.1 | 0.72 |
+| the error started at 0.01, 2000 | 0.83 | 0.023 (0.009) | 37.7 | 0.85 |
+
+What it is not. The nugget's variance on each kind of support, `w'Cw`, is
+the planted field's dense average to 2% (points 1, segments 4 and 16 long
+0.50 and 0.15, blocks 0.08), and cutting the blocks into 64 points instead
+of 16 balls moves nothing. Neither the warping nor the pair: on a linear
+scale, where the pair and the ratio are exact, the ratio is the same. Nor
+the sparse approximation: with every parameter maximized, the exact
+marginal likelihood of the linear ground recovers the nugget (0.285 and
+0.288 against 0.3, seeds 0 and 1; 5 nats down at 0.2 and 0.4), and so do
+Titsias's collapsed bound on the model's 80 inducing points and the exact
+likelihood with the nugget on each row alone, as the likelihood takes it
+(both 0.309). Inducing counts from 30 to 200 do not move it either.
+
+What it is: **the start.** At a point the nugget and the error are one
+sum, and only the rows of other sizes tell them apart, so the bound changes
+slowly along the ridge between them. From an error as wide as the nugget
+(both at 0.1) training spends the first hundreds of iterations growing the
+sum and then creeps along the ridge: half the nugget at 500 iterations,
+seven tenths at 5000. Held at the truth, the bound is 10 nats above where
+the free run stopped; started from the other side, the free run reaches the
+truth (0.94, the error 0.8 of its own). **The fix: beside a nugget, the
+measurement error starts at a tenth of its usual variance**
+(`_ContinuousLikelihood._start_error_narrow`, each width parameter moved by
+the power it carries the width with). Over seeds 0, 1 and 2 at 2000
+iterations it gives 0.83, 0.98 and 0.97 of the nugget, coverage 0.85,
+0.87 and 0.89, and a block's dispersion at the ground's in the median block
+(ratios 0.97, 0.96, 1.23); the error comes out 2.7 to 3.7 times its
+planted value, the price of the basin it lands in (below).
+
+**G4 reads a mean over lognormal blocks.** With the nugget right, the
+median block's dispersion is the ground's (1.04 with the nugget held at
+the planted value), while the mean over blocks stays short (0.31 against
+0.57): it is carried by the few high-grade blocks, where the prediction
+itself is shrunk. The criterion is left as written.
+
+**The other basin, which the bound prefers.** Started from a wide error or
+a large nugget, the model settles where the ZScore's scale is small (the
+smooth field's variance a third of what it is) and the blocks' 90% interval
+covers 0.65 to 0.74; started from a narrow error, where the scale is right
+and the coverage 0.85 to 0.89, with better rmse and CRPS on two seeds of
+three -- and a bound 22 to 33 nats lower. The points arm, which has no
+nugget, falls to the same coverage (0.71) between 500 and 2000 iterations,
+so this is not the supports' doing: it is on the roadmap.
+
 ## Stages
 
 0. The cutting study.

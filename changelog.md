@@ -131,10 +131,14 @@ quadrature otherwise), trained only where the data hold supports of more
 than one size and held with a warning where they do not. In a prediction
 it is ground: it goes into the value and a block's `dispersion`, and
 `noise_variance` is the measurement error alone. `CensoredSimplex` takes
-no nugget yet. Measured on the support gate (synthetic, points, segments
-and blocks mixed): block rmse 4% and CRPS 10% better than training at the
-centroids, the nugget recovered to a factor of two, a block's dispersion
-still a third of the ground's (roadmap).
+no nugget yet. Beside a nugget the measurement error starts at a tenth of
+its usual variance: at points the two are one sum, and from an error as
+wide as the nugget training crept along the ridge between them and stopped
+at half the nugget. Measured on the support gate (synthetic, points,
+segments and blocks mixed, 2000 iterations): block rmse 15% and CRPS 19%
+better than training at the centroids, 90% coverage 0.85 against 0.71, the
+nugget 0.83 of the planted one, a block's dispersion 0.69 of the ground's
+(the median block's at it).
 * **The catalogue lists `train_sem`** under `fit.train`, and each
 likelihood says what it does with it (`train_sem`: `never`, `when_mixing`,
 or `only_when_mixing` for `CensoredSimplex`).
