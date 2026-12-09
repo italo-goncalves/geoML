@@ -788,6 +788,9 @@ def _conditioned_builds():
                 lk.EpsilonInsensitive, lk.Huber):
         for nugget in ({}, {"nugget": 0.1, "nugget_range": 1.0}):
             builds.append((cls, (), nugget, {}))
+    simplex = wp.ChainedWarping(wp.PowerSimplex(3, alpha=0.5), wp.ZScore(3))
+    for nugget in ({}, {"nugget": 0.1, "nugget_range": 1.0}):
+        builds.append((lk.CensoredSimplex, (simplex,), nugget, {}))
     for spec in (_SIMPLEX_MAP, _THRESHOLD_MAP):
         builds.append((lk.CategoryMapIndicator, (spec,), {},
                        {"branch_kind": {spec["kind"]}}))
@@ -905,7 +908,10 @@ def _start_calls():
         (kr.RationalQuadratic, (), {"scale": 2.0})] + [
         (cls, (), {"nugget": 0.3, "nugget_range": 2.0})
         for cls in (lk.Gaussian, lk.Laplace, lk.Gamma, lk.StudentT,
-                    lk.EpsilonInsensitive, lk.Huber)]
+                    lk.EpsilonInsensitive, lk.Huber)] + [
+        (lk.CensoredSimplex, (wp.ChainedWarping(
+            wp.PowerSimplex(3, alpha=0.5), wp.ZScore(3)),),
+         {"nugget": 0.3, "nugget_range": 2.0})]
 
 
 def test_a_parameter_starts_from_the_argument_it_names(built):

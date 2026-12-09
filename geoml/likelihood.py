@@ -4009,6 +4009,10 @@ class CensoredSimplex(Gaussian):
         positive parts among the missing ones are integrated by 1024 Sobol
         points, within about 3e-3, at a cost that grows quickly with
         them.
+    nugget, nugget_range
+        As in `Gaussian`. The nugget's variance on a row's latent is added
+        to the noise's, part by part: both are Gaussian on the links' side,
+        so every integral above takes the sum as its noise, exactly.
 
     Raises
     ------
@@ -4065,10 +4069,9 @@ class CensoredSimplex(Gaussian):
     _SEM_ONLY_WHEN_MIXING = True
 
     def __init__(self, warping: "_warp._Warping", sharpness: int = 1,
-                 max_hidden: int = 3):
-        # no nugget: its integrals gather one noise per part, and a nugget
-        # is integrated as a noise per row (`row_latent`; roadmap)
-        super().__init__(warping, sharpness)
+                 max_hidden: int = 3, nugget: "float | None" = None,
+                 nugget_range: "float | None" = None):
+        super().__init__(warping, sharpness, nugget, nugget_range)
         self._simplex, self._links = _simplex_and_links(warping)
         self.max_hidden = int(max_hidden)
         self._rule = _censored.Rule()
@@ -4155,7 +4158,7 @@ class CensoredSimplex(Gaussian):
                                  dtype=float)
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
-                latent_gaussian=True, **kwargs):
+                latent_gaussian=True, nugget_variance=None, **kwargs):
         if self._completed:
             # the M-step of stochastic EM: `y` holds completed latent rows,
             # a Gaussian's measurements under the links alone
@@ -4164,7 +4167,8 @@ class CensoredSimplex(Gaussian):
             try:
                 return Gaussian.log_lik(
                     self, mu, var, y, has_value, samples,
-                    latent_gaussian=latent_gaussian)
+                    latent_gaussian=latent_gaussian,
+                    nugget_variance=nugget_variance)
             finally:
                 self.warping = full
         if self._mixes:
@@ -4176,8 +4180,11 @@ class CensoredSimplex(Gaussian):
                 "CensoredSimplex trains on the latent realizations, which "
                 "the model hands over; none were given")
         self.warping.refresh()
-        noise_sd = _tf.sqrt(_tf.reshape(
-            self.parameters["noise"].get_value(), [-1]))
+        noise = _tf.reshape(self.parameters["noise"].get_value(), [1, -1])
+        if nugget_variance is not None:
+            # a noise per row: the nugget left on the row's latent, added
+            noise = noise + nugget_variance
+        noise_sd = _tf.sqrt(noise)
         out, _ = _censored.log_likelihood(
             y, has_value > 0.5, samples, noise_sd,
             _censored.Simplex(self._simplex),
@@ -4293,7 +4300,8 @@ _SHIFTS = {"name": "bias", "start": None,
 _NUGGET = {"name": "nugget",
            "exists_when": {"argument": "nugget", "differs": None}}
 for _class, _trained in (
-        (Gaussian, ["noise", _NUGGET]), (CensoredSimplex, ["noise"]),
+        (Gaussian, ["noise", _NUGGET]),
+        (CensoredSimplex, ["noise", _NUGGET]),
         (Laplace, ["scale", _NUGGET]), (Gamma, ["mean_alpha", _NUGGET]),
         (StudentT, ["scale", "df", _NUGGET]),
         (EpsilonInsensitive, ["epsilon", "c_rate", _NUGGET]),

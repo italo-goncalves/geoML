@@ -19,7 +19,8 @@ Two variables, each scored on its own model:
   `ZScore`.
 
 Arms: ``support`` reads every sample's support and, for the grade,
-declares a nugget of range 1 (`CensoredSimplex` takes none yet); ``points`` puts each sample at its centroid with no nugget, the
+declares a nugget of range 1, as the parts arm does since stage 15;
+``points`` puts each sample at its centroid with no nugget, the
 model before supports. Scored on the 10 x 10 blocks of the square
 (`Blocks2D`, 4 x 4 sub-blocks), against the ground's block averages:
 rmse, the CRPS of the realizations, the coverage of their 90% interval;
@@ -37,7 +38,9 @@ G3. The trained nugget within a factor of two of the planted one, both in
 G4. The support arm's mean `dispersion` within a factor of two of the
     ground's mean within-block variance.
 
-Usage:  python docs/benchmarks/support_gate.py [iterations] [seed]
+Usage:  python docs/benchmarks/support_gate.py [iterations] [seed] [kind]
+
+`kind` runs the grade or the parts alone; both by default.
 """
 import os
 import sys
@@ -158,8 +161,8 @@ def fit(name, kind, centres, values, support, censoring, iterations, seed):
         size = D
         chain = wp.ChainedWarping(wp.PowerSimplex(D, alpha=1.0),
                                   wp.ZScore(D))
-        # no nugget: CensoredSimplex does not take one yet
-        likelihood = lk.CensoredSimplex(chain)
+        nugget = dict(nugget=0.1, nugget_range=NUGGET_RANGE)             if name == "support" else {}
+        likelihood = lk.CensoredSimplex(chain, **nugget)
     if name == "support":
         point.set_support(*support)
     gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
@@ -200,6 +203,7 @@ def scores(model, kind, truth):
 def main():
     iterations = int(sys.argv[1]) if len(sys.argv) > 1 else 500
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    only = sys.argv[3] if len(sys.argv) > 3 else None
     rng = np.random.default_rng(1000 + seed)
     grade, parts = ground(seed)
     centres, dense, offsets, weights, extents = supports(rng, 100)
@@ -219,6 +223,8 @@ def main():
     truth_c, _ = block_truth(blocks, parts)
 
     for kind, values, truth in (("grade", g, truth_g), ("parts", c, truth_c)):
+        if only is not None and kind != only:
+            continue
         print(kind, flush=True)
         for name in ("points", "support"):
             model, spent = fit(name, kind, centres, values, support,
@@ -245,8 +251,16 @@ def main():
                         .get_value())[0])
                     line += (f" (planted {NUGGET / sd ** 2:.4f} at "
                              f"Box-Cox {exponent:.2f})")
+                else:
+                    # the planted nugget is on the parts' latent before
+                    # the ZScore, one variance for every part
+                    sd = np.ravel(lik.warping.warpings[1]
+                                  .parameters["std"].get_value())
+                    line += f" (planted {np.round(NUGGET / sd ** 2, 4)})"
             print(line, flush=True)
 
+    if only == "parts":
+        return
     # G3's second half: on points alone the nugget is held
     keep = weights[:, 1] == 0
     point = geoml.data.PointData.from_array(centres[keep], ["x", "y"])

@@ -189,6 +189,46 @@ def test_a_save_keeps_the_likelihood(trained, tmp_path):
                                before, rtol=1e-10)
 
 
+def test_a_nuggets_variance_is_scored_as_noise(trained):
+    # the nugget's variance on a row is added to the noise's, part by part
+    _, model, _, _ = trained
+    y, has_value = model.y[:20], model.has_value[:20]
+    samples = tf.constant(np.random.default_rng(7).normal(
+        0.0, 1.0, (20, D, 3)), tf.float64)
+    lik = model.likelihoods[0]
+    noise = lik.parameters["noise"].get_value().numpy()
+    extra = np.full([20, D], 0.07)
+    got = lik.log_lik(None, None, tf.constant(y), tf.constant(has_value),
+                      samples=samples, nugget_variance=tf.constant(extra))
+    lik.parameters["noise"].set_value(noise + 0.07)
+    try:
+        want = lik.log_lik(None, None, tf.constant(y),
+                           tf.constant(has_value), samples=samples)
+    finally:
+        lik.parameters["noise"].set_value(noise)
+    assert float(got) == pytest.approx(float(want), rel=1e-12)
+
+
+def test_a_nugget_trains_predicts_and_saves(tmp_path):
+    coords, x = _fractions(50, 8)
+    x[:4, 1] = np.nan
+    point, model = _model(x, coords, _censored(nugget=0.1,
+                                               nugget_range=5.0))
+    model.train_full(max_iter=5)
+    assert np.isfinite(model.training_log).all()
+    query = geoml.data.PointData.from_array(
+        np.random.default_rng(9).uniform(0.0, 100.0, (8, 2)), ["x", "y"])
+    model.predict(query, n_sim=4)
+    before = np.asarray(query.values("m/a/prediction"), dtype=float).copy()
+    assert np.isfinite(before).all()
+    persistence.save_model(model, tmp_path / "model")
+    restored = persistence.load_model(tmp_path / "model")
+    assert restored.likelihoods[0]._nugget() is not None
+    restored.predict(query, n_sim=4)
+    np.testing.assert_allclose(np.asarray(query.values("m/a/prediction")),
+                               before, rtol=1e-10)
+
+
 @pytest.mark.parametrize("method", ["train_full", "train_svi",
                                     "train_by_expert"])
 def test_a_step_out_of_memory_names_what_to_make_smaller(method,

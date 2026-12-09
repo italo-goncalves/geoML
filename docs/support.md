@@ -176,7 +176,7 @@ How the nugget meets each likelihood:
 | Continuous families | Extra latent variance at a point, integrated by the existing quadrature against any family (a Gaussian convolved with the family); inside the draws on a support. |
 | `Mixture` (contamination) | Ground, so it stays in the value even where a component is declared contamination; only the measurement part is replaced. |
 | `LikelihoodMixture` | One `nugget` per population, as each has its own noise. |
-| `CensoredSimplex`, `PowerSimplex` | Planned in each support point's draw, before the back-map and the closure. As built `CensoredSimplex` takes no nugget: its integrals gather one noise per part, and the nugget is integrated as a noise per row (roadmap). Supports it reads. |
+| `CensoredSimplex`, `PowerSimplex` | Planned in each support point's draw, before the back-map and the closure. Since stage 15 `CensoredSimplex` takes a nugget: its variance on a row's latent is added to the noise's, part by part, a noise per row the integrals read exactly. Supports it reads. |
 | Categorical | Not offered (D14). |
 | Predictions | The value integrates the nugget (ground); inside a block it goes to `dispersion`; `noise_variance` becomes the measurement error alone. |
 
@@ -704,6 +704,30 @@ decided), those two refusing a block model rather than fanning it out.
 15. **`CensoredSimplex` with a nugget.** A noise per row and part through
     its shift and part integrals (`stats/censored.py`); tested against brute
     force as its other rules are; the gate's parts arm then declares one.
+    *Built 9 December 2026.* `stats/censored.log_likelihood` takes a noise
+    per row and part (`(n, D)` beside the old `(D,)`), every integral
+    reading its row's own; `CensoredSimplex(nugget=, nugget_range=)` adds
+    the nugget's variance on the row to the noise, which is exact, both
+    being Gaussian on the links' side. Tests: mixed rows scored together
+    with a noise each against each alone (to 1e-9, all three link kinds);
+    the nugget's variance against the noise raised by it (1e-12); a nugget
+    model trains, predicts and saves. *Measured* (`support_gate.py 2000
+    SEED parts`), block scores of the parts:
+
+    | Seed | Points rmse / CRPS / cov | Support rmse / CRPS / cov | Nugget trained (planted, per part) |
+    |---|---|---|---|
+    | 0 | 0.0455 / 0.0218 / 0.70 | 0.0444 / 0.0214 / 0.84 | 0.20 0.21 0.21 0.19 (0.16 0.28 0.32 0.39) |
+    | 1 | 0.0426 / 0.0210 / 0.72 | 0.0399 / 0.0197 / 0.86 | 0.32 0.19 0.22 0.21 (0.20 0.29 0.32 0.02) |
+    | 2 | 0.0392 / 0.0192 / 0.69 | 0.0392 / 0.0195 / 0.81 | 0.24 0.22 0.24 0.20 (0.64 0.04 0.29 0.10) |
+
+    G2 passes on seeds 0 and 1 and misses on seed 2 by 1.6% (0.0207 against
+    0.0192 without the nugget); coverage moves from 0.70 to 0.84 on every
+    seed. The nugget trains to about the parts' mean planted variance on
+    each part alike: one nugget field is planted for all four parts, and
+    each part's planted share is that variance through its own ZScore, so
+    the spread between parts is the links', which the data do not separate.
+    The support arm costs ten times the points arm (2330 s against 230 s),
+    the censored integrals taken at every support point's realization.
 16. **Measurements over a support.** `measurement_samples` per support
     point, averaged as a row is; `predict_measurements`, the `pit_*` columns
     and `cross_validate`'s scores on a container holding a support;

@@ -139,7 +139,8 @@ quadrature otherwise), trained only where the data hold supports of more
 than one size and held with a warning where they do not. In a prediction
 it is ground: it goes into the value and a block's `dispersion`, and
 `noise_variance` is the measurement error alone. `CensoredSimplex` takes
-no nugget yet. Beside a nugget the measurement error starts at a tenth of
+one too, its variance on a row added to the noise's part by part, which
+its integrals read exactly as a noise per row. Beside a nugget the measurement error starts at a tenth of
 its usual variance: at points the two are one sum, and from an error as
 wide as the nugget training crept along the ridge between them and stopped
 at half the nugget. Measured on the support gate (synthetic, points,
