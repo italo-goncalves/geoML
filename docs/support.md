@@ -644,6 +644,57 @@ decided), those two refusing a block model rather than fanning it out.
     chapter 17's 2-D vein trained on its holes cut into pieces
     (`piece="auto"`) against the same holes as points, held-out score by
     hole; a walk network's blocks predicted through their support.
+    *Built 9 December 2026.* `GPWalk._support_propagate` walks each row's
+    centre (`_joint_propagate`, which now keeps each expert's Jacobian `a`
+    and the walk's ends in `_walk_parts`) and carries the points:
+    `end_p = end_c + a (h_p - h_c)`, a ball through `a` as a variance is,
+    the centre's walked variance as `within` for every pair of the row, the
+    centre's covariance with the field's inducing points for every point.
+    Its realizations are the centre's walked realization plus the shift of
+    the point's mean from the centre's (the experts' weights sum to one).
+    The walker must be certain at the points but for its balls (an input or
+    a transform of one); a walker carrying a covariance there is refused.
+    Under the marginal rule a walk refuses a support and its network fans
+    blocks out. Tests: the carried points against each point walked alone
+    fall as the square of the support's size (0.088, 0.024, 0.0065 at 2, 1
+    and 0.5 under a strong field); a walk network trains on supports and its
+    blocks match the fan-out and, by expert, the plain path to 1e-9.
+
+    *Measured* (`docs/benchmarks/support_walk.py`,
+    `support_walk_results.jsonl`). A category takes no support, so the vein
+    became a grade: the true ore indicator smoothed at 0.3 m, averaged
+    exactly over 1 m composites along `fold_drillholes.py`'s five holes,
+    with an error of 0.02; the network is that script's deep one under a
+    Gaussian likelihood, 500 iterations. The transport error in metres,
+    against a median walk of 0.53 m (largest 0.87 m), on a model trained to
+    `amp` 2.3:
+
+    | Interval | Median | 95% | Largest |
+    |---|---|---|---|
+    | 0.2 m | 0.0002 | 0.001 | 0.002 |
+    | 1 m | 0.003 | 0.018 | 0.037 |
+    | 2 m | 0.012 | 0.067 | 0.140 |
+    | 4 m | 0.044 | 0.261 | 0.427 |
+
+    Good at the vein's own sampling lengths, and quadratic past them: at
+    twice the reader's range the worst point is carried half as far as the
+    walk moves it, which is where pieces should be cut shorter. Held out
+    hole by hole, pieces (eight a composite) against centres, rmse / CRPS /
+    90% coverage of the composite's average:
+
+    | Hole | Pieces | Centres |
+    |---|---|---|
+    | 0 | 0.190 / 0.107 / 0.67 | 0.224 / 0.130 / 0.71 |
+    | 1 | 0.378 / 0.205 / 0.58 | 0.318 / 0.176 / 0.58 |
+    | 2 | 0.191 / 0.104 / 0.70 | 0.155 / 0.089 / 0.75 |
+    | 3 | 0.106 / 0.053 / 0.88 | 0.114 / 0.058 / 0.94 |
+    | 4 | 0.170 / 0.097 / 0.86 | 0.225 / 0.130 / 0.76 |
+    | mean | 0.207 / 0.113 / 0.74 | 0.207 / 0.117 / 0.75 |
+
+    A draw: composites half the reader's range change little, as stage 6
+    found for short supports; the pieces train the walk farther (`amp` 2.7
+    to 3.1 against 2.2 to 2.4). Both arms under-cover a held-out hole, a
+    property of the network on five holes, not of the support.
 14. **The fan-out removed.** Blocks go through their support everywhere;
     `UncertainInputGP` and `GradientConstrainedInput` refuse a block model;
     every test that pinned the fan-out moved to the support or deleted.

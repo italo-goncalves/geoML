@@ -967,3 +967,94 @@ def test_a_deep_networks_block_is_predicted_from_its_support():
                                    plain.values("v/" + column),
                                    rtol=1e-9, atol=1e-12, err_msg=column)
 
+
+# a walk on a support (stage 13, D19)
+# --------------------------------------------------------------------------- #
+def _walk_supported_model(support=None, n=60, seed=3, experts=1):
+    geoml.set_seed(seed)
+    rng = np.random.default_rng(seed)
+    data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
+    data.add_continuous_variable("v", np.sin(data.coordinates[:, 0] / 20)
+                                 + 0.1 * rng.normal(size=n))
+    if support is not None:
+        data.set_support(*support(n))
+    ip = geoml.data.inducing.from_kmeans(
+        data, 30 if experts == 1 else 15 * experts, seed=0)
+    if experts > 1:
+        ip = geoml.data.inducing.experts(ip, experts, seed=0)
+    root = latent.BasicInput(ip, transform=geoml.transform.Isotropic(40.0))
+    walk = latent.GPWalk(latent.BasicGP(root, size=2))
+    leaf = latent.BasicGP(walk, size=1, isotropic=True)
+    model = geoml.models.VGPNetwork(
+        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+    # a field that moves the points
+    field = walk.field
+    for i in range(root.n_experts):
+        field.parameters["alpha_white_%d" % i].set_value(
+            rng.normal(size=[2, root.n_ip[i], 1]))
+    walk.parameters["amp"].set_value(3.0)
+    return model, walk
+
+
+def test_a_walk_carries_a_support_from_its_centre_to_first_order():
+    """The support's points carried through the centre's Jacobian against
+    each point walked on its own: the error falls as the square of the
+    support's size."""
+    model, walk = _walk_supported_model()
+    n, m = 6, 4
+    centres = model.data.coordinates[:n]
+    shape = np.array([[-1, -1], [1, -0.5], [0.5, 1], [-0.5, 0.8]])
+    errors = []
+    for size in (2.0, 1.0, 0.5):
+        offsets = np.broadcast_to(shape * size, (n, m, 2)).copy()
+        supported = _Inputs(tf.constant(centres), support=_Support(
+            tf.constant(offsets),
+            tf.fill([n, m], tf.constant(1 / m, tf.float64)),
+            tf.zeros([n, m], tf.float64)))
+        each = _Inputs(tf.constant(
+            (centres[:, None, :] + offsets).reshape(-1, 2)))
+        with model._propagation(rows=n * m):
+            model._refresh(model.options.jitter)
+            carried = walk.propagate(supported)
+            walked = walk.propagate(each)
+        assert carried.experts[0].within is not None
+        errors.append(np.max(np.abs(np.asarray(carried[0])
+                                    - np.asarray(walked[0]))))
+        # the walk moves the points much farther than the error
+        moved = np.max(np.abs(np.asarray(walked[0]) - np.asarray(
+            model.leaves[0].parent.walker.propagate(each)[0])))
+        assert errors[-1] < 0.2 * moved
+    # quadratic: halving the support quarters the error
+    assert errors[1] < errors[0] / 3 and errors[2] < errors[1] / 3
+
+
+def test_a_walk_network_trains_on_supports():
+    model, _ = _walk_supported_model(_segments)
+    assert model._reads_support()
+    model.train_full(3)
+    model.train_svi(1)
+    assert np.all(np.isfinite(model.training_log))
+
+
+def test_a_walk_networks_block_is_predicted_from_its_support():
+    model, _ = _walk_supported_model()
+    supported, fanned = _blocks(), _blocks()
+    model.predict(supported, n_sim=8)
+    _fanned(model, fanned)
+    a, b = supported.variables["v"], fanned.variables["v"]
+    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    assert np.max(np.abs(diff)) < 2e-2
+    sims = np.asarray(a.simulations)
+    assert sims.shape == (20, 8) and np.all(np.isfinite(sims))
+    assert np.all(np.asarray(a.dispersion.values) > 0)
+    # by expert, every expert in the slots, the same answer
+    model, _ = _walk_supported_model(experts=3)
+    plain, slotted = _blocks(), _blocks()
+    model.predict(plain, n_sim=4)
+    model.predict_by_expert(slotted, n_sim=4, coverage=1.0)
+    for column in ("latent_mean", "latent_variance", "prediction"):
+        np.testing.assert_allclose(slotted.values("v/" + column),
+                                   plain.values("v/" + column),
+                                   rtol=1e-9, atol=1e-12, err_msg=column)
+

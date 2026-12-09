@@ -4018,14 +4018,8 @@ class BasicGP(_GPNode):
         row blended over its experts as a point is (D20).
         """
         slots = _slots_of(self.root)
-        walks = [p.name for p in self.get_unique_parents()
-                 if isinstance(p, GPWalk)]
-        if walks:
-            raise NotImplementedError(
-                "%s reads %s: a support through a walk is not available yet "
-                "(docs/support.md, D19)" % (self.name, ", ".join(walks)))
         deep = [p.name for p in self.get_unique_parents()
-                if isinstance(p, _GPNode)]
+                if isinstance(p, (_GPNode, GPWalk))]
         if deep and not _JOINT_PROPAGATION:
             raise NotImplementedError(
                 "%s reads %s on a support, which needs the joint propagation "
@@ -7208,12 +7202,13 @@ class GPWalk(_FunctionalLatentVariable):
         held_a = (self.slots_walk_a,) if slots is not None else self.walk_a
         held_h = (self.slots_walk_h,) if slots is not None else self.walk_h
         means, variances, covariances, start = [], [], [], []
-        gaps = []
+        gaps, jacobians = [], []
         walker_gap = self.walker._realization_gap
         for e, field, a_z, h_z in zip(chain, fields, held_a, held_h):
             mean, a, h, r, start_var = self._joint_walk(
                 e.mean, e.variance, e.covariance, field)
             means.append(mean)
+            jacobians.append(a)
             variances.append(self._walked_variance(a, h, r, e.variance))
             # the realizations walk the field's explained part from the
             # walker's realization: they leave out each point's own
@@ -7261,7 +7256,91 @@ class GPWalk(_FunctionalLatentVariable):
             if _wants_joint(self) else None
         self._sim_state = ("joint", weights)
         self._explained_var = _tf.zeros_like(w_var)
+        self._support_shift = None
+        # what a support's points are carried by from their row's centre
+        # (`_support_propagate`)
+        self._walk_parts = (
+            [e.mean for e in chain], means, jacobians, variances,
+            covariances or [None] * len(means), gaps, weights, walker[0])
         return _Moments(_tf.transpose(w_mean), _tf.transpose(w_var), experts)
+
+    def _support_propagate(self, inputs):
+        """The walk on a support (`docs/support.md`, D19): each row's
+        centre walked, its points carried from it through the walk's
+        Jacobian `a` -- `end_p = end_c + a (h_p - h_c)`, a point's ball
+        through `a` as a variance is -- exact to first order in the
+        support's size against the field's range, at one walker a row. The
+        walk's own uncertainty is the centre's and every point of the row
+        shares it (`within`); the balls are each point's own. The walker
+        must be certain at the points but for its balls: an input, or a
+        transform of one."""
+        support = inputs.support
+        m = _tf.shape(support.weights)[1]
+        self._joint_propagate(
+            _inputs._Inputs(inputs.x, inputs.uncertainty), None)
+        origins, ends, jacobians, variances, covariances, gaps, weights, \
+            centre_start = self._walk_parts
+        points = self.walker.propagate(inputs)
+        chain = _chain_of(points)
+        if chain is None:
+            chain = _held_by_all(self, points[0], points[1])
+        if any(e.covariance is not None or e.within is not None
+               for e in chain):
+            raise NotImplementedError(
+                "%s: a support is walked from its centre, which needs a "
+                "walker certain at the support's points (an input); %s is "
+                "not" % (self.name, self.walker.name))
+
+        def at_points(t, axis):
+            return _tf.repeat(t, m, axis=axis)
+
+        means, point_vars, point_gaps, experts = [], [], [], []
+        for e, origin, end, a, v, c, g in zip(chain, origins, ends, jacobians,
+                                              variances, covariances, gaps):
+            a_p = at_points(a, -3)                          # [..., N, d, d]
+            lead = _tf.shape(a_p)[:-1]
+            delta = _tf.broadcast_to(e.mean - at_points(origin, -2), lead)
+            mean = at_points(end, -2) \
+                + _tf.einsum("...nde,...ne->...nd", a_p, delta)
+            ball = 0.0 if e.variance is None else _tf.einsum(
+                "...nde,...ne->...nd", a_p ** 2,
+                _tf.broadcast_to(e.variance, lead))
+            means.append(mean)
+            point_vars.append(at_points(v, -2) + ball)
+            point_gaps.append(at_points(g, -2) + ball)
+            if _wants_joint(self):
+                shape = _tf.concat([_tf.shape(v)[:-1], [m, m],
+                                    _tf.shape(v)[-1:]], 0)
+                within = _tf.broadcast_to(v[..., :, None, None, :], shape)
+                experts.append(_Joint(
+                    mean, point_vars[-1],
+                    None if c is None else at_points(c, -3), within))
+        point_weights = at_points(weights, -1)
+        if _slots_of(self.root) is not None:
+            stacked_mean = _tf.transpose(means[0], [0, 2, 1])
+            stacked_var = _tf.transpose(point_vars[0], [0, 2, 1])
+            stacked_gap = _tf.transpose(point_gaps[0], [0, 2, 1])
+            centre_mean = _tf.transpose(ends[0], [0, 2, 1])
+        else:
+            stacked_mean = _tf.stack([_tf.transpose(x) for x in means], 0)
+            stacked_var = _tf.stack([_tf.transpose(x) for x in point_vars],
+                                    0)
+            stacked_gap = _tf.stack([_tf.transpose(x) for x in point_gaps],
+                                    0)
+            centre_mean = _tf.stack([_tf.transpose(x) for x in ends], 0)
+        w_mean = _tf.reduce_sum(stacked_mean * point_weights, axis=0)
+        held = _variance_weights(point_weights)
+        w_var = _tf.reduce_sum(stacked_var * held, axis=0)
+        self._realization_gap = _tf.reduce_sum(stacked_gap * held, axis=0)
+        self._explained_var = _tf.zeros_like(w_var)
+        # a realization at a point is its centre's, shifted as the mean is:
+        # the experts' weights sum to one, so the shift is the blend's
+        self._support_shift = (
+            weights, centre_start,
+            w_mean - at_points(_tf.reduce_sum(centre_mean * weights, 0), -1))
+        self._sim_state = ("joint", point_weights)
+        return _Moments(_tf.transpose(w_mean), _tf.transpose(w_var),
+                        tuple(experts) if experts else None)
 
     def _joint_refresh(self):
         """The inducing points walked along each expert's field: their means,
@@ -7314,11 +7393,21 @@ class GPWalk(_FunctionalLatentVariable):
         """Each realization walks a realization of the field -- the field's
         own normals, so that realization s of the walk rides realization s
         of the field -- from the walker's realization, and the experts are
-        blended as the moments are."""
+        blended as the moments are. On a support, each row's centre is
+        walked and its points take the centre's realization shifted as
+        their means are (`_support_propagate`)."""
         _, weights = self._swept()
         step = self.step * self.parameters["amp"].get_value()
         field = self.field
-        starts = _tf.transpose(self.walker.simulate(n_sim, seed), [2, 1, 0])
+        shift = getattr(self, "_support_shift", None)
+        if shift is not None:
+            weights, centre_start, shift = shift
+            starts = _tf.broadcast_to(
+                centre_start[None], _tf.concat([[n_sim],
+                                                _tf.shape(centre_start)], 0))
+        else:
+            starts = _tf.transpose(self.walker.simulate(n_sim, seed),
+                                   [2, 1, 0])
         slots = _slots_of(self.root)
         if slots is not None:
             u, _ = _slot_points(self.walker)
@@ -7385,7 +7474,11 @@ class GPWalk(_FunctionalLatentVariable):
         else:
             stacked = _tf.stack([_tf.transpose(e, [2, 1, 0]) for e in ends],
                                 axis=0)
-        return _tf.reduce_sum(stacked * weights[..., None], axis=0)
+        sims = _tf.reduce_sum(stacked * weights[..., None], axis=0)
+        if shift is not None:
+            m = _tf.shape(shift)[1] // _tf.shape(sims)[1]
+            sims = _tf.repeat(sims, m, axis=1) + shift[:, :, None]
+        return sims
 
     # bytes a realization of the walk holds per element of its `[n, m]`
     # kernel: the kernel, the distances and the expansion's terms
@@ -7432,8 +7525,15 @@ class GPWalk(_FunctionalLatentVariable):
             bias, _tf.float64), mask, step, ranges], n_chunks)
 
     def propagate(self, inputs):
+        support = getattr(inputs, "support", None)
         if _JOINT_PROPAGATION:
+            if support is not None:
+                return self._support_propagate(inputs)
             return self._joint_propagate(inputs, None)
+        if support is not None:
+            raise NotImplementedError(
+                "%s walks a support under the joint propagation only "
+                "(GPOptions(propagation='joint'))" % self.name)
         walker_mu, walker_var = self._walk(inputs)
         self._sim_state = (walker_mu, walker_var)
         self._explained_var = _tf.zeros_like(_tf.transpose(walker_var))

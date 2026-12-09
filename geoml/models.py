@@ -4988,7 +4988,7 @@ class VGPNetwork(_GPModel):
 
     def _reads_support(self):
         """Whether every GP node of the network averages its kernel over
-        a support (`docs/support.md`): not where a GP node reads a walk, nor
+        a support (`docs/support.md`): not where a GP node reads a walk or
         another GP node under the marginal rule, nor a node that takes no
         support."""
         network = _latent.network
@@ -5001,11 +5001,9 @@ class VGPNetwork(_GPModel):
             if type(node)._supported is network._GPNode._supported \
                     or isinstance(node, network.UncertainInputGP):
                 return False
-            parents = node.get_unique_parents()
-            if any(isinstance(p, network.GPWalk) for p in parents):
-                return False
-            if not joint and any(isinstance(p, network._GPNode)
-                                 for p in parents):
+            if not joint and any(
+                    isinstance(p, (network._GPNode, network.GPWalk))
+                    for p in node.get_unique_parents()):
                 return False
         return True
 

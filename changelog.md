@@ -120,12 +120,14 @@ and compositions train on intervals exactly as at a point; so does
 `train_by_expert`, each row riding with its support in the batch its
 centre drew. A GP node reading another GP node's output on a support
 reads its points as correlated inputs, the covariance among a row's points
-carried through every linear operation between them (under the joint
-propagation, the default). Blocks are predicted as one row each through
+carried through every linear operation between them, and a walk walks each
+row's centre and carries its points through the walk's Jacobian (first
+order in the support's size: 3 mm median at 1 m intervals on chapter 17's
+section, 4 cm at 4 m) -- both under the joint propagation, the default. Blocks are predicted as one row each through
 their support wherever every GP node can read one, by expert too
 (`predict_by_expert`, `refine(by_expert=True)`), a location going to the
-experts its centre needs; walks, a GP on a GP under the marginal rule and
-the uncertain-input nodes keep the sub-block fan-out. Block predictions move slightly: the
+experts its centre needs; a GP on a GP or a walk under the marginal rule
+and the uncertain-input nodes keep the sub-block fan-out. Block predictions move slightly: the
 value is an average over draws inside the block rather than over fixed
 sub-blocks (within 2% on the tests that pinned the fan-out).
 * **The nugget and the measurement error come apart** (opt-in). Until now

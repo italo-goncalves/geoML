@@ -1,0 +1,15 @@
+{"length": 0.2, "points": 3928, "error_median": 0.00021, "error_p95": 0.00102, "error_max": 0.00201, "moved_median": 0.5284, "moved_max": 0.8669}
+{"length": 1.0, "points": 784, "error_median": 0.00292, "error_p95": 0.01769, "error_max": 0.03658, "moved_median": 0.5279, "moved_max": 0.8669}
+{"length": 2.0, "points": 376, "error_median": 0.01152, "error_p95": 0.06656, "error_max": 0.13996, "moved_median": 0.5323, "moved_max": 0.8661}
+{"length": 4.0, "points": 184, "error_median": 0.04357, "error_p95": 0.26055, "error_max": 0.42709, "moved_median": 0.5311, "moved_max": 0.8665}
+{"mode": "transport", "iterations": 500, "amp": 2.307, "version": "0.10.20"}
+{"mode": "fold", "hole": 0, "arm": "support", "iterations": 500, "train": 77, "test": 21, "rmse": 0.19022, "crps": 0.10709, "coverage": 0.667, "bound": -18.15, "amp": 2.794, "seconds": 635.7, "version": "0.10.20"}
+{"mode": "fold", "hole": 0, "arm": "points", "iterations": 500, "train": 77, "test": 21, "rmse": 0.22383, "crps": 0.12969, "coverage": 0.714, "bound": -16.45, "amp": 2.309, "seconds": 625.1, "version": "0.10.20"}
+{"mode": "fold", "hole": 1, "arm": "support", "iterations": 500, "train": 79, "test": 19, "rmse": 0.37832, "crps": 0.20477, "coverage": 0.579, "bound": -13.43, "amp": 2.896, "seconds": 593.5, "version": "0.10.20"}
+{"mode": "fold", "hole": 1, "arm": "points", "iterations": 500, "train": 79, "test": 19, "rmse": 0.31788, "crps": 0.17606, "coverage": 0.579, "bound": -13.26, "amp": 2.358, "seconds": 630.1, "version": "0.10.20"}
+{"mode": "fold", "hole": 2, "arm": "support", "iterations": 500, "train": 78, "test": 20, "rmse": 0.1907, "crps": 0.10435, "coverage": 0.7, "bound": -16.2, "amp": 3.129, "seconds": 640.5, "version": "0.10.20"}
+{"mode": "fold", "hole": 2, "arm": "points", "iterations": 500, "train": 78, "test": 20, "rmse": 0.15501, "crps": 0.08857, "coverage": 0.75, "bound": -15.66, "amp": 2.359, "seconds": 526.1, "version": "0.10.20"}
+{"mode": "fold", "hole": 3, "arm": "support", "iterations": 500, "train": 81, "test": 17, "rmse": 0.10579, "crps": 0.05274, "coverage": 0.882, "bound": -20.85, "amp": 2.825, "seconds": 602.3, "version": "0.10.20"}
+{"mode": "fold", "hole": 3, "arm": "points", "iterations": 500, "train": 81, "test": 17, "rmse": 0.11402, "crps": 0.0576, "coverage": 0.941, "bound": -20.01, "amp": 2.309, "seconds": 593.1, "version": "0.10.20"}
+{"mode": "fold", "hole": 4, "arm": "support", "iterations": 500, "train": 77, "test": 21, "rmse": 0.17019, "crps": 0.09687, "coverage": 0.857, "bound": -15.6, "amp": 2.737, "seconds": 352.7, "version": "0.10.20"}
+{"mode": "fold", "hole": 4, "arm": "points", "iterations": 500, "train": 77, "test": 21, "rmse": 0.22539, "crps": 0.13021, "coverage": 0.762, "bound": -13.44, "amp": 2.224, "seconds": 370.6, "version": "0.10.20"}
