@@ -535,7 +535,9 @@ support against the parent's range), and drawing the parent's realizations
 at every point and reading each pathwise (exact, `n_sim` times the cost of
 the expected kernel, and the moments path would need Monte Carlo).
 *Decided (8 December 2026):* the first-order route through nonlinear
-operations; refusing them between GP nodes was the alternative.
+operations; refusing them between GP nodes was the alternative. (Found
+when building stage 12: none of the four passes inducing points on, so no
+GP node can sit above one and the route has no site.)
 
 **D19 — A walk on a support.** `GPWalk` already returns each walker's
 sensitivity to its start, `a`, the Jacobian of where it ends against where
@@ -560,8 +562,8 @@ model's sub-blocks.
 averaged kernel, the support's variance and the posterior among the points
 against that slot's inducing points, blended across a row's experts by the
 weights the prediction already uses for a variance (`_variance_weights`);
-under `"coverage"` weights each point's weights read at its own raw
-coordinates, as a point's are. In `train_by_expert` a row belongs to the
+under `"coverage"` weights a row's weights are read at its centre's raw
+coordinates, one set for the whole row (as built in stage 6 and kept). In `train_by_expert` a row belongs to the
 experts its **centre** belongs to, and its support rides in that expert's
 batch. *Decided.* Rejected: assigning a row by any of its points (a long
 interval would belong to many experts at once and be counted in each).
@@ -612,7 +614,30 @@ decided), those two refusing a block model rather than fanning it out.
     GP trains on supports with both trainers; a block predicted through its
     support against the fan-out on a two-layer network (the stage 6
     tolerance); every linear operation's `C` against brute force; the
-    nonlinear ones as D18 decides.
+    nonlinear ones as D18 decides. *Built 9 December 2026.* `_Joint` gains
+    `within`, the covariance among a row's points `[rows, k, k, size]`,
+    which `_map_chain`, `_sum_chains` and `_joined_chains` carry as they
+    carry a covariance, so `Linear`, `SelectInput`, `Concatenate`, `Add`,
+    `LinearCombination`, `Bias` and `Scale` pass it on with no code of their
+    own; a GP node on a support hands on each expert's chain with its
+    posterior among the points as `within`, and one reading a chain takes
+    each expert's `E[k(h_p, h_q)]` with the difference's variance
+    `v_p + v_q - 2 W_pq` (`_support_pairs`). One rule serves the input too:
+    its balls carry no `within`, so two reads of one ball stay independent
+    draws, as stage 6 built them. **The first-order route has nowhere to
+    act**: `Multiply`, `Exponentiation`, `GaussianMixture` and
+    `ProductOfExperts` propagate no inducing points, so no GP node can read
+    one, on a support or anywhere else; nothing was built for them. Under
+    the marginal rule a GP on a GP still fans blocks out (the points' joint
+    is the joint rule's). The posterior among the points is now blended as
+    `sum_e h_e (k_pq,e - seen_e)`, which is the old `k_pq - sum_e h_e seen_e`
+    wherever the weights sum to one and, under the balanced blend, agrees
+    with the variance it is blended beside, which the old form did not.
+    Measured: the expected kernel between correlated points within 4e-3 of
+    200 000 joint draws for all five kernels; a support of one point on a
+    two-layer network scores the point's bound to 1.7e-3; a two-layer
+    network's block latent mean 1.0e-4 from the fan-out (one layer:
+    2.7e-4); every expert in the slots the plain path to 1e-9.
 13. **Walks (D19).** Offsets and extents through the walk's Jacobian. Tests:
     the transported points against walking each point, converging as the
     support shrinks; the error at chapter 17's interval lengths, recorded;

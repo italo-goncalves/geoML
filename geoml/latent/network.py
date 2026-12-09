@@ -452,13 +452,18 @@ def _aligned_points(parents, root):
 # --------------------------------------------------------------------------- #
 # what a node hands its children
 # --------------------------------------------------------------------------- #
-class _Joint(_collections.namedtuple("_Joint", "mean variance covariance")):
+class _Joint(_collections.namedtuple(
+        "_Joint", "mean variance covariance within", defaults=(None,))):
     """One expert's chain at the data, under the expected kernel.
 
     `mean` is `[n, size]`; `variance` the same, or None where the node is
     certain; `covariance` `[n, m, size]`, between the node's outputs at the
     data and at the expert's `m` inducing points, or None where there is
-    none. Under slots a leading slot axis comes first -- of length one
+    none; `within`, on a support of `k` points a row (the data's rows being
+    the rows' points), `[rows, k, k, size]`, the covariance between the
+    node's outputs at a row's points -- the part of the variance two reads
+    of one point share, so an input's balls, read independently, hold none
+    (`docs/support.md`, D18) -- or None where there is none. Under slots a leading slot axis comes first -- of length one
     where every slot holds the same, as an input's output does -- and the
     inducing points are the slot's, padded.
 
@@ -630,7 +635,8 @@ def _map_chain(experts, mean, spread):
     return tuple(_Joint(mean(e.mean),
                         None if e.variance is None else spread(e.variance),
                         None if e.covariance is None
-                        else spread(e.covariance))
+                        else spread(e.covariance),
+                        None if e.within is None else spread(e.within))
                  for e in experts)
 
 
@@ -679,7 +685,8 @@ def _sum_chains(chains, weights=None):
         return None
     return tuple(_Joint(_added([p.mean for p in parts], weights, 1),
                         _added([p.variance for p in parts], weights, 2),
-                        _added([p.covariance for p in parts], weights, 2))
+                        _added([p.covariance for p in parts], weights, 2),
+                        _added([p.within for p in parts], weights, 2))
                  for parts in zip(*chains))
 
 
@@ -701,7 +708,8 @@ def _joined_chains(chains, sizes):
     return tuple(_Joint(
         _tf.concat(_broadcast_leading([p.mean for p in parts]), axis=-1),
         _side_by_side([p.variance for p in parts], sizes),
-        _side_by_side([p.covariance for p in parts], sizes))
+        _side_by_side([p.covariance for p in parts], sizes),
+        _side_by_side([p.within for p in parts], sizes))
         for parts in zip(*chains))
 
 
@@ -4010,12 +4018,18 @@ class BasicGP(_GPNode):
         row blended over its experts as a point is (D20).
         """
         slots = _slots_of(self.root)
-        deep = [p.name for p in self.get_unique_parents()
-                if isinstance(p, (_GPNode, GPWalk))]
-        if deep:
+        walks = [p.name for p in self.get_unique_parents()
+                 if isinstance(p, GPWalk)]
+        if walks:
             raise NotImplementedError(
-                "%s reads %s: a support through a GP node that reads another "
-                "GP node's output is not available yet (docs/support.md)"
+                "%s reads %s: a support through a walk is not available yet "
+                "(docs/support.md, D19)" % (self.name, ", ".join(walks)))
+        deep = [p.name for p in self.get_unique_parents()
+                if isinstance(p, _GPNode)]
+        if deep and not _JOINT_PROPAGATION:
+            raise NotImplementedError(
+                "%s reads %s on a support, which needs the joint propagation "
+                "(GPOptions(propagation='joint'))"
                 % (self.name, ", ".join(deep)))
         with _tf.name_scope("gp_support"):
             x, ext = parent
@@ -4023,46 +4037,68 @@ class BasicGP(_GPNode):
             # a graph traced for one count of support points serves another
             # (`reduce_retracing` relaxes it), so the count is read at run time
             n, m = _tf.shape(w)[0], _tf.shape(w)[1]
-            # the points against each other: a point against itself is two
-            # independent draws from its ball
-            x_r = _tf.reshape(x, [n, m, -1])
-            e_r = _tf.reshape(ext, [n, m, -1])
-            k_pq = self.expected_covariance(x_r, e_r, x_r, e_r)
-            k_ps = _tf.einsum("npq,nq->np", k_pq, w)
-            k_ss = _tf.einsum("np,np->n", k_ps, w)
+            # the input at the support's points: balls of the support's
+            # extent, read independently, or a GP node's output there, its
+            # points correlated (D18) -- each expert's own chain
+            chain = _chain_of(parent)
+            if chain is None or all(e.covariance is None
+                                    and e.within is None for e in chain):
+                chain = None
             # each point against the inducing points, then the support's
             # average against them: the mean and the variances per expert,
-            # every point's mean, and what the inducing points explain among
-            # the support's points, which the blend weighs as a variance
+            # every point's mean, and each expert's covariance among the
+            # support's points and what its inducing points explain there
             if slots is None:
-                k_bar, mu, explained, var, point_means, seen_pq = \
-                    self._support_experts(x, ext, w, k_ss)
+                k_pts, k_bar, mu, explained, var, point_means, k_pq, seen = \
+                    self._support_experts(x, ext, chain, w)
             else:
-                k_bar, mu, explained, var, point_means, seen_pq = \
-                    self._support_slots(x, ext, w, k_ss)
+                k_pts, k_bar, mu, explained, var, point_means, k_pq, seen = \
+                    self._support_slots(x, ext, chain, w)
             weights, w_mu, w_var, w_exp_var = self._blend(
                 mu, var, explained, None, coords)
 
             # every point's posterior mean, blended by its row's weights
-            mu_pts = point_means                            # [E, s, n*m]
-            mu_pt = _tf.reduce_sum(mu_pts * _tf.repeat(weights, m, axis=2),
+            mu_pt = _tf.reduce_sum(point_means * _tf.repeat(weights, m, axis=2),
                                    axis=0)
             mu_pt = _tf.reshape(mu_pt, [self.size, n, m])
-            # the posterior covariance among the points is the prior's less
-            # what the inducing points explain there
-            seen_pq = seen_pq(_variance_weights(weights))   # [s, n, m, m]
-            post = k_pq[None] - seen_pq
+            # the posterior covariance among the points: each expert's, the
+            # prior's less what its inducing points explain, blended as the
+            # variances are
+            held = _variance_weights(weights)               # [E, s, n]
+            post_e = k_pq[:, None] - seen                   # [E, s, n, m, m]
+            post = _tf.reduce_sum(held[:, :, :, None, None] * post_e, axis=0)
             post_s = _tf.einsum("snpq,nq->snp", post, w)
             r = post_s / _tf.maximum(
                 _tf.einsum("snp,np->sn", post_s, w), 1e-300)[:, :, None]
-            seen = _tf.linalg.diag_part(seen_pq)            # [s, n, m]
+            explained_pt = _tf.reduce_sum(
+                held[:, :, :, None] * _tf.linalg.diag_part(seen), axis=0)
             var_pt = _tf.maximum(_tf.linalg.diag_part(post), 0.0)
             chol = _tf.linalg.cholesky(
                 post + self._SUPPORT_JITTER * _tf.eye(m, dtype=_tf.float64))
 
+            experts = None
+            if _wants_joint(self):
+                # what a GP node above reads: each expert's point moments,
+                # their covariance with its inducing points, and the
+                # covariance among a row's points
+                var_e = _tf.reshape(_tf.maximum(
+                    _tf.linalg.diag_part(post_e), 0.0),
+                    [-1, self.size, n * m])
+                if slots is None:
+                    experts = tuple(
+                        e._replace(within=_tf.transpose(post_e[i],
+                                                        [1, 2, 3, 0]))
+                        for i, e in enumerate(self._chain(
+                            k_pts, [point_means[i][..., None]
+                                    for i in range(len(k_pts))], var_e)))
+                else:
+                    e, = self._chain(k_pts, point_means[..., None], var_e)
+                    experts = (e._replace(
+                        within=_tf.transpose(post_e, [0, 2, 3, 4, 1])),)
+
             self._sim_state = (k_bar, mu, weights)
             self._moment_state = (coords, w_mu, w_var)
-            self._explained_var = _tf.reshape(seen, [self.size, -1])
+            self._explained_var = _tf.reshape(explained_pt, [self.size, -1])
             self._input_jitter = None
             self._path_state = None
             self._residual_state = None
@@ -4075,20 +4111,34 @@ class BasicGP(_GPNode):
                                                       [self.size, -1])),
                             _tf.transpose(_tf.reshape(var_pt,
                                                       [self.size, -1])),
-                            None)
+                            experts)
 
-    def _support_experts(self, x, ext, w, k_ss):
-        """`_supported`'s per-expert part, one expert at a time: the
-        averaged kernel `k_bar` and the mean of each expert (lists), their
-        explained variances (a list) and variances (stacked), every point's
-        mean `[E, size, n * m]`, and a function of the blend's variance
-        weights `[E, size, n]` giving what the inducing points explain among
-        each support's points, `[size, n, m, m]`."""
+    def _support_experts(self, x, ext, chain, w):
+        """`_supported`'s per-expert part, one expert at a time, the input
+        the balls `x`, `ext` or, where given, each expert's `chain`: the
+        covariances with the inducing points `k_pts` and the averaged
+        kernel `k_bar` (lists), each expert's mean (a list), explained
+        variance (a list) and variance (stacked), every point's mean
+        `[E, size, n * m]`, the prior covariance among each row's points
+        `[E or 1, n, m, m]`, and what the inducing points explain there,
+        `[E, size, n, m, m]`."""
         n, m = _tf.shape(w)[0], _tf.shape(w)[1]
         ids = _active_experts(self.root)
         ips, ipvs = self._parent_points(ids)
-        k_pts = [self.expected_covariance(x, ext, ip, ip_var)
-                 for ip, ip_var in zip(ips, ipvs)]
+        if chain is None:
+            # every expert reads the same balls, read independently
+            x_r = _tf.reshape(x, [n, m, -1])
+            e_r = _tf.reshape(ext, [n, m, -1])
+            k_pq = self.expected_covariance(x_r, e_r, x_r, e_r)[None]
+            k_pts = [self.expected_covariance(x, ext, ip, ip_var)
+                     for ip, ip_var in zip(ips, ipvs)]
+        else:
+            k_pq = _tf.stack([self._support_pairs(e, n, m) for e in chain])
+            k_pts = [self.expected_covariance(e.mean, e.variance, ip, ip_var,
+                                              e.covariance)
+                     for e, ip, ip_var in zip(chain, ips, ipvs)]
+        k_ss = _tf.einsum("enp,np->en",
+                          _tf.einsum("enpq,nq->enp", k_pq, w), w)
         k_bar = [_tf.einsum("nm,nmj->nj", w, _tf.reshape(k, [n, m, -1]))
                  for k in k_pts]
         bias = [self.parameters[f'bias_{i}'].get_value() for i in ids]
@@ -4098,31 +4148,38 @@ class BasicGP(_GPNode):
             _tf.reduce_sum(_tf.einsum("ab,sbc->sac", k, inv) * k[None],
                            axis=2)
             for k, inv in zip(k_bar, self.cov_smooth_inv)]
-        var = _tf.stack([_tf.maximum(k_ss[None, :] - e, 0.0)
-                         for e in explained], axis=0)
+        var = _tf.maximum(k_ss[:, None, :] - _tf.stack(explained, axis=0),
+                          0.0)
         point_means = _tf.stack(
             [_tf.einsum("ab,sbc->sac", k, a)[..., 0] + b
              for k, a, b in zip(k_pts, self.alpha, bias)], axis=0)
+        seen = _tf.stack([
+            _tf.einsum("npj,sjk,nqk->snpq", _tf.reshape(k, [n, m, -1]), inv,
+                       _tf.reshape(k, [n, m, -1]))
+            for k, inv in zip(k_pts, self.cov_smooth_inv)], axis=0)
+        return k_pts, k_bar, mu, explained, var, point_means, k_pq, seen
 
-        def seen(held):
-            return _tf.add_n([
-                h[:, :, None, None] * _tf.einsum(
-                    "npj,sjk,nqk->snpq", _tf.reshape(k, [n, m, -1]), inv,
-                    _tf.reshape(k, [n, m, -1]))
-                for h, k, inv in zip(_tf.unstack(held, axis=0), k_pts,
-                                     self.cov_smooth_inv)])
-        return k_bar, mu, explained, var, point_means, seen
-
-    def _support_slots(self, x, ext, w, k_ss):
+    def _support_slots(self, x, ext, chain, w):
         """`_support_experts` under slots, batched over them with a leading
         slot axis; a padded point is masked out of every covariance with
         the support's points, so it explains nothing."""
         n, m = _tf.shape(w)[0], _tf.shape(w)[1]
         ips, ipvs = _slot_points(self.parent)
         pmask = _slot_mask(self.root)
-        k_pts = self.expected_covariance(x, ext, ips, ipvs) \
-            * pmask[:, None, :]                             # [P, n*m, M]
+        if chain is None:
+            x_r = _tf.reshape(x, [n, m, -1])
+            e_r = _tf.reshape(ext, [n, m, -1])
+            k_pq = self.expected_covariance(x_r, e_r, x_r, e_r)[None]
+            k_pts = self.expected_covariance(x, ext, ips, ipvs)
+        else:
+            e, = chain
+            k_pq = self._support_pairs(e, n, m)             # [P or 1, ...]
+            k_pts = self.expected_covariance(e.mean, e.variance, ips, ipvs,
+                                             e.covariance)
+        k_pts = k_pts * pmask[:, None, :]                   # [P, n*m, M]
         k_4 = _tf.reshape(k_pts, [_tf.shape(k_pts)[0], n, m, -1])
+        k_ss = _tf.einsum("enp,np->en",
+                          _tf.einsum("enpq,nq->enp", k_pq, w), w)
         k_bar = _tf.einsum("nm,pnmj->pnj", w, k_4)
         alpha, inv = self.slots_alpha, self.slots_cov_smooth_inv
         bias = self.slots_bias[:, None, None, None]
@@ -4130,14 +4187,23 @@ class BasicGP(_GPNode):
         explained = _tf.reduce_sum(
             _tf.einsum("pab,psbc->psac", k_bar, inv) * k_bar[:, None],
             axis=3)                                         # [P, s, n]
-        var = _tf.maximum(k_ss[None, None, :] - explained, 0.0)
+        var = _tf.maximum(k_ss[:, None, :] - explained, 0.0)
         point_means = _tf.einsum("pab,psbc->psac", k_pts, alpha)[..., 0] \
             + bias[..., 0]
+        seen = _tf.einsum("pnaj,psjk,pnbk->psnab", k_4, inv, k_4)
+        return k_pts, k_bar, mu, explained, var, point_means, k_pq, seen
 
-        def seen(held):
-            return _tf.einsum("psn,pnaj,psjk,pnbk->snab", held, k_4, inv,
-                              k_4)
-        return k_bar, mu, explained, var, point_means, seen
+    def _support_pairs(self, joint, n, m):
+        """`E[k(h_p, h_q)]` between every two points of each row, the input
+        an expert's chain on a support: the points' difference is Gaussian,
+        its variance `v_p + v_q - 2 W_pq` with `W` the chain's `within`
+        (D18). `[..., n, m, m]`, a leading slot axis kept."""
+        lead = _tf.shape(joint.mean)[:-2]
+        shape = _tf.concat([lead, [n, m, -1]], axis=0)
+        h = _tf.reshape(joint.mean, shape)
+        v = None if joint.variance is None \
+            else _tf.reshape(joint.variance, shape)
+        return self.expected_covariance(h, v, h, v, joint.within)
 
     def _blend(self, mu, var, explained_var, left=None, coords=None):
         """The experts' moments blended by their weights: the weights, the

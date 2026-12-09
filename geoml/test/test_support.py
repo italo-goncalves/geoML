@@ -719,9 +719,11 @@ def test_a_network_that_cannot_read_a_support_fans_blocks_out():
                              transform=geoml.transform.Isotropic(25.0))
     first = latent.BasicGP(root, size=1)
     leaf = latent.BasicGP(latent.Concatenate(root, first), size=1)
+    # a GP on a GP reads a support under the joint rule only
     model = geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False,
+                                       propagation="marginal"))
     assert not model._reads_support()
     blocks = _blocks()
     model.predict(blocks, n_sim=2)
@@ -814,4 +816,154 @@ def test_an_epoch_by_expert_on_supports_adds_up_to_the_bound():
     full = data - kl + float(model.log_prior())
     record = model.train_by_expert(1, coverage=1.0, batch_size=15)
     np.testing.assert_allclose(record["bound"][0], full, rtol=1e-9)
+
+
+# a GP node reading a GP node on a support (stage 12, D18)
+# --------------------------------------------------------------------------- #
+import geoml.kernels as kr
+from geoml.latent.network import _Joint
+
+
+@pytest.mark.parametrize("kernel", [kr.Gaussian, kr.Exponential,
+                                    kr.Matern32, kr.Matern52,
+                                    kr.RationalQuadratic])
+def test_correlated_points_read_the_expected_kernel(kernel):
+    """`E[k(h_p, h_q)]` over a row's points, jointly Gaussian, against
+    Monte Carlo over their joint draws."""
+    rng = np.random.default_rng(0)
+    data = _points(20)
+    root = latent.BasicInput(data)
+    node = latent.BasicGP(root, size=1, kernel=kernel())
+    ranges = np.asarray(node.parameters["ranges"].get_value()).ravel()
+    n, m, d = 2, 4, 2
+    mean = rng.normal(scale=0.5, size=(n, m, d)) * ranges
+    cov = np.empty((n, m, m, d))
+    for i in range(n):
+        for j in range(d):
+            a = rng.normal(size=(m, m)) * 0.3 * ranges[j]
+            cov[i, :, :, j] = a @ a.T + 0.05 * ranges[j] ** 2 * np.eye(m)
+    variance = np.einsum("nppd->npd", cov)
+    joint = _Joint(tf.constant(mean.reshape(n * m, d)),
+                   tf.constant(variance.reshape(n * m, d)), None,
+                   tf.constant(cov))
+    expected = np.asarray(node._support_pairs(joint, n, m))
+
+    draws = 200000
+    h = np.empty((draws, n, m, d))
+    for i in range(n):
+        for j in range(d):
+            h[:, i, :, j] = rng.multivariate_normal(mean[i, :, j],
+                                                    cov[i, :, :, j], draws)
+    dist = np.sqrt(np.sum(((h[:, :, :, None, :] - h[:, :, None, :, :])
+                           / ranges) ** 2, axis=-1))
+    reference = np.asarray(node.kernel.kernelize(
+        tf.constant(dist))).mean(axis=0)
+    np.testing.assert_allclose(expected, reference, atol=4e-3)
+    # a point against itself is one value: the kernel at zero
+    np.testing.assert_allclose(np.einsum("npp->np", expected), 1.0)
+
+
+def _deep_supported_model(support=None, n=40, seed=2, experts=1,
+                          link="concatenate", **options):
+    """A GP reading the coordinates and a GP of them, through `link`."""
+    geoml.set_seed(seed)
+    rng = np.random.default_rng(seed)
+    data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
+    data.add_continuous_variable("v", np.sin(data.coordinates[:, 0] / 20)
+                                 + 0.1 * rng.normal(size=n))
+    if support is not None:
+        data.set_support(*support(n))
+    ip = geoml.data.inducing.from_kmeans(
+        data, 15 if experts == 1 else 12 * experts, seed=0)
+    if experts > 1:
+        ip = geoml.data.inducing.experts(ip, experts, seed=0)
+    root = latent.BasicInput(ip, transform=geoml.transform.Isotropic(25.0))
+    first = latent.BasicGP(root, size=2)
+    second = latent.BasicGP(root, size=2)
+    middle = {
+        "concatenate": lambda: latent.Concatenate(root, first),
+        "linear": lambda: latent.Linear(first, size=1),
+        "select": lambda: latent.SelectInput(first, [1]),
+        "add": lambda: latent.Add(first, second),
+        "combination": lambda: latent.LinearCombination(first, second),
+        "bias": lambda: latent.Bias(first),
+        "scale": lambda: latent.Scale(first),
+    }[link]()
+    leaf = latent.BasicGP(middle, size=1)
+    return geoml.models.VGPNetwork(
+        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False,
+                                       **options)), middle
+
+
+@pytest.mark.parametrize("link", ["concatenate", "linear", "select", "add",
+                                  "combination", "bias", "scale"])
+def test_every_linear_operation_carries_the_covariance_among_the_points(
+        link):
+    """What a GP node reads through an operation on a support: each
+    expert's covariance among a row's points, whose diagonal is the
+    variance it carries at every point, the parents' rules applied alike."""
+    model, middle = _deep_supported_model(link=link)
+    model.train_full(2)
+    n, m = 5, 3
+    offsets = np.zeros((n, m, 2)) + [[[-6, 0], [0, 2], [5, -1]]]
+    inputs = _Inputs(tf.constant(model.data.coordinates[:n]),
+                     support=_Support(
+                         tf.constant(offsets),
+                         tf.fill([n, m], tf.constant(1 / m, tf.float64)),
+                         tf.zeros([n, m], tf.float64)))
+    with model._propagation(rows=n):
+        model._refresh(model.options.jitter)
+        out = middle.propagate(inputs)
+    assert out.experts is not None
+    for e in out.experts:
+        assert e.within is not None
+        diagonal = np.einsum("nppk->npk", np.asarray(e.within))
+        np.testing.assert_allclose(
+            diagonal, np.asarray(e.variance).reshape(n, m, -1), atol=1e-12)
+        # and it is a covariance: symmetric, positive semi-definite
+        within = np.moveaxis(np.asarray(e.within), -1, 1)
+        np.testing.assert_allclose(within, np.swapaxes(within, -1, -2),
+                                   atol=1e-12)
+        assert np.min(np.linalg.eigvalsh(within)) > -1e-10
+
+
+def test_a_deep_support_of_one_point_scores_as_the_point_does():
+    one = lambda n: (np.zeros((n, 1, 2)),)
+    points = _bound(_deep_supported_model()[0], 1)
+    supported = _bound(_deep_supported_model(one)[0], 4000)
+    assert supported == pytest.approx(points, rel=2e-2)
+
+
+def test_a_gp_on_a_gp_trains_on_supports_with_every_trainer():
+    model, _ = _deep_supported_model(_segments, experts=3)
+    model.train_full(3)
+    model.train_svi(1)
+    model.train_by_expert(1, batch_size=20)
+    assert np.all(np.isfinite(model.training_log))
+    assert model._reads_support()
+
+
+def test_a_deep_networks_block_is_predicted_from_its_support():
+    model, _ = _deep_supported_model()
+    model.train_full(3)
+    supported, fanned = _blocks(), _blocks()
+    model.predict(supported, n_sim=8)
+    _fanned(model, fanned)
+    a, b = supported.variables["v"], fanned.variables["v"]
+    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    assert np.max(np.abs(diff)) < 2e-2
+    sims = np.asarray(a.simulations)
+    assert sims.shape == (20, 8) and np.all(np.isfinite(sims))
+    assert np.all(np.asarray(a.dispersion.values) > 0)
+    # by expert, every expert in the slots, the same answer
+    model, _ = _deep_supported_model(experts=3)
+    model.train_full(3)
+    plain, slotted = _blocks(), _blocks()
+    model.predict(plain, n_sim=4)
+    model.predict_by_expert(slotted, n_sim=4, coverage=1.0)
+    for column in ("latent_mean", "latent_variance", "prediction"):
+        np.testing.assert_allclose(slotted.values("v/" + column),
+                                   plain.values("v/" + column),
+                                   rtol=1e-9, atol=1e-12, err_msg=column)
 
