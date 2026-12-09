@@ -417,6 +417,30 @@ three -- and a bound 22 to 33 nats lower. The points arm, which has no
 nugget, falls to the same coverage (0.71) between 500 and 2000 iterations,
 so this is not the supports' doing: it is on the roadmap.
 
+**The gate over three seeds (stage 10, 8 December 2026),** with the error
+started narrow and 2000 iterations (500 stopped the nugget short; see
+above). Block rmse / CRPS / 90% coverage, the support arm against the
+points arm:
+
+| Seed | Grade, points | Grade, support | Parts CRPS, points / support | Nugget | Dispersion / ground |
+|---|---|---|---|---|---|
+| 0 | 0.536 / 0.174 / 0.71 | 0.457 / 0.141 / 0.85 | 0.0218 / 0.0209 | 0.83 | 0.69 |
+| 1 | 0.520 / 0.247 / 0.76 | 0.491 / 0.231 / 0.87 | 0.0210 / 0.0201 | 0.98 | 0.63 |
+| 2 | 1.323 / 0.454 / 0.81 | 1.020 / 0.406 / 0.89 | 0.0192 / 0.0207 | 0.97 | 0.72 |
+
+- G1 passes on every seed: rmse 6 to 23% and CRPS 6 to 19% better,
+  coverage 0.85 to 0.89 against the points arm's 0.71 to 0.81.
+- G2 passes on seeds 0 and 1 and fails on seed 2 (CRPS 8% worse, rmse
+  0.0424 against 0.0392); every prediction finite. The parts arm declares
+  no nugget, `CensoredSimplex` taking none yet, so its one noise carries
+  the points' nugget and is too wide for the blocks; stage 15 gives it one.
+- G3 passes on every seed (0.83 to 0.98); on points alone the nugget is
+  held, with the warning.
+- G4 passes on every seed (0.63 to 0.72 of the ground's mean).
+
+A parts fit takes 10 to 17 minutes at 2000 iterations against 3 for the
+points arm: 16 support points a row, four parts, the censored integrals.
+
 ## Stages
 
 0. The cutting study.
