@@ -116,10 +116,13 @@ points against its inducing points, answers point by point with the points
 drawn from their posterior given the inducing points, and every operation
 above it acts point by point. Training (`train_full`, `train_svi`) scores
 each row as the average of its points in data units, so censored grades
-and compositions train on intervals exactly as at a point. Blocks are
-predicted as one row each through their support wherever every GP node
-can read one; deep trees, walks, expert slots and the uncertain-input
-nodes keep the sub-block fan-out. Block predictions move slightly: the
+and compositions train on intervals exactly as at a point; so does
+`train_by_expert`, each row riding with its support in the batch its
+centre drew. Blocks are predicted as one row each through their support
+wherever every GP node can read one, by expert too (`predict_by_expert`,
+`refine(by_expert=True)`), a location going to the experts its centre
+needs; deep trees, walks and the uncertain-input nodes keep the sub-block
+fan-out. Block predictions move slightly: the
 value is an average over draws inside the block rather than over fixed
 sub-blocks (within 2% on the tests that pinned the fan-out).
 * **The nugget and the measurement error come apart** (opt-in). Until now

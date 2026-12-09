@@ -595,7 +595,16 @@ decided), those two refusing a block model rather than fanning it out.
     gives the plain support path to 1e-9; one location's answer whatever its
     batch and its slot; `train_by_expert` on supports trains, its bound at
     one expert the `train_full` bound; `test_refinement_by_expert` restored
-    to the support route on both refinements.
+    to the support route on both refinements. *Built 8 December 2026*:
+    `_supported` takes its per-expert part from `_support_experts` or, under
+    slots, `_support_slots`, the same quantities batched over a leading slot
+    axis with padded points masked out; `train_by_expert` hands each batch
+    `_batch_support(idx)`; `predict_by_expert` groups a location read over
+    its support by its centre (`_transformed`/`_fixed_table(centres=True)`),
+    as the blend weighs it. Every expert in the slots matches the plain path
+    to 1e-9; an epoch at every expert, the draws fixed, adds up to the
+    bound to 1e-9 (the bound, not `train_full`'s trace, which keeps the
+    priors of what was unfixed when it was made).
 12. **Deep trees (D18).** The parent's `C` through every operation, and the
     child's averaged kernel on correlated inputs. Tests: `E[k(h_p, h_q)]`
     against Monte Carlo over the parent's joint draws for every kernel of

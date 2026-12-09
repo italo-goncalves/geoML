@@ -381,7 +381,8 @@ def test_the_support_latent_is_the_average_taken_in_data_units():
     assert np.allclose(got[:, 0, :], want, atol=1e-5)
 
 
-def _supported_model(support=None, likelihood=None, n=40, seed=2):
+def _supported_model(support=None, likelihood=None, n=40, seed=2,
+                     experts=1, **options):
     geoml.set_seed(seed)
     rng = np.random.default_rng(seed)
     data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
@@ -389,14 +390,17 @@ def _supported_model(support=None, likelihood=None, n=40, seed=2):
                                  + 0.1 * rng.normal(size=n))
     if support is not None:
         data.set_support(*support(n))
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 15,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
+    ip = geoml.data.inducing.from_kmeans(
+        data, 15 if experts == 1 else 12 * experts, seed=0)
+    if experts > 1:
+        ip = geoml.data.inducing.experts(ip, experts, seed=0)
+    root = latent.BasicInput(ip, transform=geoml.transform.Isotropic(25.0))
     leaf = latent.BasicGP(root, size=1)
     lik = likelihood or geoml.likelihood.Gaussian(geoml.warping.ZScore(1))
     return geoml.models.VGPNetwork(
         data, "v", lik, leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False,
+                                       **options))
 
 
 def _bound(model, samples):
@@ -429,9 +433,8 @@ def test_a_model_trains_on_supports_with_both_trainers():
     model = _supported_model(segment)
     model.train_full(5)
     model.train_svi(1)
+    model.train_by_expert(1, batch_size=20)
     assert np.all(np.isfinite(model.training_log))
-    with pytest.raises(NotImplementedError, match="train_by_expert"):
-        model.train_by_expert(1)
 
 
 def test_a_likelihood_that_cannot_read_a_support_is_refused():
@@ -738,3 +741,77 @@ def test_points_holding_a_support_are_predicted_over_it():
     # a measurement over a support is not drawn yet
     with pytest.raises(NotImplementedError, match="over a support"):
         model.predict_measurements(target)
+
+
+# expert slots reading a support (stage 11, D20)
+# --------------------------------------------------------------------------- #
+def _segments(n):
+    t = np.linspace(-5, 5, 6)
+    return (np.broadcast_to(np.stack([t, 0.5 * t], axis=1),
+                            (n, 6, 2)).copy(),)
+
+
+def test_every_expert_in_the_slots_gives_the_plain_support_path():
+    model = _supported_model(_segments, experts=3)
+    model.train_full(3)
+    plain, slotted = _blocks(), _blocks()
+    model.predict(plain, n_sim=4)
+    model.predict_by_expert(slotted, n_sim=4, coverage=1.0)
+    for column in ("latent_mean", "latent_variance", "prediction",
+                   "dispersion"):
+        np.testing.assert_allclose(slotted.values("v/" + column),
+                                   plain.values("v/" + column),
+                                   rtol=1e-9, atol=1e-12, err_msg=column)
+    np.testing.assert_allclose(np.asarray(slotted.variables["v"].simulations),
+                               np.asarray(plain.variables["v"].simulations),
+                               rtol=1e-9, atol=1e-12)
+
+
+def test_points_holding_a_support_are_predicted_by_expert():
+    model = _supported_model(_segments, experts=3)
+    model.train_full(3)
+    plain, slotted = _points(8), _points(8)
+    for target in (plain, slotted):
+        target.set_support(*_segments(8))
+    model.predict(plain, n_sim=3)
+    model.predict_by_expert(slotted, n_sim=3, coverage=1.0)
+    np.testing.assert_allclose(slotted.values("v/prediction"),
+                               plain.values("v/prediction"), rtol=1e-9)
+    # with fewer experts a location keeps its own, and its answer whatever
+    # the batch it rides in
+    few, again = _points(8), _points(8)
+    for target in (few, again):
+        target.set_support(*_segments(8))
+    model.predict_by_expert(few, n_sim=3)
+    model.options.prediction_batch_size = 3
+    model.predict_by_expert(again, n_sim=3)
+    np.testing.assert_allclose(again.values("v/prediction"),
+                               few.values("v/prediction"), rtol=1e-9)
+
+
+def test_an_epoch_by_expert_on_supports_adds_up_to_the_bound():
+    """At fixed parameters, every expert active, the training draws fixed:
+    the rows' supports ride in their batches and each row counts once."""
+    model = _supported_model(_segments, experts=3,
+                             fresh_training_draws=False)
+    model.train_full(3)
+    for parameter in model._all_parameters:
+        parameter.fix()
+    with model._propagation():
+        model._refresh(model.options.jitter)
+        data = float(model._data_log_lik(
+            tf.constant(model.data.coordinates, tf.float64),
+            tf.constant(model.y, tf.float64),
+            tf.constant(model.has_value, tf.float64),
+            [{} for _ in model.variables],
+            x_var=tf.constant(model.data.get_batched_variance()[0],
+                              tf.float64),
+            samples=model.options.training_samples, seed=model.options.seed,
+            censoring=tf.constant(model.censoring, tf.float64),
+            support=model._batch_support()))
+        kl = float(tf.add_n([node.kl_divergence()
+                             for node in model._nodes()]))
+    full = data - kl + float(model.log_prior())
+    record = model.train_by_expert(1, coverage=1.0, batch_size=15)
+    np.testing.assert_allclose(record["bound"][0], full, rtol=1e-9)
+

@@ -3314,14 +3314,14 @@ class VGPNetwork(_GPModel):
             start += count
         return blocks
 
-    def _transformed(self, container, rows=None, root=None):
-        """The locations of `container` (every row of a block's fan-out) in
-        an input's transformed space, the space its kernels measure; the
-        first input by default."""
+    def _transformed(self, container, rows=None, root=None, centres=False):
+        """The locations of `container` (every row of a block's fan-out, or
+        with `centres` the locations themselves) in an input's transformed
+        space, the space its kernels measure; the first input by default."""
         if root is None:
             root = self._expert_structure()[0][0]
         rows = _np.arange(container.n_data) if rows is None else rows
-        coords, _ = container.get_batched_coordinates(rows)
+        coords = container.coordinates[rows] if centres             else container.get_batched_coordinates(rows)[0]
         out = []
         for band in self.options.batch_index(
                 len(coords), batch_size=self.options.prediction_batch_size):
@@ -3364,16 +3364,17 @@ class VGPNetwork(_GPModel):
         (`GPOptions.expert_weights="coverage"`)."""
         return self._expert_weights() == "coverage"
 
-    def _fixed_table(self, container, rows=None):
+    def _fixed_table(self, container, rows=None, centres=False):
         """The fixed weights at `rows` of `container` (every row of a
-        block's fan-out), every input's experts side by side, `(rows,
+        block's fan-out, or with `centres` the locations themselves), every
+        input's experts side by side, `(rows,
         experts)` -- under the balanced blend their squares, the share of
         the variance, so that a row sums to one either way. Read at the
         locations' own coordinates, in bands of as many rows as a batch's
         coverage, `[experts, rows, inducing points]`, holds at the
         prediction's batch size."""
         rows = _np.arange(container.n_data) if rows is None else rows
-        coords, _ = container.get_batched_coordinates(rows)
+        coords = container.coordinates[rows] if centres             else container.get_batched_coordinates(rows)[0]
         network = _latent.network
         blocks = []
         with self._propagation():
@@ -4004,7 +4005,6 @@ class VGPNetwork(_GPModel):
             weight the first and the last quarter of the batches have for
             their own expert.
         """
-        self._refuse_support("train_by_expert")
         if global_update not in ("batch", "round", "epoch"):
             raise ValueError("global_update is 'batch', 'round' or 'epoch', "
                              "got %r" % (global_update,))
@@ -4068,12 +4068,13 @@ class VGPNetwork(_GPModel):
         n_inputs = len(roots)
 
         def objective(x, y, has_value, censoring, x_var, scale, shares,
-                      n_batches):
+                      n_batches, support=None):
             self._refresh(self.options.jitter)
             data = self._data_log_lik(
                 x, y, has_value, self._training_inputs(data_inputs=False),
                 x_var=x_var, samples=self.options.training_samples,
-                seed=self._training_seed(), censoring=censoring)
+                seed=self._training_seed(), censoring=censoring,
+                support=support)
             kl = _tf.constant(0.0, _tf.float64)
             for root, share in zip(roots, shares):
                 for node in per_expert[id(root)]:
@@ -4101,7 +4102,7 @@ class VGPNetwork(_GPModel):
 
             @_tf.function(reduce_retracing=True)
             def step(ids, mask, moving, x, y, has_value, censoring, x_var,
-                     scale, shares, n_batches, clock):
+                     scale, shares, n_batches, clock, support=None):
                 context = {root: network._Slots(size, i, m, stacks)
                            for root, size, i, m in zip(roots, sizes, ids,
                                                        mask)}
@@ -4110,7 +4111,8 @@ class VGPNetwork(_GPModel):
                         # negated inside the tape, which records only what
                         # is computed under it
                         loss = - objective(x, y, has_value, censoring,
-                                           x_var, scale, shares, n_batches)
+                                           x_var, scale, shares, n_batches,
+                                           support)
                     grads = tape.gradient(loss, copies + shared)
                 start = 0
                 # the slots that step: every active expert, or the batch's
@@ -4145,10 +4147,10 @@ class VGPNetwork(_GPModel):
 
             @_tf.function(reduce_retracing=True)
             def step(x, y, has_value, censoring, x_var, scale, shares,
-                     n_batches):
+                     n_batches, support=None):
                 with _tf.GradientTape() as tape:
                     loss = - objective(x, y, has_value, censoring, x_var,
-                                       scale, shares, n_batches)
+                                       scale, shares, n_batches, support)
                 grads = tape.gradient(loss, variables + shared)
                 grads = [_tf.zeros_like(v) if g is None else g
                          for g, v in zip(grads, variables + shared)]
@@ -4311,6 +4313,9 @@ class VGPNetwork(_GPModel):
                             _tf.constant(
                                 self.data.get_batched_variance(idx)[0],
                                 _tf.float64))
+                        # a row rides in the batch of the expert its centre
+                        # drew, its support with it (docs/support.md, D20)
+                        support = self._batch_support(idx)
                         if slots:
                             pads = [size - len(s)
                                     for size, s in zip(sizes, sets)]
@@ -4333,7 +4338,7 @@ class VGPNetwork(_GPModel):
                                 # the steps train_svi would have taken
                                 _tf.constant(
                                     state["batches"] * svi_steps / per_epoch,
-                                    _tf.float64))
+                                    _tf.float64), support=support)
                         else:
                             with _latent.expert_subset(
                                     dict(zip(roots, sets))):
@@ -4343,7 +4348,8 @@ class VGPNetwork(_GPModel):
                                 bound, grads = step(
                                     *inputs, scale,
                                     [_tf.constant(share, _tf.float64)
-                                     for share in shares], n_batches)
+                                     for share in shares], n_batches,
+                                    support=support)
                             for pr in self._all_parameters:
                                 pr.refresh()
                         used[id(step)] = step
@@ -4537,10 +4543,13 @@ class VGPNetwork(_GPModel):
             else _np.flatnonzero(mask)
         held = self._training_weights()
         table = held["table"]
-        rows_per = newdata.rows_per_location
+        # a location read over its support is blended at its centre, and
+        # goes to the experts its centre needs (docs/support.md, D20)
+        centres = self._predicted_support(newdata, locations[:1])             is not None
+        rows_per = 1 if centres else newdata.rows_per_location
         home, _ = self._expert_sets(held["overlap"], coverage, blocks)
         fixed = self._fixed_weights()
-        exact = self._fixed_table(newdata, locations) if fixed else None
+        exact = self._fixed_table(newdata, locations, centres)             if fixed else None
 
         # per input: the locations' weights, carried from the data in that
         # input's own transformed space, and its training sets
@@ -4553,7 +4562,8 @@ class VGPNetwork(_GPModel):
                     [len(locations), rows_per, -1])
             else:
                 tree = self._data_tree(root)
-                targets = self._transformed(newdata, locations, root=root)
+                targets = self._transformed(newdata, locations, root=root,
+                                            centres=centres)
                 own = table[:, start:start + count]
                 weights = _np.empty((len(targets), count))
                 # a chunk of rows at a time: the neighbours' weights are
@@ -4979,11 +4989,8 @@ class VGPNetwork(_GPModel):
     def _reads_support(self):
         """Whether every GP node of the network averages its kernel over
         a support (`docs/support.md`): not where a GP node reads another or
-        a walk, nor a node that takes no support, nor while predicting by
-        expert slots."""
+        a walk, nor a node that takes no support."""
         network = _latent.network
-        if network._slots_key() is not None:
-            return False
         for node in self._nodes():
             if isinstance(node, network.GradientConstrainedInput):
                 return False
