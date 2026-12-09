@@ -6,6 +6,7 @@ averages its kernel over them and returns every support point's marginal
 and realizations, drawn inside the support given the support's average.
 """
 import numpy as np
+import scipy.stats as st
 import pandas as pd
 import pytest
 import tensorflow as tf
@@ -736,13 +737,84 @@ def test_points_holding_a_support_are_predicted_over_it():
     target.set_support(np.zeros((6, 3, 2)) + [[[-4, 0], [0, 0], [4, 0]]])
     model.predict(target, n_sim=3)
     assert np.all(np.isfinite(np.asarray(target.variables["v"].simulations)))
+
+
+
+# measurements over a support, and supports of unequal weights (stage 16)
+# --------------------------------------------------------------------------- #
+def test_a_support_of_unequal_weights_is_averaged_by_its_weights():
+    model = _supported_model()
+    centres = _points(6)
+    offsets = np.zeros((6, 2, 2)) + [[[-6.0, 0.0], [5.0, 2.0]]]
     uneven = _points(6)
-    uneven.set_support(np.zeros((6, 2, 2)), [[0.25, 0.75]] * 6)
-    with pytest.raises(NotImplementedError, match="unequal weights"):
-        model.predict(uneven, n_sim=3)
-    # a measurement over a support is not drawn yet
-    with pytest.raises(NotImplementedError, match="over a support"):
-        model.predict_measurements(target)
+    uneven.set_support(offsets, [[0.25, 0.75]] * 6)
+    model.predict(uneven, n_sim=3)
+    # the latent mean is linear in the points' posterior means
+    ends = [geoml.data.PointData.from_array(centres.coordinates + o)
+            for o in offsets[0]]
+    for end in ends:
+        model.predict(end, n_sim=3)
+    want = 0.25 * np.asarray(ends[0].values("v/latent_mean"))         + 0.75 * np.asarray(ends[1].values("v/latent_mean"))
+    np.testing.assert_allclose(np.asarray(uneven.values("v/latent_mean")),
+                               want, rtol=1e-9, atol=1e-12)
+    # and the weights tell: the same points read the other way round differ
+    swapped = _points(6)
+    swapped.set_support(offsets, [[0.75, 0.25]] * 6)
+    model.predict(swapped, n_sim=3)
+    assert not np.allclose(np.asarray(swapped.values("v/latent_mean")),
+                           np.asarray(uneven.values("v/latent_mean")))
+
+
+def test_a_support_of_one_point_measures_as_the_point_does():
+    model = _supported_model()
+    points = _points(30)
+    one = _points(30)
+    one.set_support(np.zeros((30, 1, 2)))
+    # the two paths draw different realizations of one law: the means
+    # agree within Monte Carlo, five standard errors of a difference
+    a = model.predict_measurements(points, n_sim=2000, n_nodes=4)["v"]
+    b = model.predict_measurements(one, n_sim=2000, n_nodes=4)["v"]
+    error = 5 * np.sqrt(2 / 2000) * a.std(axis=2)
+    assert np.all(np.abs(b.mean(axis=2) - a.mean(axis=2)) < error)
+    np.testing.assert_allclose(b.std(axis=2), a.std(axis=2), rtol=0.1)
+
+
+def test_a_measurement_over_a_support_is_batch_invariant():
+    model = _supported_model(prediction_batch_size=5)
+    target = _points(12)
+    target.set_support(*_segments(12))
+    whole = model.predict_measurements(target, n_sim=4, n_nodes=4)["v"]
+    model.options.prediction_batch_size = 1000
+    again = model.predict_measurements(target, n_sim=4, n_nodes=4)["v"]
+    np.testing.assert_allclose(whole, again, rtol=1e-10, atol=1e-12)
+
+
+def test_the_pits_over_a_support_are_uniform_on_data_the_model_made():
+    model = _supported_model(likelihood=geoml.likelihood.Gaussian(
+        geoml.warping.ZScore(1), nugget=0.05, nugget_range=2.0),
+        support=_segments)
+    target = _points(300, seed=11)
+    target.set_support(*_segments(300))
+    # each row's datum from a realization of its own, past the ones the
+    # PIT is read against: one realization is one field over every row,
+    # and rows sharing it would not be independent draws
+    drawn = model.predict_measurements(target, n_sim=400, n_nodes=1)["v"]
+    target.add_continuous_variable(
+        "v", drawn[np.arange(300), 0, 100 + np.arange(300)])
+    model.predict(target, n_sim=100)
+    pit = target.get_metadata("pit_v")
+    assert np.all(np.isfinite(pit))
+    assert st.kstest(pit, "uniform").pvalue > 0.01
+
+
+def test_cross_validation_scores_a_supported_container():
+    model = _supported_model(support=_segments)
+    rng = np.random.default_rng(0)
+    model.data.add_metadata("fold", rng.integers(0, 2, model.data.n_data))
+    oof, scores = geoml.models.cross_validate(model, iterations=3,
+                                              n_sim=5, n_nodes=4)
+    assert np.isfinite(scores.select_dtypes("number").to_numpy()).all()
+    assert np.all(np.isfinite(np.asarray(oof.values("v/prediction"))))
 
 
 # expert slots reading a support (stage 11, D20)

@@ -129,7 +129,12 @@ their support wherever every GP node can read one, by expert too
 experts its centre needs; a GP on a GP or a walk under the marginal rule
 and the uncertain-input nodes keep the sub-block fan-out. Block predictions move slightly: the
 value is an average over draws inside the block rather than over fixed
-sub-blocks (within 2% on the tests that pinned the fan-out).
+sub-blocks (within 2% on the tests that pinned the fan-out). Points
+holding a support are predicted over it, a support of unequal weights
+averaged by its weights; a measurement over a support
+(`predict_measurements`, `measurement_batches`, the `pit_*` and `warped_*`
+columns, `cross_validate`'s scores) is of the support's average, with the
+nugget the average keeps.
 * **The nugget and the measurement error come apart** (opt-in). Until now
 a likelihood's `noise` held both. A continuous likelihood built with
 `nugget=` and `nugget_range=` carries the nugget as a latent variance of

@@ -3847,7 +3847,11 @@ class BasicGP(_GPNode):
         slots = _slots_of(self.root)
         cov_cross, mu, weights = self._swept()
         with _tf.name_scope("gp_simulation"):
+            # the padded size; read at run time where a relaxed trace has
+            # lost it
             m = cov_cross.shape[-1]
+            if m is None:
+                m = _tf.shape(cov_cross)[-1]
             # each expert's normals drawn at its own size, as `simulate`
             # draws them, and padded: a draw fills its array in order, so
             # one draw at the padded size gives a smaller expert's second

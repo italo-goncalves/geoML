@@ -2822,13 +2822,26 @@ class VGPNetwork(_GPModel):
                 self._by_likelihood(sims), self._by_likelihood(exp_vars),
                 pred_jitter, pred_smooth, pred_own)
 
-    def _measured_draws(self, forward):
-        """What the measurement samples are drawn from, one `(sim, jitter)`
-        per likelihood that carries a warping: the realizations without the
-        nodes' own residual where some node has one, its variance then
-        joining the latent jitter, so that the samples average back to the
-        prediction rather than to `n_sim` draws of it."""
+    def _measured_draws(self, forward, support=None):
+        """What the measurement samples are drawn from, one `(sim, jitter,
+        nugget)` per likelihood that carries a warping: the realizations
+        without the nodes' own residual where some node has one, its
+        variance then joining the latent jitter, so that the samples average
+        back to the prediction rather than to `n_sim` draws of it. On a
+        `support` each row's points are reduced to the row as a measurement
+        of the row reads them (`support_row`), with the nugget the average
+        keeps; the jitter is averaged by the weights, as if the same at
+        every point, which it is to first order across a support short
+        against the ranges. `nugget` is None at points."""
         _, _, sims, _, jitters, smooths, owns = forward
+        if support is not None:
+            support = _latent.inputs._Support(*support)
+            w = support.weights
+            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
+
+            def averaged(v):
+                return None if v is None else _tf.einsum(
+                    "nm,nms->ns", w, _tf.reshape(v, [n, m, -1]))
         draws = []
         for sim, jitter, smooth, own, lik in zip(
                 sims, jitters, smooths, owns, self.likelihoods):
@@ -2837,7 +2850,11 @@ class VGPNetwork(_GPModel):
             if smooth is not None:
                 sim = smooth
                 jitter = own if jitter is None else jitter + own
-            draws.append((sim, jitter))
+            nugget = None
+            if support is not None:
+                sim, nugget = lik.support_row(sim, support)
+                jitter = averaged(jitter)
+            draws.append((sim, jitter, nugget))
         return draws
 
     def _predict_raw(self, x_new, variable_inputs, x_var=None,
@@ -2867,7 +2884,7 @@ class VGPNetwork(_GPModel):
                     )
                 )
             if draws:
-                return output, self._measured_draws(forward)
+                return output, self._measured_draws(forward, support)
             return output
 
     def predict(self, newdata: "_data._SpatialData",
@@ -3151,12 +3168,14 @@ class VGPNetwork(_GPModel):
         return traced
 
     def _measure_raw(self, x, x_var, shifts, jitter_shifts, n_sim, n_nodes,
-                     seed):
+                     seed, support=None):
         """The measurement samples at `x`: one `[n, size, n_sim *
         n_nodes]` tensor per likelihood that carries a warping, each
         likelihood's noise nodes rotated by its `shifts` and its jitter's
-        by its `jitter_shifts` (see `measurement_batches`)."""
-        draws = self._measured_draws(self._forward(x, x_var, n_sim, seed))
+        by its `jitter_shifts` (see `measurement_batches`); on a `support`,
+        of each row's average."""
+        draws = self._measured_draws(
+            self._forward(x, x_var, n_sim, seed, support), support)
         return self._samples_raw(draws, shifts, jitter_shifts, n_nodes)
 
     def _samples_function(self, jit):
@@ -3181,8 +3200,10 @@ class VGPNetwork(_GPModel):
         return [lik.measurement_samples(
                     sim, n_nodes, shift=shift,
                     **({} if jitter is None else {
-                        "jitter": jitter, "jitter_shift": jitter_shift}))
-                for (sim, jitter), lik, shift, jitter_shift
+                        "jitter": jitter, "jitter_shift": jitter_shift}),
+                    **({} if nugget is None else {
+                        "nugget_variance": nugget}))
+                for (sim, jitter, nugget), lik, shift, jitter_shift
                 in zip(draws, measured, shifts, jitter_shifts)]
 
     def _rotations(self, rows, n_sim):
@@ -4780,8 +4801,9 @@ class VGPNetwork(_GPModel):
         graph gives them, and writes the batch's columns, so that a
         cancelled prediction keeps those of the batches that landed. A
         column already there keeps its values elsewhere, so a prediction
-        finished in parts fills it in parts."""
-        if newdata.rows_per_location != 1:
+        finished in parts fills it in parts. A support the container holds
+        is checked by its average, as a measurement of it reads."""
+        if newdata.rows_per_location != 1                 and getattr(newdata, "_support", None) is None:
             return None
         visit = _np.ones(newdata.n_data, dtype=bool) if where is None \
             else where
@@ -4929,7 +4951,11 @@ class VGPNetwork(_GPModel):
                 # the centres, each answering at its support points: what a
                 # block's fan-out was, drawn inside the block given its mean
                 data_coords = _np.asarray(newdata.coordinates[batch])
+                # a container's own support is reduced by its weights,
+                # which may differ; a block model's sub-blocks weigh alike
                 splits, x_var = len(batch), None
+                if getattr(newdata, "_support", None) is not None:
+                    splits = _tf.constant(support[1], _tf.float64)
                 n_rows = len(batch) * support[1].shape[1]
                 extra["support"] = tuple(
                     _tf.constant(a, _tf.float64) for a in support)
@@ -5013,11 +5039,10 @@ class VGPNetwork(_GPModel):
         A block model's comes from its sub-blocks; where the network cannot
         read a support, its blocks fan out into their sub-blocks as points,
         as they always did. A support the container holds is refused there
-        instead, since its points are not the container's to lay out. The
-        likelihoods reduce a support's points by their plain mean, the
-        reduction a block's sub-blocks always took, so a support of unequal
-        weights -- a drillhole's intervals cut into a varying number of
-        pieces -- is refused rather than averaged wrongly.
+        instead, since its points are not the container's to lay out. A
+        support the container holds is reduced by its weights (a drillhole's
+        intervals cut into a varying number of pieces), a block's sub-blocks
+        by their plain mean.
         """
         stored = getattr(newdata, "_support", None) is not None
         if not stored and newdata.rows_per_location == 1:
@@ -5028,15 +5053,7 @@ class VGPNetwork(_GPModel):
                     "this network does not read a support yet "
                     "(docs/support.md): predict at the points")
             return None
-        support = newdata.get_batched_support(rows)
-        weights = support[1]
-        if not _np.allclose(weights, 1.0 / weights.shape[1], rtol=0,
-                            atol=1e-12):
-            raise NotImplementedError(
-                "%s holds supports of unequal weights, which a prediction "
-                "does not read yet; predict at the points or on a block "
-                "model" % type(newdata).__name__)
-        return support
+        return newdata.get_batched_support(rows)
 
     def _chunked_by_rows(self):
         """Whether a GP node sizes a quadrature or pathwise chunk by the
@@ -5226,11 +5243,9 @@ class VGPNetwork(_GPModel):
         --------
         predict_measurements : the same samples, assembled and returned.
         """
-        if getattr(newdata, "_support", None) is not None:
-            raise NotImplementedError(
-                "measurements over a support are not drawn yet "
-                "(docs/support.md): ask this of points")
-        if newdata.rows_per_location != 1:
+        # a support the container holds is measured by its average; a
+        # block model's sub-blocks are not something an assay reads
+        if newdata.rows_per_location != 1                 and getattr(newdata, "_support", None) is None:
             raise ValueError(
                 "a measurement is of a point, and %s fans each location out "
                 "into %d rows; ask this of the data the model was trained "
@@ -5255,7 +5270,7 @@ class VGPNetwork(_GPModel):
         # every call, so two containers of one size get the same uniforms
         # row for row: nothing to a per-row score, and a caller reading
         # samples jointly across calls should know (`_rotation`).
-        def batch_measure(x, x_var, n_splits, rows):
+        def batch_measure(x, x_var, n_splits, rows, support=None):
             # the rotations are the batch's rows' slices of seeded streams,
             # drawn here and handed to the graph; the jitter's whether or
             # not a likelihood has one, which only the trace can tell
@@ -5265,7 +5280,7 @@ class VGPNetwork(_GPModel):
                 return self._with_xla(
                     lambda jit: self._measure_function(jit),
                     x, x_var, shifts, jitter_shifts, n_sim, n_nodes,
-                    self.options.seed)
+                    self.options.seed, support)
 
         def passes(where):
             for rows, output in self._over_batches(

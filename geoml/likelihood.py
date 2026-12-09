@@ -189,9 +189,38 @@ _NOISE_SHARES = _tf.clip_by_value(0.5 * _tf.math.erfc(-_ROOTS_64),
                                   1e-15, 1.0 - 1e-15)
 
 
+def _support_weights(n_splits):
+    """The weights of a support's points, ``[blocks, m]``, where `n_splits`
+    is a weight matrix rather than a count of blocks; None otherwise. A
+    block model's sub-blocks weigh alike, and pass their count; a support
+    a container holds passes its weights, which may differ (a drillhole's
+    intervals cut into different numbers of pieces, padded at weight
+    zero)."""
+    if n_splits is None or isinstance(n_splits, int):
+        return None
+    if len(getattr(n_splits, "shape", ())) != 2:
+        return None
+    return n_splits
+
+
+def _by_block(x, weights):
+    """`x` grouped by block, ``[blocks, m, ...]``, and the weights shaped to
+    broadcast against it."""
+    weights = _tf.cast(weights, x.dtype)
+    grouped = _tf.reshape(
+        x, _tf.concat([_tf.shape(weights), _tf.shape(x)[1:]], axis=0))
+    shape = _tf.concat([_tf.shape(weights),
+                        _tf.ones([_tf.rank(x) - 1], _tf.int32)], axis=0)
+    return grouped, _tf.reshape(weights, shape)
+
+
 def _aggregate(x, n_splits=None, fun=_tf.reduce_mean):
     if n_splits is None:
         return x
+    weights = _support_weights(n_splits)
+    if weights is not None:
+        grouped, w = _by_block(x, weights)
+        return _tf.reduce_sum(grouped * w, axis=1)
 
     # agg = _tf.stack([fun(y, axis=0) for y in _tf.split(x, n_splits, axis=0)], axis=0)
     # integer division: inside a graph with the rows unknown, `rows /
@@ -225,6 +254,11 @@ def _dispersion(x, n_splits=None):
     """
     if n_splits is None:
         return _tf.fill(_tf.shape(x), _tf.constant(_np.nan, dtype=x.dtype))
+    weights = _support_weights(n_splits)
+    if weights is not None:
+        grouped, w = _by_block(x, weights)
+        mean = _tf.reduce_sum(grouped * w, axis=1, keepdims=True)
+        return _tf.reduce_sum(w * (grouped - mean) ** 2, axis=1)
 
     n = _tf.shape(x)[0] // n_splits
     grouped = _tf.reshape(
@@ -276,6 +310,12 @@ def _proportions(x, cutoffs, n_splits=None):
     if n_splits is None:
         below = _tf.cast(x[..., None] <= cuts[:, None, :], x.dtype)
         return _tf.reduce_mean(below, axis=2)
+    weights = _support_weights(n_splits)
+    if weights is not None:
+        grouped, w = _by_block(x, weights)
+        below = _tf.cast(grouped[..., None] <= cuts[:, None, :], x.dtype)
+        return _tf.reduce_mean(
+            _tf.reduce_sum(below * w[..., None], axis=1), axis=2)
 
     n = _tf.shape(x)[0] // n_splits
     grouped = _tf.reshape(
@@ -343,12 +383,19 @@ def _divided(x, cutoffs, n_splits=None, realizations=None):
             _tf.concat([_tf.shape(x)[:2], [_tf.shape(cuts)[-1]]], axis=0),
             dtype=x.dtype)
 
-    n = _tf.shape(x)[0] // n_splits
-    grouped = _tf.reshape(
-        x, _tf.concat([[n_splits, n], _tf.shape(x)[1:]], axis=0))
+    weights = _support_weights(n_splits)
+    if weights is not None:
+        # by weight: a point of weight zero (padding) sits on neither side;
+        # the coherence reads every point alike
+        grouped, w = _by_block(x, weights)
+    else:
+        n = _tf.shape(x)[0] // n_splits
+        grouped = _tf.reshape(
+            x, _tf.concat([[n_splits, n], _tf.shape(x)[1:]], axis=0))
     drawn = grouped if realizations is None else _tf.reshape(
         realizations,
-        _tf.concat([[n_splits, n], _tf.shape(realizations)[1:]], axis=0))
+        _tf.concat([_tf.shape(grouped)[:2], _tf.shape(realizations)[1:]],
+                   axis=0))
     coherence = _coherence(drawn)
 
     # the prediction at each sub-block, a realization axis of one
@@ -356,7 +403,7 @@ def _divided(x, cutoffs, n_splits=None, realizations=None):
     below = _tf.cast(grouped[..., None] <= cuts[:, None, :], x.dtype)
 
     # what share of this block's sub-blocks sit below
-    share = _tf.reduce_mean(below, axis=1)
+    share = _tf.reduce_mean(below, axis=1) if weights is None         else _tf.reduce_sum(below * w[..., None], axis=1)
     straddles = _tf.cast(
         (share > 0.0) & (share < 1.0), x.dtype)
     return _tf.reduce_mean(straddles, axis=2) * coherence[:, :, None]
@@ -636,7 +683,8 @@ class _Likelihood(_gpr.Parametric):
                            _tf.constant(1.0, _tf.float64)).quantile(u)
 
     def measurement_samples(self, sims, n_nodes=_MEASUREMENT_NODES,
-                            shift=None, jitter=None, jitter_shift=None):
+                            shift=None, jitter=None, jitter_shift=None,
+                            nugget_variance=None):
         """What a *measurement* at each location would read.
 
         A prediction reports the ground, the noise having been integrated out,
@@ -660,6 +708,8 @@ class _Likelihood(_gpr.Parametric):
         realizations leave out because a GP node's input is uncertain; each
         node then carries a draw of it beside its noise value (see
         `_jitter_draws`), rotated by `jitter_shift`, `(rows, 1, n_sim)`.
+        `nugget_variance`, `(rows, variables)`, replaces the nugget at a
+        point where the rows are supports' averages (`support_row`).
 
         Returns
         -------
@@ -672,7 +722,12 @@ class _Likelihood(_gpr.Parametric):
             # its draws turned apart from the noise's where no jitter's are
             if jitter_shift is None and shift is not None:
                 jitter_shift = _tf.math.floormod(shift[:, :1, :] + 0.5, 1.0)
-            jitter = self._with_nugget(jitter, sims)
+            # on a support, the nugget its average keeps (`support_row`)
+            if nugget_variance is None:
+                jitter = self._with_nugget(jitter, sims)
+            else:
+                jitter = nugget_variance if jitter is None \
+                    else jitter + nugget_variance
         if jitter is not None:
             spread = _tf.sqrt(jitter)[:, :, None] \
                 * self._jitter_draws(n_nodes, jitter_shift)
@@ -737,6 +792,38 @@ class _Likelihood(_gpr.Parametric):
             _tf.sqrt(nugget)[:, :, None])
         return _tf.maximum(second - first ** 2, 0.0)
 
+    def _nugget_covariance(self, support):
+        """The nugget field's correlation among each support's points,
+        ``[n, m, m]``: a Gaussian kernel of `nugget_range`, averaged over
+        each point's extent."""
+        offsets, extents = support.offsets, support.extents
+        m = _tf.shape(offsets)[1]
+        d = _tf.cast(_tf.shape(offsets)[2], _tf.float64)
+        scale = self.nugget_range ** 2 + extents[:, :, None] \
+            + extents[:, None, :]                          # [n, m, m]
+        distance = _tf.reduce_sum(
+            (offsets[:, :, None, :] - offsets[:, None, :, :]) ** 2, axis=3)
+        cov = (self.nugget_range ** 2 / scale) ** (d / 2) \
+            * _tf.exp(-distance / (2 * scale))
+        return cov + 1e-8 * _tf.eye(m, dtype=_tf.float64)[None]
+
+    def support_row(self, sims, support):
+        """A support's realizations reduced to its row, drawing nothing: the
+        weighted average in data units taken back to the latent, and the
+        nugget's variance left on it, ``nugget * w' C w`` (None without a
+        nugget). What a measurement over a support is sampled from; unlike
+        `row_latent`, which centres on a pair of nugget draws for training,
+        it does not depend on the batch, at the price of the nugget's
+        second-order term under a nonlinear warping."""
+        latent = self._support_average(sims, support)
+        nugget = self._nugget()
+        if nugget is None:
+            return latent, None
+        w = support.weights
+        share = _tf.einsum("np,npq,nq->n", w,
+                           self._nugget_covariance(support), w)
+        return latent, nugget[:, :, 0] * share[:, None]
+
     def _nugget_draws(self, sims, support, seed):
         """A draw of the nugget at every point of a support, shaped as
         `sims` (``[n * m, size, n_sim]``), and how much of the nugget's
@@ -746,16 +833,8 @@ class _Likelihood(_gpr.Parametric):
         over each point's extent."""
         nugget = self._nugget()
         shape = _tf.shape(sims)
-        offsets, extents = support.offsets, support.extents
-        n, m = _tf.shape(offsets)[0], _tf.shape(offsets)[1]
-        d = _tf.cast(_tf.shape(offsets)[2], _tf.float64)
-        scale = self.nugget_range ** 2 + extents[:, :, None] \
-            + extents[:, None, :]                          # [n, m, m]
-        distance = _tf.reduce_sum(
-            (offsets[:, :, None, :] - offsets[:, None, :, :]) ** 2, axis=3)
-        cov = (self.nugget_range ** 2 / scale) ** (d / 2) \
-            * _tf.exp(-distance / (2 * scale))
-        cov = cov + 1e-8 * _tf.eye(m, dtype=_tf.float64)[None]
+        n, m = _tf.shape(support.offsets)[0], _tf.shape(support.offsets)[1]
+        cov = self._nugget_covariance(support)
         chol = _tf.linalg.cholesky(cov)
         normals = _tf.random.stateless_normal(
             [n, m, shape[1] * shape[2]], seed, dtype=_tf.float64)

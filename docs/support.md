@@ -491,13 +491,14 @@ Where the build departs from the decisions above, and why.
   sub-blocks; a container's own stored support is refused there. Two
   refinement tests that pin a Monte Carlo pass count are held to the
   fan-out.
-- **Supports of unequal weights are refused in prediction** (a drillhole's
-  intervals cut into different numbers of pieces); training reads them.
+- **Supports of unequal weights** (a drillhole's intervals cut into
+  different numbers of pieces) are read by their weights in prediction
+  since stage 16, as in training.
 - **`DrillholeData.as_point_data(piece=)` is opt-in (D15)**: `None`, the
   default, converts to points as before.
-- **Not yet reading a support**: `train_by_expert`, `train_sem`,
-  `ProjectedVGP`, `predict_measurements` and `cross_validate`'s measurement
-  scores; each refuses with a message. On the roadmap.
+- **Not yet reading a support**: `train_sem` and `ProjectedVGP`, each
+  refusing with a message (`train_by_expert` reads one since stage 11, the
+  measurement doors since stage 16).
 
 ## Next stages (planned 8 December 2026)
 
@@ -735,6 +736,25 @@ decided), those two refusing a block model rather than fanning it out.
     by the weights rather than the plain mean). Tests: a support of one
     point gives the point's samples; the PITs of a supported validation set
     uniform on data the model generated.
+    *Built 9 December 2026.* The block reductions (`_aggregate`,
+    `_dispersion`, `_proportions`, `_divided`) take a support's weights,
+    `[blocks, m]`, where they took a count of blocks: a container's own
+    support is reduced by them, a block model's sub-blocks still by their
+    count, bit for bit as before. A measurement over a support is drawn
+    from the row's average (`support_row`: the weighted mean in data
+    units, back to the latent, and the nugget it keeps, `nugget * w' C w`,
+    integrated beside the noise as a jitter is); unlike training's
+    `row_latent` it draws no nugget pair, so a sample does not depend on
+    its batch, at the price of the nugget's second-order term under a
+    nonlinear warping. A latent jitter is averaged by the weights, taken
+    alike across a support. `predict`'s `pit_*` columns, the measurement
+    doors and `cross_validate` follow. Tests: a weighted support's latent
+    mean is the weighted mean of its points' (1e-9); a one-point support
+    measures as the point does within Monte Carlo; batch invariance; PITs
+    uniform (KS) on data drawn from the model, each row from a realization
+    of its own -- one realization is one field over every row, and rows
+    sharing it fail any independence test, at points as on supports;
+    cross-validation on a supported container.
 17. **Real data and the release** (internal only, nothing from them in the
     repository). A drillhole database with mixed interval lengths (the
     GeoScape Macpass 03 project, read without touching it): raw intervals
