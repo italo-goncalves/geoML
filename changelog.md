@@ -126,8 +126,8 @@ order in the support's size: 3 mm median at 1 m intervals on chapter 17's
 section, 4 cm at 4 m) -- both under the joint propagation, the default. Blocks are predicted as one row each through
 their support wherever every GP node can read one, by expert too
 (`predict_by_expert`, `refine(by_expert=True)`), a location going to the
-experts its centre needs; a GP on a GP or a walk under the marginal rule
-and the uncertain-input nodes keep the sub-block fan-out. Block predictions move slightly: the
+experts its centre needs; nothing fans a block out into its sub-blocks
+any more (below). Block predictions move slightly: the
 value is an average over draws inside the block rather than over fixed
 sub-blocks (within 2% on the tests that pinned the fan-out). Points
 holding a support are predicted over it, a support of unequal weights
@@ -135,6 +135,20 @@ averaged by its weights; a measurement over a support
 (`predict_measurements`, `measurement_batches`, the `pit_*` and `warped_*`
 columns, `cross_validate`'s scores) is of the support's average, with the
 nugget the average keeps.
+* **Breaking: a network that cannot read a support refuses a block
+model.** Until now such a network predicted a block by fanning it out into
+its sub-blocks as points. Those networks are a GP node reading another GP
+node or a walk under the marginal rule (`GPOptions(propagation=
+"marginal")`, which every model saved before 0.9.0 takes),
+`UncertainInputGP` (deprecated since 0.9.0) and
+`GradientConstrainedInput`; `predict`, `refine` and `predict_by_expert`
+now raise a `ValueError` naming the node before anything is written into
+the container. A saved deep model or walk reads blocks once switched to
+the joint rule -- `model.options.propagation = "joint"` and
+`model.options.expert_propagation = "independent"` -- but its parameters
+were fitted under the marginal rule, and the prediction is a different
+model's until it is trained a little under the new one. Points, and
+networks of GP nodes on their inputs, are untouched.
 * **The nugget and the measurement error come apart** (opt-in). Until now
 a likelihood's `noise` held both. A continuous likelihood built with
 `nugget=` and `nugget_range=` carries the nugget as a latent variance of

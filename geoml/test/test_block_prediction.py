@@ -170,12 +170,8 @@ def test_the_blocks_still_average_their_sub_blocks():
 # --------------------------------------------------------------------------- #
 # within-block dispersion
 # --------------------------------------------------------------------------- #
-def _dispersed(model, n_sim=8, discretization=(3, 3), fanned=False):
+def _dispersed(model, n_sim=8, discretization=(3, 3)):
     """A block model, and its own sub-blocks predicted as points.
-
-    `fanned` predicts the blocks as a network that reads no support does,
-    each fanned out into its sub-blocks as points, whose realizations are
-    then exactly the points' own.
 
     With the noise on, as it is by default: the two paths see the same field,
     because integrating the noise out is a deterministic function of the
@@ -186,12 +182,7 @@ def _dispersed(model, n_sim=8, discretization=(3, 3), fanned=False):
     """
     blocks = _blocks(discretization)
     model.options.prediction_batch_size = 10 ** 9
-    if fanned:
-        model._reads_support = lambda: False
-    try:
-        model.predict(blocks, n_sim=n_sim)
-    finally:
-        model.__dict__.pop("_reads_support", None)
+    model.predict(blocks, n_sim=n_sim)
 
     points = geoml.data.PointData.from_array(
         blocks.get_batched_coordinates(np.arange(blocks.n_data))[0])
@@ -204,22 +195,19 @@ def _dispersed(model, n_sim=8, discretization=(3, 3), fanned=False):
 
 def test_the_dispersion_is_the_spread_of_the_sub_blocks():
     """What the column claims: the variance over a block's own sub-blocks,
-    averaged over realizations. Checked on the fan-out, where the
-    sub-blocks' realizations can be had as points; a support's are drawn
-    inside the block given its mean and cannot."""
+    averaged over realizations. A block's realizations are drawn inside it
+    from its support, so they are not the sub-blocks predicted as points
+    (as they were while blocks fanned out, until 0.11.0): the two are
+    compared as Monte Carlo estimates of one number, measured within 16%
+    a block and 2.5% on the mean at 400 realizations."""
     model = _model()
-    blocks, grouped = _dispersed(model, fanned=True)
-
-    # the block value being the mean of its sub-blocks is what says both
-    # predictions saw the same field; without it the comparison below proves
-    # nothing
-    assert np.allclose(grouped.mean(axis=1),
-                       np.asarray(blocks.variables["v"].simulations),
-                       atol=1e-10)
+    blocks, grouped = _dispersed(model, n_sim=400)
 
     stored = blocks.variables["v"].dispersion.values.to_numpy()
-    assert np.allclose(stored, grouped.var(axis=1).mean(axis=1), atol=1e-12)
+    want = grouped.var(axis=1).mean(axis=1)
     assert np.all(stored >= 0.0)
+    assert np.allclose(stored, want, rtol=0.25)
+    assert abs(stored.mean() / want.mean() - 1) < 0.06
 
 
 def test_the_measurement_variance_averages_over_the_sub_blocks():

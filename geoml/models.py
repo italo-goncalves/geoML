@@ -3336,7 +3336,7 @@ class VGPNetwork(_GPModel):
         return blocks
 
     def _transformed(self, container, rows=None, root=None, centres=False):
-        """The locations of `container` (every row of a block's fan-out, or
+        """The locations of `container` (every row of a block's sub-blocks, or
         with `centres` the locations themselves) in an input's transformed
         space, the space its kernels measure; the first input by default."""
         if root is None:
@@ -3387,7 +3387,7 @@ class VGPNetwork(_GPModel):
 
     def _fixed_table(self, container, rows=None, centres=False):
         """The fixed weights at `rows` of `container` (every row of a
-        block's fan-out, or with `centres` the locations themselves), every
+        block's sub-blocks, or with `centres` the locations themselves), every
         input's experts side by side, `(rows,
         experts)` -- under the balanced blend their squares, the share of
         the variance, so that a row sums to one either way. Read at the
@@ -4714,6 +4714,8 @@ class VGPNetwork(_GPModel):
                  check_measurements=True, grouped=False):
         if self.data.n_dim != newdata.n_dim:
             raise ValueError("dimension of newdata is incompatible with model")
+        # before anything is allocated, so a refusal leaves newdata as it was
+        self._check_predicted_support(newdata)
         where = _where_mask(newdata, where)
         n_sim = _simulation_count(newdata, self.variables, n_sim,
                                   keep=where is not None)
@@ -4866,8 +4868,8 @@ class VGPNetwork(_GPModel):
         prediction, 1.6 s to run the second). A copy's answer is its row's,
         and only the batch's own rows are handed back.
 
-        A discretized block fans out into several rows before it reaches the
-        model, so the batch is measured in those rows: otherwise
+        A block or a supported location answers at each of its support
+        points, so the batch is measured in those rows: otherwise
         `prediction_batch_size` would mean `prod(discretization)` times as much
         work here as it does on a grid of points.
 
@@ -4948,8 +4950,7 @@ class VGPNetwork(_GPModel):
                 x_var = _tf.constant(data_var, _tf.float64)
                 n_rows = len(data_coords)
             else:
-                # the centres, each answering at its support points: what a
-                # block's fan-out was, drawn inside the block given its mean
+                # the centres, each answering at its support points
                 data_coords = _np.asarray(newdata.coordinates[batch])
                 # a container's own support is reduced by its weights,
                 # which may differ; a block model's sub-blocks weigh alike
@@ -5012,47 +5013,66 @@ class VGPNetwork(_GPModel):
         if self.options.verbose:
             print("\n")
 
-    def _reads_support(self):
-        """Whether every GP node of the network averages its kernel over
-        a support (`docs/support.md`): not where a GP node reads a walk or
-        another GP node under the marginal rule, nor a node that takes no
-        support."""
+    def _support_refusal(self):
+        """Why the network cannot average over a support, or None.
+
+        Every GP node reads a support by its kernel (`docs/support.md`)
+        except under the marginal rule, where a GP node reading a walk or
+        another GP node has no covariance among a row's points to average
+        with; `UncertainInputGP` and `GradientConstrainedInput` read none.
+        Until 0.11.0 such a network predicted a block model by fanning its
+        blocks out into their sub-blocks as points; it now refuses one.
+        """
         network = _latent.network
         joint = getattr(self.options, "propagation", "marginal") == "joint"
         for node in self._nodes():
+            name = "%s (%s)" % (node.name, type(node).__name__)
             if isinstance(node, network.GradientConstrainedInput):
-                return False
+                return ("%s reads directional data, which are points: a "
+                        "network holding one predicts no block or support; "
+                        "predict at points" % name)
             if not isinstance(node, network._GPNode):
                 continue
-            if type(node)._supported is network._GPNode._supported \
-                    or isinstance(node, network.UncertainInputGP):
-                return False
+            if isinstance(node, network.UncertainInputGP):
+                return ("%s, deprecated since 0.9.0, reads no support: "
+                        "take a BasicGP on a GaussianInput, or predict at "
+                        "points" % name)
+            if type(node)._supported is network._GPNode._supported:
+                return ("%s reads no support: predict at points" % name)
             if not joint and any(
                     isinstance(p, (network._GPNode, network.GPWalk))
                     for p in node.get_unique_parents()):
-                return False
-        return True
+                return (
+                    "this model takes the marginal rule (a save from before "
+                    "0.9.0), under which %s, reading a GP node or a walk, "
+                    "cannot average over a block or a support. Switch it to "
+                    "the joint rule -- model.options.propagation = 'joint' "
+                    "and model.options.expert_propagation = 'independent' "
+                    "-- and train it a little before predicting: its "
+                    "parameters were fitted under the other rule" % name)
+        return None
+
+    def _check_predicted_support(self, newdata):
+        """Refuses a block model or a supported container that the network
+        cannot read a support for (`_support_refusal`)."""
+        if getattr(newdata, "_support", None) is None                 and newdata.rows_per_location == 1:
+            return
+        reason = self._support_refusal()
+        if reason is not None:
+            raise ValueError(reason)
 
     def _predicted_support(self, newdata, rows):
-        """The support `predict` reads at `rows` of `newdata`, or None.
+        """The support `predict` reads at `rows` of `newdata`, or None at
+        bare points.
 
-        A block model's comes from its sub-blocks; where the network cannot
-        read a support, its blocks fan out into their sub-blocks as points,
-        as they always did. A support the container holds is refused there
-        instead, since its points are not the container's to lay out. A
-        support the container holds is reduced by its weights (a drillhole's
-        intervals cut into a varying number of pieces), a block's sub-blocks
-        by their plain mean.
+        A block model's comes from its sub-blocks, a supported container's
+        from what it holds (reduced by its weights, which may differ; a
+        block's sub-blocks weigh alike). A network that cannot read one
+        refuses (`_check_predicted_support`).
         """
-        stored = getattr(newdata, "_support", None) is not None
-        if not stored and newdata.rows_per_location == 1:
+        if getattr(newdata, "_support", None) is None                 and newdata.rows_per_location == 1:
             return None
-        if not self._reads_support():
-            if stored:
-                raise NotImplementedError(
-                    "this network does not read a support yet "
-                    "(docs/support.md): predict at the points")
-            return None
+        self._check_predicted_support(newdata)
         return newdata.get_batched_support(rows)
 
     def _chunked_by_rows(self):

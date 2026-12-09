@@ -673,28 +673,27 @@ def _blocks():
                                discretization=[3, 3])
 
 
-def _fanned(model, target):
-    """The prediction the network gave before: each block fanned out into
-    its sub-blocks as points."""
-    model._reads_support = lambda: False
-    try:
-        model.predict(target, n_sim=8)
-    finally:
-        del model._reads_support
+def _sub_block_means(model, blocks):
+    """Each block's mean of its sub-blocks' latent means, the sub-blocks
+    predicted as points: what fanning a block out gave until 0.11.0."""
+    points = geoml.data.PointData.from_array(
+        blocks.get_batched_coordinates(np.arange(blocks.n_data))[0])
+    model.predict(points, n_sim=2)
+    mean = np.asarray(points.variables["v"].latent_mean.values)
+    return mean.reshape(blocks.n_data, -1).mean(axis=1)
 
 
 def test_a_block_is_predicted_from_its_centre_and_support():
     model = _supported_model()
     model.train_full(3)
-    supported, fanned = _blocks(), _blocks()
+    supported = _blocks()
     model.predict(supported, n_sim=8)
-    _fanned(model, fanned)
-    a, b = supported.variables["v"], fanned.variables["v"]
+    a = supported.variables["v"]
     # a support point's posterior mean is the point's, read through a ball
-    # of its sub-block's variance, so the block's latent mean is the
-    # fan-out's but for that smoothing; its realizations now carry the
+    # of its sub-block's variance, so the block's latent mean is the mean of
+    # its sub-blocks' but for that smoothing; its realizations carry the
     # variance the support leaves inside the block given its mean
-    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    diff = np.asarray(a.latent_mean.values)         - _sub_block_means(model, _blocks())
     assert 0 < np.max(np.abs(diff)) < 2e-3
     sims = np.asarray(a.simulations)
     assert sims.shape == (20, 8) and np.all(np.isfinite(sims))
@@ -712,7 +711,11 @@ def test_a_blocks_answer_does_not_depend_on_its_batch():
                        np.asarray(parts.variables["v"].simulations)[keep])
 
 
-def test_a_network_that_cannot_read_a_support_fans_blocks_out():
+def test_a_network_that_cannot_read_a_support_refuses_blocks():
+    """Under the marginal rule a GP on a GP has no covariance among a
+    block's points to average with; until 0.11.0 it fanned the block out
+    into its sub-blocks as points, and now refuses before writing anything,
+    saying how to switch to the joint rule -- after which it predicts."""
     geoml.set_seed(0)
     data = _supported_model().data
     root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
@@ -725,10 +728,32 @@ def test_a_network_that_cannot_read_a_support_fans_blocks_out():
         data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
         options=geoml.models.GPOptions(verbose=False, jit_predict=False,
                                        propagation="marginal"))
-    assert not model._reads_support()
+    assert "marginal rule" in model._support_refusal()
     blocks = _blocks()
+    with pytest.raises(ValueError, match="propagation = 'joint'"):
+        model.predict(blocks, n_sim=2)
+    assert "v" not in blocks.variables
+
+    model.options.propagation = "joint"
+    model.options.expert_propagation = "independent"
+    assert model._support_refusal() is None
     model.predict(blocks, n_sim=2)
     assert np.all(np.isfinite(np.asarray(blocks.variables["v"].simulations)))
+
+
+def test_an_uncertain_input_gp_refuses_blocks():
+    data = _supported_model().data
+    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
+                                                             seed=0),
+                             transform=geoml.transform.Isotropic(25.0))
+    leaf = latent.UncertainInputGP(root, size=1)
+    model = geoml.models.VGPNetwork(
+        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+    blocks = _blocks()
+    with pytest.raises(ValueError, match="UncertainInputGP"):
+        model.predict(blocks, n_sim=2)
+    assert "v" not in blocks.variables
 
 
 def test_points_holding_a_support_are_predicted_over_it():
@@ -1013,17 +1038,16 @@ def test_a_gp_on_a_gp_trains_on_supports_with_every_trainer():
     model.train_svi(1)
     model.train_by_expert(1, batch_size=20)
     assert np.all(np.isfinite(model.training_log))
-    assert model._reads_support()
+    assert model._support_refusal() is None
 
 
 def test_a_deep_networks_block_is_predicted_from_its_support():
     model, _ = _deep_supported_model()
     model.train_full(3)
-    supported, fanned = _blocks(), _blocks()
+    supported = _blocks()
     model.predict(supported, n_sim=8)
-    _fanned(model, fanned)
-    a, b = supported.variables["v"], fanned.variables["v"]
-    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    a = supported.variables["v"]
+    diff = np.asarray(a.latent_mean.values)         - _sub_block_means(model, _blocks())
     assert np.max(np.abs(diff)) < 2e-2
     sims = np.asarray(a.simulations)
     assert sims.shape == (20, 8) and np.all(np.isfinite(sims))
@@ -1103,7 +1127,7 @@ def test_a_walk_carries_a_support_from_its_centre_to_first_order():
 
 def test_a_walk_network_trains_on_supports():
     model, _ = _walk_supported_model(_segments)
-    assert model._reads_support()
+    assert model._support_refusal() is None
     model.train_full(3)
     model.train_svi(1)
     assert np.all(np.isfinite(model.training_log))
@@ -1111,11 +1135,10 @@ def test_a_walk_network_trains_on_supports():
 
 def test_a_walk_networks_block_is_predicted_from_its_support():
     model, _ = _walk_supported_model()
-    supported, fanned = _blocks(), _blocks()
+    supported = _blocks()
     model.predict(supported, n_sim=8)
-    _fanned(model, fanned)
-    a, b = supported.variables["v"], fanned.variables["v"]
-    diff = np.asarray(a.latent_mean.values) - np.asarray(b.latent_mean.values)
+    a = supported.variables["v"]
+    diff = np.asarray(a.latent_mean.values)         - _sub_block_means(model, _blocks())
     assert np.max(np.abs(diff)) < 2e-2
     sims = np.asarray(a.simulations)
     assert sims.shape == (20, 8) and np.all(np.isfinite(sims))

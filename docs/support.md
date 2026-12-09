@@ -485,12 +485,13 @@ Where the build departs from the decisions above, and why.
   spread at every point, in data units, is added to the spread of the
   points' values; its range being short against a block, the correlation
   between the points is left out.
-- **The fan-out stays where a network cannot read a support (D12).** Deep
-  trees, walks, expert slots, `UncertainInputGP` and
-  `GradientConstrainedInput` keep predicting blocks through their
-  sub-blocks; a container's own stored support is refused there. Two
-  refinement tests that pin a Monte Carlo pass count are held to the
-  fan-out.
+- **The fan-out is gone (D12, stage 14).** A network that cannot read a
+  support -- a GP node on a GP node or a walk under the marginal rule,
+  `UncertainInputGP`, `GradientConstrainedInput` -- refuses a block model
+  and a supported container alike, before anything is written; the
+  marginal case names the two options that switch a model to the joint
+  rule. The user chose this over keeping the fan-out for old saves
+  (9 December 2026), for a minor version that documents it.
 - **Supports of unequal weights** (a drillhole's intervals cut into
   different numbers of pieces) are read by their weights in prediction
   since stage 16, as in training.
@@ -702,6 +703,25 @@ decided), those two refusing a block model rather than fanning it out.
     Measured on the Assen block model (908k blocks, internal): time and
     memory of a prediction by the support against the fan-out on the
     commit before, recorded in the changelog.
+    *Built 9 December 2026*, as option (b) of the user's choice: the
+    marginal rule refuses too, rather than keeping the fan-out for saves
+    from before 0.9.0. Switching such a model is two options
+    (`propagation="joint"`, `expert_propagation="independent"`), read on
+    every call, so a save need not be rebuilt -- but not done when a model
+    opens, since its parameters were fitted under the other rule and some
+    networks (a `Cosine` kernel, a `Spherical` one on an uncertain input)
+    the joint rule refuses. `VGPNetwork._support_refusal` says why a
+    network reads no support, `_check_predicted_support` refuses in
+    `_predict` before any allocation. The tests moved: a block's latent
+    mean is compared with its sub-blocks predicted as points (shallow, deep
+    and walk networks), and its `dispersion` with theirs as two Monte Carlo
+    estimates at 400 realizations (within 16% a block, 2.5% on the mean).
+    The refinement test that pinned a pass count on the fan-out was found
+    to rest on noise: after three iterations its model placed no contact,
+    and four realizations wobbling about the cut-off made the passes on
+    either route (1-2 on the support across twelve seeds, more on the
+    fan-out); it now trains thirty, the contact sits at z = 40 and the
+    support route refines in six passes.
 15. **`CensoredSimplex` with a nugget.** A noise per row and part through
     its shift and part integrals (`stats/censored.py`); tested against brute
     force as its other rules are; the gate's parts arm then declares one.
