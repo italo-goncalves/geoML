@@ -431,9 +431,14 @@ distribution on the limit's side, kept as `plimit_*`.
 _Avoid_: rank, percentile, quantile (a quantile is a value, this is a share)
 
 **Contact**:
-A point where a logged class changes between touching intervals of a hole,
+Where a logged class changes between touching intervals of a hole,
 carrying the class above and the class below. A class meeting an unlogged
 stretch or a gap makes none: the log says nothing about where it ended.
+Read as mass fractions, a contact is a short support holding half of each
+of its two classes and nothing else, its length taken from the two
+intervals; a point is the shortest it can be, and nothing else sets the
+two apart. A stretch where three or more classes mix is a gradational
+zone, not a contact.
 _Avoid_: boundary point, transition
 
 **Contact graph**:
