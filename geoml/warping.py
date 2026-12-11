@@ -737,6 +737,13 @@ class ZScore(_Warping):
                     _, mean[i], std[i] = _censored_normal(
                         _np.asarray(fit, dtype=float)[:, i], w / w.sum(),
                         side)
+        # a column with no spread -- a part that is the whole in every row
+        # where it is present, a category read as a mass fraction -- has
+        # nothing to scale by: it counts as a standard deviation of one.
+        # No spread is read against the column's size, since a constant
+        # put through the warpings before comes back scattered at rounding
+        std = _np.where(std > 1e-10 * _np.maximum(_np.abs(mean), 1.0),
+                        std, 1.0)
 
         if not self.parameters["mean"].fixed:
             self.parameters["mean"].set_value(mean)

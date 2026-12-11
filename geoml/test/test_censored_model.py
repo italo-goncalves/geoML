@@ -102,18 +102,18 @@ def test_a_power_of_zero_takes_no_zero():
         _model(x, coords, _censored(alpha=0.0))
 
 
-def test_categories_read_as_fractions_take_no_link():
+def test_categories_read_as_fractions_train_through_a_zscore():
     """A category read as a mass fraction is all of one part in every row,
-    so each part's positive values are all the whole: a link after the
-    simplex warping would start from no spread (a ZScore made the bound
-    -5e31 on Assen), and is refused; the simplex warping alone trains."""
+    so each part's positive values are all the whole: a ZScore after the
+    simplex warping starts from no spread, which counts as a standard
+    deviation of one (it divided by zero, and the bound read -5e31 on
+    Assen)."""
     rng = np.random.default_rng(3)
     coords = rng.uniform(0.0, 100.0, (60, 2))
     x = np.eye(D)[rng.integers(0, D, 60)]
-    with pytest.raises(wp.DomainError, match="no spread"):
-        _model(x, coords, _censored())
-    _, model = _model(x, coords, lk.CensoredSimplex(wp.ChainedWarping(
-        wp.PowerSimplex(D, alpha=0.5, fixed=False))))
+    _, model = _model(x, coords, _censored(alpha=0.5))
+    std = model.likelihoods[0].warping.warpings[-1].parameters["std"]
+    np.testing.assert_allclose(std.get_value(), 1.0)
     model.train_full(max_iter=5)
     assert np.all(np.isfinite(model.training_log))
     assert model.training_log[-1] > -1e4
