@@ -66,8 +66,10 @@ def test_a_bundle_is_passed_on_as_it_is():
         as_inputs(inputs, _x())
 
 
+# a walk reads the support too: it walks a row's centre and carries the
+# row's points through the walk's Jacobian (docs/support.md, stage 13)
 _OPENERS = {"BasicInput", "GaussianInput", "_GPNode",
-            "GradientConstrainedInput"}
+            "GradientConstrainedInput", "GPWalk"}
 
 
 def test_only_the_inputs_and_the_gp_nodes_open_the_bundle():
