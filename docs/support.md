@@ -736,7 +736,11 @@ decided), those two refusing a block model rather than fanning it out.
     of realizations sliced from a traced start, which XLA refused (the
     prediction fell back to the plain graph), and a link after the simplex
     warping started from zero spread on one-hot rows (a `ZScore` made the
-    bound -5e31), now refused at the start.
+    bound -5e31); a `ZScore` column with no spread now scales by one. The
+    block models refined on nothing, having no cut-off, until a rock read
+    as a mass fraction could declare a dominant share
+    (`MassFractionVariable.set_dominance`): a block is cut where the rock
+    dominating its sub-blocks changes inside it.
 15. **`CensoredSimplex` with a nugget.** A noise per row and part through
     its shift and part integrals (`stats/censored.py`); tested against brute
     force as its other rules are; the gate's parts arm then declares one.
