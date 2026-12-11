@@ -11,6 +11,8 @@ roadmap
 variable-block-models
 mesh-sets
 category-maps
+censoring-and-em
+support
 catalogue
 variable-paths
 cross-validation

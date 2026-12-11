@@ -1,3 +1,222 @@
+## version 0.11.0
+Samples and blocks of any size as one row each, a nugget apart from the
+measurement error, and training on censored and partly missing
+measurements (design records `docs/support.md` and
+`docs/censoring-and-em.md`). One breaking change: a network that cannot
+read a support refuses a block model (below).
+* **Censored measurements are data.** Every continuous variable and every
+component has a `censoring` column: -1 where the value lies below the
+number held in `measurements` (a laboratory's `<0.01`), +1 where it lies
+above it (`>10`), 0 or missing where the number is the measurement. Set
+by `censoring=` on `add_continuous_variable` and its vector,
+compositional and mass-fraction twins, or `set_censoring`; read by
+`get_censoring`. It rides subsetting, carrying, Zarr, the frames and the
+exports off the declarations, `clear_predictions` keeps it, and a store
+written before it opens with nothing censored.
+* **Drillhole tables read limits.** A column of text such as `<0.01` and
+`> 10` becomes numbers with their codes; `detection_limits={column:
+limit}` (or `set_detection_limit`, on a table or a whole database)
+censors every value under the limit, which is how exports write a value
+reported below it (zero, half the limit, the limit negated). The codes
+follow renaming, subsetting and filling, print beside the column's role,
+and land on whatever variable the conversion builds. A composite takes a
+censored interval at its limit and is censored on that side; one holding
+limits on both sides bounds nothing and is left missing. `aggregate`
+follows the same rule onto a grid, and refuses a composition with
+censored parts.
+* **A vector variable hands its partial rows over.** It used to mark a row
+missing throughout when any component was missing; it now keeps the
+components it holds, and the model leaves out the rows a likelihood
+cannot score, with the warning a mass fraction's partial rows already
+gave. Training is unchanged -- the rows left out are the ones left out
+before -- while the PITs and cross-validation scores now include the
+measured components of a partial row.
+* **Training on censored and partial rows, where the warping keeps the
+columns apart.** A continuous likelihood whose warping is elementwise
+(`BoxCox`, `ZScore`, `YeoJohnson`, ... and chains of them) scores a row
+column by column: a partial row holds what it holds, and a censored entry
+scores the probability of its side of the warped limit under the same
+latent expectation as a value (the Tobit term), with no log-derivative.
+Every trainer carries the codes (`train_full`, `train_svi`,
+`train_by_expert`, `cross_validate`); a variable with nothing censored and
+no partial row trains as it did, bit for bit. A likelihood that mixes its
+columns, or any other kind, leaves the censored entries out of those
+trainers with a warning; `train_sem` (below) completes them. The parametric links' starts read the limits: `BoxCox`,
+`YeoJohnson`, `Arcsinh` and `SinhArcsinh` profile a Gaussian fit in which
+each censored entry scores its side of the transformed limit, and
+`ZScore` takes that fit's mean and spread; every other link starts from
+the rows with nothing censored, and past a link that mixes the columns no
+limit goes on. Started from its values alone, Walker's V censored at its
+median put the Box-Cox exponent on its bound at zero and training never
+left it (CRPS on the exhaustive grid 139 against 128 for substituting half
+the limit); read with its limits, the exponent starts at 0.97 (0.55 on the
+uncensored values) and the CRPS is 101.5, against 96 on the uncensored
+values. `EpsilonInsensitive` and `Huber` noise gained log-space CDFs,
+and a scalar `Mixture` its probabilities.
+* **A censored entry is scored as a limit, not a value.** The PITs,
+`cross_validate`'s and `score_measurements`' scores, `conformalize`,
+`accuracy` and `spread_check` leave it out; a prediction into a container
+holding one writes `plimit_<variable>[_<component>]` instead, the share of
+the measurement samples on the side of the limit the report names, and no
+`warped_*` value for its row. `histogram` draws censored entries apart, as
+a hatched bar in the bin of their limit, and leaves them out of the
+statistics. `predict_measurements` still draws plain numbers below a
+limit: how a laboratory would report one is its rule, not the model's.
+* **Measured: the exact route earns its place** (E1). On Walker's V,
+declustered, five seeds, the limit at the samples' 30th and 50th
+percentiles, the Tobit term scores CRPS 94.4 and 114.3 on the exhaustive
+grid against 103.0 and 126.5 for half-the-limit substitution and 194.8
+and 309.6 for dropping the censored samples, seed spreads near 1, at the
+same cost.
+* **`VGPNetwork.train_sem`: stochastic EM, for what the exact route cannot
+score.** Each cycle completes the censored entries and the components not
+assayed of every likelihood whose warping mixes the columns -- drawing
+them from the model at the point of its chain before the first mixing
+link -- then trains `iterations` steps of `train_full`, `train_svi` or
+`train_by_expert` on the completed rows. The data's own measurements come
+back however a call ends (a cancel through `geoml.progress` included),
+calls continue each other (`train_sem(10)` twice is `train_sem(20)`),
+`sem_cycles` marks where each cycle's bounds begin in `training_log`, and
+`average=` leaves the parameters at their mean over the last cycles.
+`force=True` completes the likelihoods the exact route scores too, which is
+how the two were compared. The warnings that name rows or censored entries
+a likelihood leaves out now say that `train_sem` completes them.
+Its defaults (10 cycles of 100 iterations, the last five averaged, one
+completion a row, the optimizer carried from cycle to cycle) are E2's: on
+E1's data at the 30th percentile it scores 121.0 against the exact route's
+114.9, both in about 75 s; resetting the optimizer each cycle inflated the
+noise two to four times, and averaging 3, 10 or 30 completions a row
+bought nothing.
+On Walker's (V, U) with U unmeasured at 195 samples (E3, E4), a chain
+that mixes the columns trained by `train_sem` halves the CRPS on U against
+dropping the partial rows, substituting half the limit, or the exact route
+on an elementwise chain (151 against 298-301), the mixing link being what
+carries V's information to U; on the censored V the exact route stays
+ahead (102 against 129). `train_full` and `train_by_expert` agree as its
+M-step (E6).
+* **`CensoredSimplex` takes links that mix the parts** (`RobustPCA`,
+`Rotation`, a flow), and with them trains only by `train_sem`: each cycle
+draws every row's latent row behind its composition -- the shift, the
+zeros below their threshold, the parts not assayed sharing what the
+observed ones leave -- by Metropolis-within-Gibbs, and trains the links
+and the noise on those rows, the simplex warping held. `max_hidden` does
+not apply there: a row missing any number of parts is kept. The
+completions match brute-force rejection sampling for every pattern of
+zeros and missing parts, through a mixing chain too.
+Measured (E5, three seeds): on the elementwise chain stochastic EM
+reproduces the exact route's share of rows with a zero (0.29 against 0.27,
+held out 0.28) at a fifteenth of its time and within a seed spread of its
+CRPS, keeping the rows past `max_hidden`; a mixing link helps under
+correlated noise (CRPS 0.0233 to 0.0210) without reaching the exact route
+there (0.0174). `Gaussian` on the zero-free rows predicts half the zeros.
+* **Samples of any size, one row each** (design record `docs/support.md`).
+A `PointData` holds a support per row (`set_support(offsets, weights,
+extents)`; Zarr and subsets carry it), `DrillholeData.as_point_data(piece=)`
+cuts intervals into pieces along the hole, and a block model's support is
+its sub-blocks. The network reads the support beside the coordinates
+(`latent.inputs._Inputs`); a GP node averages its kernel over the support's
+points against its inducing points, answers point by point with the points
+drawn from their posterior given the inducing points, and every operation
+above it acts point by point. Training (`train_full`, `train_svi`) scores
+each row as the average of its points in data units, so censored grades
+and compositions train on intervals exactly as at a point; so does
+`train_by_expert`, each row riding with its support in the batch its
+centre drew. A GP node reading another GP node's output on a support
+reads its points as correlated inputs, the covariance among a row's points
+carried through every linear operation between them, and a walk walks each
+row's centre and carries its points through the walk's Jacobian (first
+order in the support's size: 3 mm median at 1 m intervals on chapter 17's
+section, 4 cm at 4 m) -- both under the joint propagation, the default. Blocks are predicted as one row each through
+their support wherever every GP node can read one, by expert too
+(`predict_by_expert`, `refine(by_expert=True)`), a location going to the
+experts its centre needs; nothing fans a block out into its sub-blocks
+any more (below). Block predictions move slightly: the
+value is an average over draws inside the block rather than over fixed
+sub-blocks (within 2% on the tests that pinned the fan-out). Points
+holding a support are predicted over it, a support of unequal weights
+averaged by its weights; a measurement over a support
+(`predict_measurements`, `measurement_batches`, the `pit_*` and `warped_*`
+columns, `cross_validate`'s scores) is of the support's average, with the
+nugget the average keeps.
+* **Breaking: a network that cannot read a support refuses a block
+model.** Until now such a network predicted a block by fanning it out into
+its sub-blocks as points. Those networks are a GP node reading another GP
+node or a walk under the marginal rule (`GPOptions(propagation=
+"marginal")`, which every model saved before 0.9.0 takes),
+`UncertainInputGP` (deprecated since 0.9.0) and
+`GradientConstrainedInput`; `predict`, `refine` and `predict_by_expert`
+now raise a `ValueError` naming the node before anything is written into
+the container. A saved deep model or walk reads blocks once switched to
+the joint rule -- `model.options.propagation = "joint"` and
+`model.options.expert_propagation = "independent"` -- but its parameters
+were fitted under the marginal rule, and the prediction is a different
+model's until it is trained a little under the new one. Points, and
+networks of GP nodes on their inputs, are untouched.
+* **The nugget and the measurement error come apart** (opt-in). Until now
+a likelihood's `noise` held both. A continuous likelihood built with
+`nugget=` and `nugget_range=` carries the nugget as a latent variance of
+its own: a field of that range, averaged over each sample's support and
+integrated inside the noise law (in closed form for `Gaussian`, by
+quadrature otherwise), trained only where the data hold supports of more
+than one size and held with a warning where they do not. In a prediction
+it is ground: it goes into the value and a block's `dispersion`, and
+`noise_variance` is the measurement error alone. `CensoredSimplex` takes
+one too, its variance on a row added to the noise's part by part, which
+its integrals read exactly as a noise per row. Beside a nugget the measurement error starts at a tenth of
+its usual variance: at points the two are one sum, and from an error as
+wide as the nugget training crept along the ridge between them and stopped
+at half the nugget. Measured on the support gate (synthetic, points,
+segments and blocks mixed, 2000 iterations): block rmse 15% and CRPS 19%
+better than training at the centroids, 90% coverage 0.85 against 0.71, the
+nugget 0.83 of the planted one, a block's dispersion 0.69 of the ground's
+(the median block's at it).
+* **A rock type read as a mass fraction refines on dominance.**
+`MassFractionVariable.set_dominance(share=0.5)` declares that a block is
+worth cutting where the part dominating it -- its share above `share`
+and every other part's -- changes across its sub-blocks, as far as the
+realizations agree on where that edge runs: the coherence `divided`
+carries for a cut-off, written to a `dominance_divided` column, the
+likelihood computing it while the sub-blocks are in hand. Contacts are
+cut and ground no part dominates is left whole. A first version marked
+every block no part dominated, which on a real model sent two thirds of
+the volume to the finest level. The rule travels with the variable to
+every container predicted from it and through Zarr, `needs_splitting`
+and `refine` read it beside the cut-offs, and it is listed in the
+catalogue under `predict.dominance`.
+* **A `ZScore` column with no spread scales by one.** A category read as a
+mass fraction is the whole or nothing in every row, so after the simplex
+warping each part is one constant and the `ZScore` divided by zero (a
+bound of -5e31 on a real model). No spread is read against the column's
+size, a constant put through earlier warpings coming back scattered at
+rounding.
+* **Fix: a prediction drawn in several chunks lost XLA.** A chunk of
+realizations was sliced from a traced start, a size XLA only bounds, and
+the prediction fell back to the plain graph whenever the memory budget
+split the realizations; the chunks are now gathered at a fixed size.
+* **The catalogue lists `train_sem`** under `fit.train`, and each
+likelihood says what it does with it (`train_sem`: `never`, `when_mixing`,
+or `only_when_mixing` for `CensoredSimplex`).
+* **Fix: a Box-Cox or Yeo-Johnson exponent at zero had no gradient.** The
+branch `BoxCox._power` takes within 1e-8 of zero did not depend on the
+exponent, so an exponent whose start was clipped onto its lower bound --
+the profile likelihood of log-normal-looking data puts it there -- could
+not move off it through the bound's value or its log-derivative. The
+branch now carries the first-order term, with the same value at zero.
+Models trained from such a start train differently.
+* **Fix: `Huber`'s density integrated to its scale.** The log-density was
+written for the standardized value and left out the scale's Jacobian
+(`-log(std)`), which its CDF, quantile and variance all carry; the bound
+rewarded a wider `std` than the data asked for. Models with `Huber` noise
+train differently.
+* **Fix: Python floats reached parameters through float32.** `tf.cast`
+converts a Python float to float32 before casting, so
+`PositiveParameter.set_value(1.7)` stored `log(1.7000000476837158)` (up to
+6e-8 relative), and likewise `set_limits`, `CompositionalParameter`,
+`UnitColumnSumParameter` and a variable's cut-offs (kept as Python
+floats) in the block reductions. They go through `math.tf.as_float` now,
+which converts straight to double; constructors, which wrapped the value
+in an array first, were exact already.
+
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record
 `docs/category-maps.md`). `data.ContactGraph` says which categories touch:

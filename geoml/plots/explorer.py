@@ -112,11 +112,16 @@ class Explorer(_base.Selection):
             pooled, and the kurtosis is the excess over a normal's. The box
             sits over the half of the bins with the lower bars, and the axis
             is raised so that none of those runs under it.
+
+        A censored entry -- a number that is a detection limit, not a value
+        -- is drawn apart, as a hatched bar in the bin of its limit, and
+        left out of the statistics.
         """
         var = self._require_continuous("histogram")
         values, measured, labels = _prep.numeric_values(var)
         self._check_measured(var, measured)
         series = self._series()
+        codes = _prep.censoring_codes(var)
 
         rows, columns = _prep.grid_shape(len(labels))
         with _style.context():
@@ -131,17 +136,26 @@ class Explorer(_base.Selection):
                 column = values[:, i]
                 edges = _np.histogram_bin_edges(column[measured], bins=bins)
                 tallest = _np.zeros(len(edges) - 1)
+                value = codes[:, i] == 0
                 for j, (name, mask) in enumerate(series):
-                    keep = measured if mask is None else mask
+                    keep = (measured if mask is None else mask) & value
                     counts, _, _ = flat[i].hist(
                         column[keep], bins=edges, color=self._color(j, name),
                         alpha=0.65, label=name)
+                    tallest = _np.maximum(tallest, counts)
+                censored = measured & ~value
+                if censored.any():
+                    counts, _, _ = flat[i].hist(
+                        column[censored], bins=edges, fill=False,
+                        hatch="///", edgecolor="#4a4a4a", linewidth=0.8,
+                        label="censored, at its limit")
                     tallest = _np.maximum(tallest, counts)
                 flat[i].set_title(label)
                 flat[i].set_ylabel("count")
                 if statistics:
                     boxes.append((flat[i], self._draw_statistics(
-                        flat[i], column[measured], tallest), edges, tallest))
+                        flat[i], column[measured & value], tallest), edges,
+                        tallest))
 
             for extra in flat[len(labels):]:
                 extra.set_visible(False)
@@ -705,8 +719,8 @@ class Explorer(_base.Selection):
         # a grid predicted onto has simulations everywhere and measurements
         # nowhere, and there is nothing to check against -- said before the
         # model is asked for anything, so it fails fast
-        measured = [part.measurements.values.to_numpy().astype(float)
-                    for part in parts]
+        # a censored entry holds a limit, not a value to cover
+        measured = [_prep.uncensored(part) for part in parts]
         for part, values in zip(parts, measured):
             self._check_measured(part, ~_np.isnan(values))
         samples = self._measurement_samples(var, "accuracy")

@@ -18,6 +18,77 @@ file is for the cross-cutting ones. Design records for finished work are the
 
 ## 1. Modelling and inference
 
+**L — Supports of any size, one row each** (agreed 2026-12-08; design
+record `docs/support.md`; built 2026-12-08 on `feat/support`, its gate's
+G1-G3 passed and G4 failed, the follow-ups below). A row carries its support as
+weighted support points with their own small extents; the network averages
+its kernel over them at the last GP node, and the likelihood sees the
+support's value through draws made inside it (within-support simulation),
+so the censored and compositional likelihoods work unchanged on intervals
+and blocks. Blocks become one row each and the sub-block fan-out is
+deleted. It also separates the nugget from the measurement error, which
+today are one parameter: an opt-in `nugget` (with `nugget_range`) on the
+likelihood, trained only where the data hold more than one support. Nine
+stages, the first a numerical study of how to cut a support.
+
+**Done — Average realizations through nonlinear operations on a support**
+(from `docs/support.md`, D13). Resolved by the build itself: a GP node
+answers a support point by point, so every operation above it acts point
+by point and the likelihood averages the realizations; nothing refuses.
+
+**Done — A block's dispersion reads the nugget at half** (from the
+support gate, G4, 2026-12-08; stage 9 of `docs/support.md`). The start:
+at a point the nugget and the measurement error are one sum, and from an
+error as wide as the nugget training crept along the ridge between them
+(half at 500 iterations, seven tenths at 5000, while the exact likelihood
+and Titsias's bound recover the planted value). Beside a nugget the error
+now starts at a tenth of its usual variance: 0.83 to 0.98 of the nugget on
+three seeds, a median block's dispersion at the ground's.
+
+**S — The nugget cost a few percent on a real model** (from stage 17 of
+`docs/support.md`, 10 December 2026; internal, the scores are not in the
+repository). Zn on one Macpass deposit, 80% of the holes trained, every
+arm scored on the same held-out raw samples: raw intervals at points and
+at their supports tie, composites to one length are behind both, and a
+nugget beside the supports, at either range tried (0.5 m, 2 m), costs 3 to
+10% of rmse and 5 to 7% of CRPS against the supports alone -- one split,
+whose models all score below the mean, so within reach of its own noise;
+only the 2 m arm's bias, twice the others', stands out. The nugget took
+most of the short-scale variance and left the error at a tenth of it,
+which is expected of assays. The pair of nugget draws training reads a
+support through was checked against the exact interval mean with the
+trained parameters and agrees to 1%. Worth a cross-validation over folds
+of holes, and a censored likelihood for the tenth of the assays at the
+detection limit, before saying more.
+
+**S — `CensoredSimplex` with a nugget** (from the support build). Its
+integrals gather one noise variance per part; the nugget reaches a row as
+a variance of that row (`row_latent`), so the shift and part integrals
+need a noise per row and part. Supports it reads already.
+
+**M — Expert slots, deep trees and walks reading a support** (from the
+support build; planned as stages 11-14 of `docs/support.md`, D18-D20).
+`predict_by_expert`, a GP reading another GP or a `GPWalk` keep fanning
+blocks out and refuse a stored support, and training by expert refuses
+one; the user's requirement is that all three work. Deep trees pass the
+parent's covariance among a row's points to the child's expected kernel,
+a walk carries the offsets through its Jacobian at the row's centre, and
+slots read a support per slot. Then the fan-out goes; `UncertainInputGP`
+and `GradientConstrainedInput` refuse a block model. `train_sem` still
+refuses a support.
+
+**S — Measurements over a support** (from the support build).
+`predict_measurements`, the `pit_*` columns and `cross_validate`'s scores
+refuse a container holding a support, and a prediction refuses supports of
+unequal weights (a drillhole cut into different numbers of pieces).
+
+**M — A category over a volume as a mass fraction** (from
+`docs/support.md`, D14). A rock type logged over an interval or reported
+for a block is the share of each category in it, a composition, not an
+indicator. The support build keeps categorical data on point support;
+this item would let a categorical variable on a support train as a
+`MassFractionVariable` of its categories.
+
 **M — Coverage expert weights are confident in unsampled ground** (found
 2026-12-04, releasing 0.10.19). Chapter 16's Jura network on 700 inducing
 points (the data plus a 21 × 21 backbone) in four experts, under the default
@@ -2021,7 +2092,9 @@ for each hidden part being zero. All forms matched Monte Carlo
 (|z| < 2.3). This is the Box–Cox-family counterpart of the partial-rows
 item above, valid for every α, not only α = 1.
 
-**M — Samples of different volume (support).** For a sample of `v`
+**M — Samples of different volume (support).** *Superseded on 2026-12-08 by
+`docs/support.md` for everything but the grain-count law; the nugget
+there is a micro-range field rather than `v0/v`, which it tends to.* For a sample of `v`
 independent cells of volume `v0`, the latent noise variance is
 `σ²(v) = σ_a² + σ_0² v0/v`, i.e. assay error plus a nugget that averages
 out. For α < 1 the back-map is non-linear, so the delta method also gives
@@ -2098,6 +2171,14 @@ Details are in Section 11 of `scaled_simplex_entmax.tex`.
 
 **M–L — Stochastic EM as an alternative to `CensoredSimplex`**
 (requested 2026-12-03).
+
+*Built 2026-12-06 for 0.11.0 as `VGPNetwork.train_sem`, which trains
+`CensoredSimplex` under mixing links (E5); results in
+`docs/censoring-and-em.md`.*
+
+*Planned 2026-12-06, widened to detection limits and partly missing rows:
+`docs/censoring-and-em.md` is the plan; the text below is the record it
+started from.*
 
 *Why.*
 - `CensoredSimplex` accepts after the simplex warping only elementwise
@@ -2244,6 +2325,9 @@ would separate the two.
   in the `m(s)` item.
 
 **M–L — *[geostat]* Censored observations (a Tobit likelihood).** Plan
+*Built 2026-12-06 for 0.11.0: the `censoring` column, the exact route
+for elementwise chains and `train_sem` for the rest (E1: the Tobit term
+beats substitution at both limits); `docs/censoring-and-em.md`.*
 proposed and parked. An assay reported as `<0.01` is substituted with half
 the detection limit by universal practice, and that biases exactly the low
 tail every cut-off calculation reads. The contribution is
@@ -2908,6 +2992,20 @@ The theme is measured rather than assumed: **training does not leave the
 basin it starts in**, so where a start can be computed rather than guessed,
 it should be.
 
+**M — The bound prefers a basin that covers 0.7 of a 90% interval**
+(from stage 9 of `docs/support.md`, 2026-12-08). On the support gate's
+grade (`BoxCox -> ZScore`, a Gaussian noise, 80 inducing points), training
+past 500 iterations settles where the ZScore's scale is small -- the
+smooth field's variance a third of the truth -- and the blocks' 90%
+interval covers 0.65 to 0.74, with or without supports and a nugget (the
+points arm falls from 0.86 to 0.71 between 500 and 2000 iterations).
+Started from a narrow measurement error, the same model lands where the
+scale is right, covers 0.85 to 0.89 and scores better on two seeds of
+three, at a bound 22 to 33 nats lower. Untried: whether the ZScore's
+scale and the GP's unit prior variance trade along a ridge of their own
+(an amplitude on the GP, the scale fixed at its start), and whether it
+shows outside this synthetic ground.
+
 **M — Gradient-free training experiments.** Closed against three conditions
 in 2026-09-03 (see below) and kept here only for the part that survived: the
 memory saving is real and available today, since taking the ranges off the
@@ -3366,6 +3464,11 @@ model loaded and saved over its own store.
 ---
 
 ## 5. Housekeeping, docs and release
+
+**S — Deprecate `GaussianInput` at 1.0** (from `docs/support.md`, D7).
+Once `BasicInput` reads the location uncertainty, `GaussianInput` is an
+empty subclass kept so saves recording it open. Warn on construction at
+1.0; the path stays importable forever, as every recorded class's does.
 
 **S — A refined surface in the manual again** (filed 2026-10-29). Chapter
 17 moved to a 2D section of a folded vein, so the manual no longer shows
@@ -4342,6 +4445,18 @@ no than a number. Revisit if the premise changes.
 - **Hermite polynomial anamorphosis.** The spline warping is better
   conditioned and exactly invertible; Hermite adds tail oscillation and a
   truncation order to tune, for nothing needed here.
+- **Hermite expansions for change of support** (refused 2026-12-08,
+  `docs/support.md` D1). The discrete Gaussian model generalized to any
+  warping. It cannot support the compositional likelihoods in general: a
+  part's zero on a support depends on the whole field inside it, not on the
+  support's average alone; the simplex back-maps' thresholds are kinks a
+  polynomial fits worst at the zeros; and the tensor expansion explodes (7
+  parts at degree 6: 1716 coefficients, ~8×10⁵ quadrature points a step).
+  Within-support simulation makes the same assumption without these.
+- **A full-covariance expected kernel** (2026-12-08, `docs/support.md`
+  D6). Support points are balls, which every rotation-and-scaling
+  transform keeps diagonal, so the diagonal kernel is exact for them.
+  Revisit if elongated pieces are ever needed.
 - **IRF-k / generalized covariances.** The formalism exists to avoid
   estimating a trend one cannot afford to estimate, which is not the
   situation here; a mean function or a `Linear` node is more direct.

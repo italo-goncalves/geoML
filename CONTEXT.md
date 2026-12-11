@@ -24,6 +24,20 @@ The volume a value stands for: a core length, a block, a point. Two numbers
 of the same variable are only comparable on the same support.
 _Avoid_: scale, resolution
 
+**Support point**:
+A small ball of ground inside a support, with a weight, used to average
+over it. A support of any shape is its set of support points: a long core
+is a string of them, a block a packing of them; a point is a support with
+one ball of no size. The sub-blocks of a block are its support points.
+_Avoid_: piece, discretisation point, sub-sample
+
+**Location uncertainty**:
+How far a sample may lie from where it is recorded to be (survey error,
+a missing coordinate). It moves a whole support at once and is never
+averaged over: an uncertain point is still one point.
+_Avoid_: input variance, support (a support is averaged; an uncertain
+location is not)
+
 **Realization**:
 One draw of a whole field, internally consistent across locations, so that
 a quantity computed from several locations at once is honest. A set of them
@@ -67,8 +81,19 @@ _Avoid_: within-block variance, internal variability
 **Noise variance**:
 How far a fresh *measurement* of a location would fall from its ground
 value. What has to be added back before comparing a prediction with an
-assay.
-_Avoid_: nugget (a nugget is one model of it, not the quantity)
+assay. It does not shrink as the support grows: a long core is assayed no
+more precisely than a short one.
+_Avoid_: nugget (the nugget is ground, not measurement)
+
+**Nugget**:
+Variation of the ground over distances shorter than any support the data
+have, so that two locations, however close, share none of it. Part of the
+ground, unlike the noise variance: it shrinks smoothly as the support
+grows, and only a point carries all of it. Until 0.11.0 a likelihood held
+the nugget and the measurement error as one `noise`, and a likelihood built
+without a `nugget` still does: on samples of one support the two are one
+sum, and nothing can tell them apart.
+_Avoid_: noise, measurement error, micro-scale variance
 
 ## Containers and what they hold
 
@@ -101,9 +126,21 @@ A value known only to lie on one side of a threshold. A zero part of a
 mass fraction is censored in the model's own space: its latent value lies
 anywhere below the point where the part vanishes, and the likelihood
 scores the probability of that, not a density. A value below a detection
-limit is censored the same way. Not missing: a missing part says nothing
-of its own, only through what the other parts leave of the whole.
-_Avoid_: truncated (a distribution cut off, not an observation), imputed
+limit is censored the same way. On a support larger than a point, a zero
+part is the *average* lying below detection, not the part vanishing
+throughout. Not missing: a missing part says nothing
+of its own, only through what the other parts leave of the whole. A
+censored measurement carries its threshold as its number and the side in
+its `censoring` code; that number is a limit, never a value, and nothing
+that compares values with a model reads it as one.
+_Avoid_: truncated (a distribution cut off, not an observation), imputed,
+below detection (one side only)
+
+**Detection limit**:
+The threshold a laboratory reports instead of a value it could not
+measure, below it (`<0.01`) or above it (`>10`). Held as the censored
+entry's number.
+_Avoid_: threshold (a cut-off is a decision, not a report), LOD
 
 **Category**:
 One class of a categorical variable, addressed like a component but
@@ -150,9 +187,9 @@ _Avoid_: unfilled, empty, pending
 
 **Block**:
 One cell of a block model, carrying its own origin and size. Values on it
-are on block support, and a **sub-block** is a position inside it used to
-work out what the block's value should be — never a thing predicted in its
-own right.
+are on block support, and a **sub-block** is one of its support points: a
+position inside it used to work out what the block's value should be —
+never a thing predicted in its own right.
 _Avoid_: cell, voxel, panel
 
 **Coherence**:
@@ -321,6 +358,32 @@ How likely a population is to have produced one measurement, once that
 measurement is known — the share updated by the value read.
 _Avoid_: posterior share, membership, assignment
 
+**Completion**:
+A value drawn, given the model, for an entry the data leave unseen -- a
+censored entry within its side of the limit, a missing one anywhere --
+so that a likelihood that cannot score the gap reads a whole row. Redrawn
+every cycle of stochastic EM and never kept: what training saw, not data.
+_Avoid_: imputation (a fixed fill-in), fill, guess
+
+**Completed row**:
+A row with its unseen entries replaced by completions for one cycle of
+training.
+_Avoid_: imputed row, full row (a row that held everything to begin with)
+
+**Exact route**:
+Training that scores a censored entry or a partial row as it is, by the
+probability of the limit's side or by the columns held, with nothing
+drawn. Open only to a likelihood whose warping keeps the columns apart.
+_Avoid_: Tobit (one term of it), analytic training
+
+**Stochastic EM**:
+Training that alternates completing the unseen entries from the model as
+it stands with ordinary training on the completed rows; one round of the
+two is a **cycle**. What `train_sem` does, for the likelihoods the exact
+route cannot serve.
+_Avoid_: EM (which takes an expectation, not a draw), imputation training,
+MCEM (many draws a cycle, averaged)
+
 ## Long calls
 
 **Task**:
@@ -362,7 +425,9 @@ _Avoid_: test, held-out prediction
 Where a measurement falls in the model's predictive distribution of a
 measurement, as a share from 0 to 1. Uniform over data the model did not
 see if the model is calibrated; in-sample it crowds the middle. Kept as the
-`pit_*` metadata `predict` and `cross_validate` write.
+`pit_*` metadata `predict` and `cross_validate` write. A censored
+measurement has none; its counterpart is the share of the predictive
+distribution on the limit's side, kept as `plimit_*`.
 _Avoid_: rank, percentile, quantile (a quantile is a value, this is a share)
 
 **Contact**:

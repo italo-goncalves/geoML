@@ -97,6 +97,30 @@ def _blocks_from_solid(blocks, base, solid, name, labels, fraction):
             fraction, _sub_block_shares(blocks, _within_body(solid)))
 
 
+def _fanned_support(blocks, index, sides):
+    """A block model's support, read off its own fan-out.
+
+    The support points are the sub-block centres `get_batched_coordinates`
+    lays out, relative to each block's centre, with equal weights; each one's
+    extent is the smallest of its sub-block's axis variances, ``h**2 / 12``
+    (the rule `docs/support.md` measured). `sides` holds every row's
+    sub-block sides, ``[n, d]``. None where a block has a single sub-block,
+    which is a point as it always was.
+    """
+    if blocks.rows_per_location == 1:
+        return None
+    if index is None:
+        index = _np.arange(blocks._n_data)
+    coords, n = blocks.get_batched_coordinates(index)
+    m = blocks.rows_per_location
+    centres = _np.asarray(blocks.coordinates[index], dtype=float)
+    offsets = coords.reshape(n, m, -1) - centres[:, None, :]
+    weights = _np.full([n, m], 1.0 / m)
+    extents = _np.broadcast_to(_np.min(sides, axis=1)[:, None] ** 2 / 12,
+                               (n, m)).copy()
+    return offsets, weights, extents
+
+
 def _blockdata(cls):
     # Decorator to extend functionality of some classes
     # Used to avoid multiple inheritance
@@ -160,6 +184,11 @@ def _blockdata(cls):
 
         splits = None if _np.prod(self.discretization) == 1 else len(index)
         return coords, splits
+
+    def get_batched_support(self, index=None):
+        sides = _np.array(self.step_size, dtype=float) \
+            / _np.array(self.discretization)
+        return _fanned_support(self, index, sides[None, :])
 
     @property
     def rows_per_location(self):
@@ -247,6 +276,7 @@ def _blockdata(cls):
     cls.discretized_coordinates = discretized_coordinates
     cls.inducing_grid = inducing_grid
     cls.get_batched_coordinates = get_batched_coordinates
+    cls.get_batched_support = get_batched_support
     cls._batch_rows = _batch_rows
     cls.rows_per_location = rows_per_location
     cls._sub_block_fraction = _sub_block_fraction
@@ -2323,6 +2353,11 @@ class BlockSet3D(PointData):
 
         splits = None if self.rows_per_location == 1 else len(centres)
         return coords, splits
+
+    def get_batched_support(self, index=None):
+        rows = _np.arange(self._n_data) if index is None else index
+        sides = self.block_size[rows] / _np.array(self.discretization)
+        return _fanned_support(self, index, sides)
 
     def _batch_rows(self, index=None):
         n, _ = _PointBased._batch_rows(self, index)

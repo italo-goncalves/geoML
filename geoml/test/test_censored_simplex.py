@@ -412,3 +412,28 @@ def _slope(links, x):
         tape.watch(x)
         y = links._apply(x)
     return tape.gradient(y, x)
+
+
+@pytest.mark.parametrize("kind", ["none", "affine", "sinh"])
+def test_a_noise_per_row_scores_each_row_as_alone(kind):
+    """A noise per row and part -- a nugget integrated with the noise --
+    scores every row as that row scored alone with its own noise, over
+    every pattern: complete, zeros, one and two hidden parts."""
+    cases = [(row, [False] * D) for row in ROWS] +         [(row, hidden) for row, hidden in HIDDEN]
+    rows = np.stack([np.where(h, 1.0, r) for r, h in cases])
+    observed = ~np.array([h for _, h in cases])
+    rng = np.random.default_rng(5)
+    sd = SD[None, :] * rng.uniform(0.6, 1.8, (len(rows), D))
+    f = np.tile(LATENT[None, :, None], [len(rows), 1, 2])
+    f[:, :, 1] += np.array([0.3, -0.1, 0.2])
+    together = _ours(rows, observed, f, 0.5, kind, sd=sd)
+    for i in range(len(rows)):
+        alone = _ours(rows[i:i + 1], observed[i:i + 1], f[i:i + 1], 0.5,
+                      kind, sd=sd[i])
+        np.testing.assert_allclose(together[i], alone[0], rtol=1e-9,
+                                   atol=1e-9, err_msg=str(i))
+    # and a noise of one row per part is the noise per part
+    np.testing.assert_allclose(
+        _ours(rows, observed, f, 0.5, kind, sd=np.tile(SD, [len(rows), 1])),
+        _ours(rows, observed, f, 0.5, kind), rtol=1e-12, atol=1e-12)
+

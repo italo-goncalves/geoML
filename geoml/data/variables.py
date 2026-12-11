@@ -872,7 +872,13 @@ class ContinuousVariable(_Variable):
     Attributes
     ----------
     measurements : _Attribute
-        The raw measurements.
+        The raw measurements. Where an entry is censored, the limit.
+    censoring : _Attribute
+        Which measurements are limits rather than values: -1 where the
+        value lies below the number held in `measurements` (a laboratory's
+        ``<0.01``), +1 where it lies above it, 0 or missing where the
+        number is the measurement itself. Set by `set_censoring`; read by
+        `get_censoring`.
     latent_mean : _Attribute
         The mean of the latent Gaussian representation.
     latent_variance : _Attribute
@@ -919,8 +925,9 @@ class ContinuousVariable(_Variable):
         that turns the value into a fraction of the whole, since parts in
         different units cannot be added up. `None` is undeclared.
     """
-    _ZARR_ATTRS = ("measurements", "latent_mean", "latent_variance",
-                   "prediction", "dispersion", "noise_variance")
+    _ZARR_ATTRS = ("measurements", "censoring", "latent_mean",
+                   "latent_variance", "prediction", "dispersion",
+                   "noise_variance")
     _PREDICTED_MARKER = "prediction"
     _ZARR_HAS_SIMS = True
     # a mixture of likelihoods' population per realization, beside them
@@ -929,6 +936,8 @@ class ContinuousVariable(_Variable):
                       "responsibilities", "population_prediction")
     _COLUMNS = {
         "measurements": ("measurement", "unit"),
+        # -1 below the number measured, +1 above it, 0 or missing at it
+        "censoring": ("measurement", "ordinal"),
         "latent_mean": ("value", "latent"),
         "latent_variance": ("uncertainty", "latent_squared"),
         "prediction": ("value", "unit"),
@@ -962,6 +971,7 @@ class ContinuousVariable(_Variable):
     _BLOCK_MEAN_FAMILIES = ("proportions",)
 
     measurements: _Attribute
+    censoring: _Attribute
     latent_mean: _Attribute
     latent_variance: _Attribute
     prediction: _Attribute
@@ -976,13 +986,20 @@ class ContinuousVariable(_Variable):
     divided: dict[float, _Attribute]
     responsibilities: dict[int, _Attribute]
 
-    def __init__(self, name, coordinates, measurements=None, unit=None):
+    def __init__(self, name, coordinates, measurements=None, unit=None,
+                 censoring=None):
         super().__init__(name, coordinates)
 
         if measurements is None:
             self.measurements = self._Attribute(coordinates)
         else:
             self.measurements = self._Attribute(coordinates, measurements)
+
+        # missing until something is censored, so a variable with no limits
+        # writes nothing new to a frame or an export
+        self.censoring = self._Attribute(coordinates)
+        if censoring is not None:
+            self.set_censoring(censoring)
 
         # What the values are measured in. A fact of the variable, so it
         # rides `tree()`, Zarr and every rebuild off `_NODE_ATTRS` rather
@@ -1106,6 +1123,60 @@ class ContinuousVariable(_Variable):
         has_value = (~ _np.isnan(values)) * 1.0
         values[_np.isnan(values)] = 0
         return values, has_value
+
+    def set_censoring(self, codes: _types.ArrayLike) -> None:
+        """Declare which measurements are limits rather than values.
+
+        A laboratory reports a value below its detection limit as
+        ``<0.01``, and one above the top of its range as ``>10``. Such an
+        entry keeps the limit in `measurements` and is marked here: -1
+        where the value lies below that number, +1 where it lies above it,
+        0 where the number is the measurement. Missing codes read as 0.
+
+        Parameters
+        ----------
+        codes
+            One code per location: -1, 0, +1 or missing.
+
+        Raises
+        ------
+        ValueError
+            Where the codes are not one per location, hold anything but
+            -1, 0 and +1, or mark an entry that holds no limit.
+        """
+        codes = _np.asarray(codes, dtype=float).ravel()
+        if codes.shape != (self.coordinates.n_data,):
+            raise ValueError(
+                "%r: censoring needs one code per location (%d), got %d"
+                % (self.name, self.coordinates.n_data, codes.size))
+        known = codes[~_np.isnan(codes)]
+        if not _np.all(_np.isin(known, (-1.0, 0.0, 1.0))):
+            raise ValueError(
+                "%r: censoring codes are -1 (below the limit), 0 (a "
+                "measurement) or +1 (above it), got %s" % (
+                    self.name, sorted(set(known[~_np.isin(
+                        known, (-1.0, 0.0, 1.0))].tolist()))[:5]))
+        limits = _np.asarray(self.measurements.values, dtype=float)
+        empty = (_np.nan_to_num(codes) != 0) & ~_np.isfinite(limits)
+        if empty.any():
+            raise ValueError(
+                "%r: %d censored entr%s hold%s no limit; a censored entry "
+                "keeps its limit in the measurements" % (
+                    self.name, int(empty.sum()),
+                    "y" if empty.sum() == 1 else "ies",
+                    "s" if empty.sum() == 1 else ""))
+        # a measurement is held as missing, so a variable with nothing
+        # censored keeps an empty column, as one never told of censoring does
+        self.censoring = self._Attribute(
+            self.coordinates, _np.where(codes == 0, _np.nan, codes))
+
+    def get_censoring(self) -> _np.ndarray:
+        """The censoring codes as integers, one per location: -1 below the
+        limit held in `measurements`, +1 above it, 0 at a measurement
+        (missing codes included).
+        """
+        codes = _np.asarray(self.censoring.values, dtype=float)
+        return _np.nan_to_num(codes).astype(_np.int8)
 
     def get_simulations(self):
         # The one deliberate materializer of the (n_data, n_sim) store, for
@@ -1604,13 +1675,14 @@ class VectorVariable(_Variable):
         self.population = None
 
     def get_measurements(self):
-        # not allowing partial missing data
+        # a row keeps the components it holds: the model leaves out the
+        # rows a likelihood cannot score (`models._whole_rows`), and a
+        # likelihood that reads partial rows, or a completion, uses them
         out = [self.components[label].measurements.values.to_numpy()
                for label in self.labels]
-        out = _np.stack(out, axis=1)
+        out = _np.stack(out, axis=1).astype(float)
 
-        has_value = _np.all(~ _np.isnan(out), axis=1, keepdims=True) * 1.0
-        has_value = _np.tile(has_value, [1, self.length])
+        has_value = (~ _np.isnan(out)) * 1.0
         out = _np.where(has_value == 0.0, 1.0, out)
         return out, has_value
 
@@ -1969,6 +2041,82 @@ class MassFractionVariable(CompositionalVariable):
     trains on the complete rows, zeros included, and says how many rows it
     left out.
     """
+
+    # the share a part must exceed for a block to count as dominated by it,
+    # or None; a fact declared on the data, carried to every container
+    # predicted from it
+    _NODE_ATTRS = CompositionalVariable._NODE_ATTRS + ("dominance",)
+    dominance = None
+    # where the part dominating a block changes across its sub-blocks, the
+    # coherence of that edge among the realizations; 0 elsewhere
+    _ZARR_ATTRS = CompositionalVariable._ZARR_ATTRS + ("dominance_divided",)
+    _COLUMNS = {**CompositionalVariable._COLUMNS,
+                "dominance_divided": ("value", "unit_interval")}
+
+    def __init__(self, name, coordinates, labels, measurements=None,
+                 units=None):
+        super().__init__(name, coordinates, labels, measurements, units)
+        self.dominance_divided = self._Attribute(coordinates)
+
+    def set_dominance(self, share: float = 0.5) -> "MassFractionVariable":
+        """Splits a block where the part dominating it changes inside it.
+
+        A rock type read as a mass fraction has no cut-off to refine on:
+        what makes a block worth cutting is a contact running through it.
+        Once declared, every block model predicted from this variable marks,
+        for `BlockSet3D.needs_splitting` and `refine`, the blocks whose
+        sub-blocks are not all dominated by the same part -- a part
+        dominating a sub-block where its predicted share exceeds `share` and
+        every other part's -- as far as the realizations agree on where that
+        edge runs. Ground no part dominates is left whole, however coarse.
+
+        Parameters
+        ----------
+        share : float
+            The share a part must exceed to dominate, between 0 and 1; a half
+            by default. None removes the rule.
+
+        Returns
+        -------
+        MassFractionVariable
+            This variable.
+
+        Raises
+        ------
+        ValueError
+            Where `share` is not between 0 and 1.
+        """
+        if share is not None and not 0.0 < float(share) < 1.0:
+            raise ValueError("a dominant share is between 0 and 1, not %r"
+                             % (share,))
+        self.dominance = None if share is None else float(share)
+        return self
+
+    def prediction_input(self):
+        out = super().prediction_input()
+        if self.dominance is not None:
+            out["dominance"] = self.dominance
+        return out
+
+    def update(self, idx, **kwargs):
+        super().update(idx, **kwargs)
+        if "dominance_divided" in kwargs:
+            self.dominance_divided.values[idx] = _np.asarray(
+                kwargs["dominance_divided"])
+
+    def split_shares(self):
+        shares = super().split_shares()
+        if self.dominance is not None:
+            shares["dominance @ %g" % self.dominance] = \
+                self.dominance_divided.values.to_numpy()
+        return shares
+
+    def _split_counts(self):
+        counts = super()._split_counts()
+        if self.dominance is not None:
+            counts["dominance @ %g" % self.dominance] = \
+                self.components[self.labels[0]].n_sim
+        return counts
 
     def get_measurements(self):
         out = [self.components[label].measurements.values.to_numpy()

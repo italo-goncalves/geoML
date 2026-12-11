@@ -286,6 +286,28 @@ def _prepare_mass_fractions(values, labels, units, rest, name):
         [written(changed), residual[:, None] * rest_divisor], axis=1)
 
 
+def _set_part_censoring(variable, censoring, rest=False):
+    """Give each part of a vector variable its column of `censoring`, in
+    label order, the matrix shaped like the measurements the door was
+    given; the `rest` part a door adds is left uncensored, and so is a row
+    the door marked missing."""
+    if censoring is None:
+        return
+    censoring = _np.asarray(censoring, dtype=float)
+    given = len(variable.labels) - int(rest)
+    if censoring.ndim != 2 or censoring.shape[1] != given:
+        raise ValueError(
+            "%r: censoring is shaped like the measurements, one column per "
+            "part given (%d), got shape %s"
+            % (variable.name, given, censoring.shape))
+    for i, label in enumerate(variable.labels[:given]):
+        part = variable.components[label]
+        # a row the door marked missing keeps no limit to censor
+        held = _np.isfinite(_np.asarray(part.measurements.values,
+                                        dtype=float))
+        part.set_censoring(_np.where(held, censoring[:, i], _np.nan))
+
+
 def _labels_and_units(labels, units, rest):
     """A composition's labels, the rest included, and a unit per label.
 
@@ -1145,7 +1167,8 @@ class _PointBased(_SpatialData):
     def add_continuous_variable(
             self, name: str,
             measurements: _types.ArrayLike | None = None,
-            unit: "_types.Unit | None" = None) -> None:
+            unit: "_types.Unit | None" = None,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a continuous variable to this point set.
 
@@ -1160,17 +1183,23 @@ class _PointBased(_SpatialData):
             a number. A label here: the model reads the values as they
             stand, and the unit travels so that a figure can say what an
             axis is in and an export can record it.
+        censoring
+            Which measurements are limits rather than values, one code per
+            location: -1 where the value lies below the number given (a
+            laboratory's ``<0.01``), +1 where it lies above it, 0 or missing
+            where the number is the measurement.
         """
         # self.variables[name] = ContinuousVariable(
         #     name, self, measurements, quantiles=quantiles,
         #     probabilities=probabilities)
         self.variables[name] = ContinuousVariable(
-            name, self, measurements, unit=unit)
+            name, self, measurements, unit=unit, censoring=censoring)
 
     def add_vector_variable(
             self, name: str, labels: _types.Labels | None = None,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None) -> None:
+            units: _types.Units = None,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a vector variable to this point set.
 
@@ -1186,9 +1215,14 @@ class _PointBased(_SpatialData):
             What the components are measured in: one per label, or a
             mapping naming some of them. Labels here, as for a continuous
             variable -- the components go to the model as they stand.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it.
         """
         self.variables[name] = VectorVariable(
             name, self, labels, measurements, units=units)
+        _set_part_censoring(self.variables[name], censoring)
 
     def add_categorical_variable(
             self, name: str, labels: _types.Labels | None = None,
@@ -1278,7 +1312,8 @@ class _PointBased(_SpatialData):
     def add_compositional_variable(
             self, name: str, labels: _types.Labels,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None, rest: bool = False) -> None:
+            units: _types.Units = None, rest: bool = False,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a compositional variable to this data set.
 
@@ -1322,6 +1357,11 @@ class _PointBased(_SpatialData):
             whole. Recommended wherever the parts are a few assayed metals:
             their own numbers then survive untouched, where closing without
             a rest turns them into shares of what was measured.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it. The `rest` part, made here, is never
+            censored.
         """
         labels, per_label = _labels_and_units(labels, units, rest)
 
@@ -1331,11 +1371,13 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = CompositionalVariable(
             name, self, labels, measurements, units=per_label)
+        _set_part_censoring(self.variables[name], censoring, rest)
 
     def add_mass_fraction_variable(
             self, name: str, labels: _types.Labels,
             measurements: _types.ArrayLike | None = None,
-            units: _types.Units = None, rest: bool = False) -> None:
+            units: _types.Units = None, rest: bool = False,
+            censoring: _types.ArrayLike | None = None) -> None:
         """
         Adds a mass-fraction variable to this data set.
 
@@ -1369,6 +1411,11 @@ class _PointBased(_SpatialData):
             Whether to add a further part holding whatever is left of the
             whole. Recommended wherever the parts are a few assayed
             elements, which then keep their own numbers.
+        censoring
+            Which measurements are limits rather than values, a matrix
+            shaped like `measurements`: -1 below the number given, +1 above
+            it, 0 or missing at it. The `rest` part, made here, is never
+            censored.
 
         See Also
         --------
@@ -1382,6 +1429,7 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = MassFractionVariable(
             name, self, labels, measurements, units=per_label)
+        _set_part_censoring(self.variables[name], censoring, rest)
 
     def get_batched_coordinates(self, index=None):
         if index is None:
@@ -1400,6 +1448,44 @@ class _PointBased(_SpatialData):
         index = _np.asarray(index)
         n = int(_np.count_nonzero(index)) if index.dtype == bool else index.size
         return n, None
+
+    # a stored support: offsets flattened to [n, m * d], weights and
+    # extents [n, m]; None where the rows are points
+    _support = None
+
+    @property
+    def support(self):
+        """
+        The support every row stands for, or None where the rows are points.
+
+        Read-only: ``(offsets, weights, extents)``, the support points'
+        positions relative to the row's coordinates ``[n, m, d]``, their
+        weights ``[n, m]`` (each row summing to one, zero on padding) and
+        their extents ``[n, m]`` (the variance of the ball each one stands
+        for, in squared data units). Block models derive theirs from their
+        sub-blocks.
+        """
+        return self.get_batched_support()
+
+    def get_batched_support(self, index=None):
+        """
+        The support of the rows in `index`, mirroring get_batched_variance.
+
+        Returns
+        -------
+        support : tuple of numpy.ndarray or None
+            ``(offsets [n, m, d], weights [n, m], extents [n, m])``, or None
+            where the rows are points.
+        """
+        if self._support is None:
+            return None
+        if index is None:
+            index = _np.arange(self._n_data)
+        offsets, weights, extents = self._support
+        weights = _np.asarray(weights[index], dtype=float)
+        offsets = _np.asarray(offsets[index], dtype=float).reshape(
+            weights.shape + (self._n_dim,))
+        return offsets, weights, _np.asarray(extents[index], dtype=float)
 
     def get_batched_variance(self, index=None):
         """Variance of the input locations, mirroring get_batched_coordinates.
@@ -1513,8 +1599,84 @@ class PointData(_PointBased):
 
     def _subset_coordinates(self, item):
         """A container of this class holding only the rows in `item`."""
-        return PointData.from_array(self.coordinates[item],
-                                    self.coordinate_labels)
+        new_obj = PointData.from_array(self.coordinates[item],
+                                       self.coordinate_labels)
+        if self._support is not None:
+            new_obj._support = tuple(
+                _storage.ArrayStore.from_values(_np.asarray(store[item]),
+                                                owner=new_obj)
+                for store in self._support)
+        return new_obj
+
+    @property
+    def rows_per_location(self):
+        # a support answers at each of its points, as a block's sub-blocks
+        return 1 if self._support is None else self._support[1].shape[1]
+
+    def set_support(self, offsets, weights=None, extents=None):
+        """
+        Declares the support every row stands for.
+
+        A row's value is then read as the weighted average of the field over
+        its support points, each a ball of its own extent, rather than as
+        the value at its coordinates. Drillhole conversions write one when
+        asked (`piece=`); block models derive their own.
+
+        Parameters
+        ----------
+        offsets : array_like
+            The support points' positions relative to the row's coordinates,
+            ``[n, m, d]`` in data units. Rows with fewer points pad with any
+            offset at zero weight.
+        weights : array_like, optional
+            ``[n, m]``, non-negative, each row summing to one. Equal weights
+            by default.
+        extents : array_like, optional
+            ``[n, m]``, the variance of the ball each support point stands
+            for, in squared data units: the smallest of its piece's axis
+            variances, ``h**2 / 12`` for a cube of side ``h`` and zero for a
+            piece of a segment. Zero by default.
+
+        Raises
+        ------
+        TypeError
+            On any container but a plain `PointData`: location uncertainty
+            and directions are not read together with a support, and a
+            block model's support is its geometry.
+        ValueError
+            On shapes that do not match the rows, negative weights or
+            extents, or weights not summing to one.
+        """
+        if type(self) is not PointData:
+            raise TypeError(
+                f"a support is declared on a PointData, not a "
+                f"{type(self).__name__}")
+        offsets = _np.asarray(offsets, dtype=float)
+        if offsets.ndim != 3 or offsets.shape[0] != self._n_data \
+                or offsets.shape[2] != self._n_dim:
+            raise ValueError(
+                f"offsets must be [{self._n_data}, m, {self._n_dim}], "
+                f"got {list(offsets.shape)}")
+        n, m, d = offsets.shape
+        weights = _np.full([n, m], 1.0 / m) if weights is None \
+            else _np.asarray(weights, dtype=float)
+        extents = _np.zeros([n, m]) if extents is None \
+            else _np.asarray(extents, dtype=float)
+        for name, value in (("weights", weights), ("extents", extents)):
+            if value.shape != (n, m):
+                raise ValueError(f"{name} must be [{n}, {m}], "
+                                 f"got {list(value.shape)}")
+            if not _np.all(value >= 0):
+                raise ValueError(f"{name} must be non-negative and finite")
+        if not _np.all(_np.isfinite(offsets)):
+            raise ValueError("offsets must be finite")
+        if not _np.allclose(weights.sum(axis=1), 1.0, rtol=0, atol=1e-9):
+            raise ValueError("each row's weights must sum to one")
+        self._support = (
+            _storage.ArrayStore.from_values(offsets.reshape(n, m * d),
+                                            owner=self),
+            _storage.ArrayStore.from_values(weights, owner=self),
+            _storage.ArrayStore.from_values(extents, owner=self))
 
     def __getitem__(self, item):
         # read straight off this container rather than off a `deepcopy` of it:

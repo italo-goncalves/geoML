@@ -362,8 +362,8 @@ def _scan(y, b, positive, zero, anchor, b_anchor, target, f, noise_sd,
     hi = _tf.where(finite, hi, 1.0)
     idx_p = _tf.where(positive)
     idx_z = _tf.where(zero)
-    s_p = _tf.gather(noise_sd, idx_p[:, 1])[:, None, None]
-    s_z = _tf.gather(noise_sd, idx_z[:, 1])[:, None, None]
+    s_p = _tf.gather_nd(noise_sd, idx_p)[:, None, None]
+    s_z = _tf.gather_nd(noise_sd, idx_z)[:, None, None]
     f_p = _tf.gather_nd(f, idx_p)[:, :, None]              # (k, S, 1)
     f_z = _tf.gather_nd(f, idx_z)[:, :, None]
     b_p = _tf.gather_nd(b, idx_p)[:, None]
@@ -407,7 +407,10 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
     latent : tensor
         `(n, D, S)`, the latent realizations, on the links' side.
     noise_sd : tensor
-        `(D,)`, the noise's standard deviation per part.
+        `(D,)`, the noise's standard deviation per part, or `(n, D)`, per
+        row and part -- where a nugget is integrated with the noise, the
+        two variances added on the links' side, which is exact: both are
+        Gaussian there.
     simplex : Simplex
     links : Links
     rule : Rule
@@ -427,7 +430,10 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
     positive, zero, hidden, remainder, scored = patterns(
         y, observed, max_hidden)
     columns = _tf.broadcast_to(_tf.range(size)[None, :], _tf.shape(y))
-    sd = _tf.reshape(noise_sd, [1, size, 1])
+    sd_rows = _tf.broadcast_to(
+        _tf.reshape(_tf.cast(noise_sd, _tf.float64), [-1, size]),
+        _tf.shape(y))                                      # (n, D)
+    sd = sd_rows[:, :, None]
     f = latent
 
     # the positive parts on the fibre
@@ -461,7 +467,7 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         # one (82 nats off on one row, measured); start from the best
         # point of a scan of the positive and zero parts' terms instead
         best = _scan(y, b, positive, zero, anchor, b_anchor, target,
-                     f_stop, noise_sd, simplex, links, rule.n_scan)
+                     f_stop, sd_rows, simplex, links, rule.n_scan)
         centre = _tf.where(has_positive, best, centre)
         for _ in range(3):
             at = b_anchor + centre[:, None, :]
@@ -483,7 +489,6 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
 
     f_t = f[:, :, :, None]
     sd_t = sd[:, :, :, None]
-    sd_flat = _tf.reshape(sd, [-1])
     censored = _tf.where(zero | hidden)                    # (k, 2)
     n_sim = _tf.shape(f)[2]
     n_tau = rule.tau_nodes.shape[0]
@@ -511,7 +516,7 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         col = _tf.broadcast_to(censored[:, 1, None, None], _tf.shape(edge))
         value_edge, _ = links.forward(edge, col)
         z_edge = (value_edge - _tf.gather_nd(f, censored)[:, :, None]) \
-            / _tf.gather(sd_flat, censored[:, 1])[:, None, None]
+            / _tf.gather_nd(sd_rows, censored)[:, None, None]
         log_zero = _tf.scatter_nd(censored, _log_ndtr(z_edge), full)
         terms = terms + _tf.reduce_sum(
             _tf.where(zero[:, :, None, None], log_zero, 0.0), axis=1)
@@ -577,7 +582,8 @@ def _hidden_rows(rows, m, hidden, remainder, gamma, f, sd, tau, log_zero,
     R = _tf.gather(remainder, rows)                        # (r,)
     gamma_r = _tf.gather(gamma, rows)
     f_r = _tf.gather(_tf.gather(f, rows), cols, batch_dims=1)   # (r,m,S)
-    sd_r = _tf.gather(_tf.reshape(sd, [-1]), cols)[:, :, None]  # (r,m,1)
+    sd_r = _tf.gather(_tf.gather(sd[:, :, 0], rows), cols,
+                      batch_dims=1)[:, :, None]            # (r,m,1)
     tau_r = _tf.gather(tau, rows)                          # (r,S,T)
     lz = _tf.gather(_tf.gather(log_zero, rows), cols, batch_dims=1)
 

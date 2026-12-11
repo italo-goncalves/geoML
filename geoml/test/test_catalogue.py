@@ -784,6 +784,13 @@ def _conditioned_builds():
             builds.append((cls, (2,), {"bias": bias}, {}))
     for levels in (1, 3):
         builds.append((lk.OrderedGaussianIndicator, (levels,), {}, {}))
+    for cls in (lk.Gaussian, lk.Laplace, lk.Gamma, lk.StudentT,
+                lk.EpsilonInsensitive, lk.Huber):
+        for nugget in ({}, {"nugget": 0.1, "nugget_range": 1.0}):
+            builds.append((cls, (), nugget, {}))
+    simplex = wp.ChainedWarping(wp.PowerSimplex(3, alpha=0.5), wp.ZScore(3))
+    for nugget in ({}, {"nugget": 0.1, "nugget_range": 1.0}):
+        builds.append((lk.CensoredSimplex, (simplex,), nugget, {}))
     for spec in (_SIMPLEX_MAP, _THRESHOLD_MAP):
         builds.append((lk.CategoryMapIndicator, (spec,), {},
                        {"branch_kind": {spec["kind"]}}))
@@ -898,7 +905,13 @@ def _start_calls():
         (lk.Mixture, (wp.ZScore(1),), {"weights": [0.3, 0.7]}),
         (lk.LikelihoodMixture, (_gaussians(),), {"weights": [0.3, 0.7]}),
         (lk.Bernoulli, (), {"shift": 1.0}),
-        (kr.RationalQuadratic, (), {"scale": 2.0})]
+        (kr.RationalQuadratic, (), {"scale": 2.0})] + [
+        (cls, (), {"nugget": 0.3, "nugget_range": 2.0})
+        for cls in (lk.Gaussian, lk.Laplace, lk.Gamma, lk.StudentT,
+                    lk.EpsilonInsensitive, lk.Huber)] + [
+        (lk.CensoredSimplex, (wp.ChainedWarping(
+            wp.PowerSimplex(3, alpha=0.5), wp.ZScore(3)),),
+         {"nugget": 0.3, "nugget_range": 2.0})]
 
 
 def test_a_parameter_starts_from_the_argument_it_names(built):
@@ -1076,6 +1089,24 @@ def test_a_categorical_likelihood_says_how_its_realizations_are_contoured(
         "contour_rule"] == "largest"
     assert classes["geoml.likelihood.HierarchicalGaussianIndicator"][
         "contour_rule"] == "priority"
+
+
+def test_a_likelihood_says_what_train_sem_does_with_it(built):
+    import geoml.likelihood as likelihood
+    for name, entry in built["classes"].items():
+        if entry["category"] != "likelihood":
+            continue
+        cls = getattr(likelihood, name.rsplit(".", 1)[1])
+        assert entry["train_sem"] == (
+            "never" if not cls._EM_COMPLETES else
+            "only_when_mixing" if getattr(cls, "_SEM_ONLY_WHEN_MIXING",
+                                          False) else "when_mixing"), name
+    classes = built["classes"]
+    assert classes["geoml.likelihood.Gaussian"]["train_sem"] == "when_mixing"
+    assert classes["geoml.likelihood.CensoredSimplex"]["train_sem"]         == "only_when_mixing"
+    assert classes["geoml.likelihood.Bernoulli"]["train_sem"] == "never"
+    assert "geoml.models.VGPNetwork.train_sem" in built["workflow"]["fit"][
+        "train"]
 
 
 def test_a_pca_without_components_keeps_its_width():

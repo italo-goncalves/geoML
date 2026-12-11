@@ -166,6 +166,28 @@ print("as the model reads it:", sediment.get_measurements()[0][:3])
 The first row is percentages, the second the same three numbers as
 fractions of one whole. Nothing but the doors ever sees the second.
 
+**Below detection.** Laboratories report what they cannot measure as
+`<0.01`, and exports flatten that to zero, half the limit, or a negative
+number. A grade column of text holding `<x` and `>x` is read as numbers
+with their **censoring codes** beside them, -1 below and +1 above; a column
+already flattened is told its limit, and every value under it becomes the
+limit, censored below:
+
+```
+table = geoml.data.IntervalTable(assays, "HOLE", "FROM", "TO",
+                                 grades=["Au", "Cu"],
+                                 detection_limits={"Au": 0.005})
+print(table)          # Au: grade, 112 below and 0 above a limit
+```
+
+The codes ride with their rows through every operation, and compositing
+keeps them honest: a composite with censored contributors is taken with
+those contributors at their limits and is censored below itself, since the
+true composite can only lie lower. One mixing a value below a limit with
+one above is left missing. The conversion hands the codes to the variable,
+and chapter 4 says what the model does with them: score them as limits,
+never as numbers.
+
 > **In the code.** `geoml.data.DrillholeData` and `IntervalTable` in
 > `data/drillhole.py`: `add_intervals`, `set_role`, `set_unit` (on the
 > table for one column, on the database for a whole table), `rename`,

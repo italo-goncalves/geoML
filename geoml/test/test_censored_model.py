@@ -88,8 +88,8 @@ def test_the_warping_starts_with_a_simplex_warping():
 
 @pytest.mark.parametrize("link", [lambda: wp.BoxCox(D), lambda: wp.Log(D),
                                   lambda: wp.Softplus(D),
-                                  lambda: wp.RobustPCA(D)])
-def test_a_link_off_the_whole_line_or_mixing_is_refused(link):
+                                  lambda: wp.PCA(D, 2)])
+def test_a_link_off_the_whole_line_or_projecting_is_refused(link):
     made = link()
     with pytest.raises(TypeError, match=type(made).__name__):
         lk.CensoredSimplex(wp.ChainedWarping(wp.PowerSimplex(D), made))
@@ -100,6 +100,23 @@ def test_a_power_of_zero_takes_no_zero():
     assert (x == 0).any()
     with pytest.raises(wp.DomainError, match="power of zero"):
         _model(x, coords, _censored(alpha=0.0))
+
+
+def test_categories_read_as_fractions_train_through_a_zscore():
+    """A category read as a mass fraction is all of one part in every row,
+    so each part's positive values are all the whole: a ZScore after the
+    simplex warping starts from no spread, which counts as a standard
+    deviation of one (it divided by zero, and the bound read -5e31 on
+    Assen)."""
+    rng = np.random.default_rng(3)
+    coords = rng.uniform(0.0, 100.0, (60, 2))
+    x = np.eye(D)[rng.integers(0, D, 60)]
+    _, model = _model(x, coords, _censored(alpha=0.5))
+    std = model.likelihoods[0].warping.warpings[-1].parameters["std"]
+    np.testing.assert_allclose(std.get_value(), 1.0)
+    model.train_full(max_iter=5)
+    assert np.all(np.isfinite(model.training_log))
+    assert model.training_log[-1] > -1e4
 
 
 # --------------------------------------------------------------------------- #
@@ -184,6 +201,46 @@ def test_a_save_keeps_the_likelihood(trained, tmp_path):
     restored = persistence.load_model(tmp_path / "model")
     assert type(restored.likelihoods[0]) is lk.CensoredSimplex
     assert restored.likelihoods[0].max_hidden == 2
+    restored.predict(query, n_sim=4)
+    np.testing.assert_allclose(np.asarray(query.values("m/a/prediction")),
+                               before, rtol=1e-10)
+
+
+def test_a_nuggets_variance_is_scored_as_noise(trained):
+    # the nugget's variance on a row is added to the noise's, part by part
+    _, model, _, _ = trained
+    y, has_value = model.y[:20], model.has_value[:20]
+    samples = tf.constant(np.random.default_rng(7).normal(
+        0.0, 1.0, (20, D, 3)), tf.float64)
+    lik = model.likelihoods[0]
+    noise = lik.parameters["noise"].get_value().numpy()
+    extra = np.full([20, D], 0.07)
+    got = lik.log_lik(None, None, tf.constant(y), tf.constant(has_value),
+                      samples=samples, nugget_variance=tf.constant(extra))
+    lik.parameters["noise"].set_value(noise + 0.07)
+    try:
+        want = lik.log_lik(None, None, tf.constant(y),
+                           tf.constant(has_value), samples=samples)
+    finally:
+        lik.parameters["noise"].set_value(noise)
+    assert float(got) == pytest.approx(float(want), rel=1e-12)
+
+
+def test_a_nugget_trains_predicts_and_saves(tmp_path):
+    coords, x = _fractions(50, 8)
+    x[:4, 1] = np.nan
+    point, model = _model(x, coords, _censored(nugget=0.1,
+                                               nugget_range=5.0))
+    model.train_full(max_iter=5)
+    assert np.isfinite(model.training_log).all()
+    query = geoml.data.PointData.from_array(
+        np.random.default_rng(9).uniform(0.0, 100.0, (8, 2)), ["x", "y"])
+    model.predict(query, n_sim=4)
+    before = np.asarray(query.values("m/a/prediction"), dtype=float).copy()
+    assert np.isfinite(before).all()
+    persistence.save_model(model, tmp_path / "model")
+    restored = persistence.load_model(tmp_path / "model")
+    assert restored.likelihoods[0]._nugget() is not None
     restored.predict(query, n_sim=4)
     np.testing.assert_allclose(np.asarray(query.values("m/a/prediction")),
                                before, rtol=1e-10)

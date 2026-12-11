@@ -112,6 +112,19 @@ def pairwise_dist(mat_a, mat_b):
     return dist
 
 
+def as_float(x, dtype=_tf.float64):
+    """`x` as a tensor of `dtype`, never by way of float32.
+
+    `tf.cast` turns a Python float, or a list of them, into a float32 tensor
+    before it casts, so ``tf.cast(1.7, tf.float64)`` is 1.7000000476837158.
+    A tensor or variable is cast as it is; anything else is converted
+    straight to `dtype`.
+    """
+    if _tf.is_tensor(x):
+        return _tf.cast(x, dtype)
+    return _tf.constant(x, dtype)
+
+
 def training_step(optimizer, loss, variables):
     # For some reason optimizer.minimize() is not present in TensorFlow v2.11 onwards
     with _tf.GradientTape() as tape:

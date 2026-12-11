@@ -27,6 +27,7 @@ import pickle as _pickle
 import warnings as _warnings
 import functools as _functools
 
+import geoml.math.tf as _tftools
 import geoml.stats.random as _rnd
 
 
@@ -440,7 +441,7 @@ class PositiveParameter(RealParameter):
     """Parameter in log scale"""
 
     def _transform(self, x):
-        return _tf.math.log(_tf.cast(x, _tf.float64))
+        return _tf.math.log(_tftools.as_float(x))
 
     def _back_transform(self, x):
         return _tf.math.exp(x)
@@ -457,7 +458,7 @@ class CompositionalParameter(RealParameter):
         self.variable.assign(self._transform(value))
 
     def _transform(self, x):
-        x_tr = _tf.math.log(_tf.cast(x, _tf.float64))
+        x_tr = _tf.math.log(_tftools.as_float(x))
         return x_tr - _tf.reduce_mean(x_tr)
 
     def _back_transform(self, x):
@@ -512,7 +513,7 @@ class UnitColumnSumParameter(RealParameter):
         self.variable.assign(self._transform(value))
 
     def _transform(self, x):
-        x_tr = _tf.math.log(_tf.cast(x, _tf.float64))
+        x_tr = _tf.math.log(_tftools.as_float(x))
         return x_tr - _tf.reduce_mean(x_tr, axis=0, keepdims=True)
 
     def _back_transform(self, x):

@@ -132,7 +132,10 @@ def test_a_refinement_names_itself_over_the_predictions_it_makes():
         geoml.latent.BasicGP(root, size=1),
         options=geoml.models.GPOptions(verbose=False,
                                        prediction_batch_size=200))
-    model.train_full(max_iter=3)
+    # thirty iterations place the contact at z = 40; after three the model
+    # placed none, and the pass count below was Monte Carlo wobble of four
+    # realizations about the cut-off
+    model.train_full(max_iter=30)
 
     blocks = geoml.data.BlockSet3D([0, 0, 0], [4, 4, 4], [20.0, 20.0, 20.0],
                                    discretization=(2, 2, 2), max_levels=2)

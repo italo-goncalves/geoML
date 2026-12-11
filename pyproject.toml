@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geoml"
-version = "0.10.20"
+version = "0.11.0"
 description = "Machine learning for spatial data"
 authors = [
     {name = "Ítalo Gomes Gonçalves", email = "italogoncalves.igg@gmail.com"},
@@ -120,6 +120,8 @@ include = [
     "geoml/math/rbf.py",
     "geoml/math/tf.py",
     "geoml/stats/random.py",
+    "geoml/stats/mcmc.py",
+    "geoml/stats/completion.py",
 ]
 pythonVersion = "3.10"
 typeCheckingMode = "basic"

@@ -146,8 +146,8 @@ def test_a_variable_lists_what_can_be_read_off_it():
     point, _ = geoml.datasets.walker()
     variable = point.variables["V"]
 
-    assert "columns: measurements, latent_mean, latent_variance, prediction" \
-        in str(variable)
+    assert "columns: measurements, censoring, latent_mean, latent_variance, " \
+        "prediction" in str(variable)
 
     variable.allocate_simulations(8)
     variable.reset_quantiles([0.1, 0.9])

@@ -320,6 +320,21 @@ def test_a_robust_zscore_does_not_let_contamination_set_the_scale():
                - fitted_std(geoml.warping.ZScore(1), clean)) < 0.05
 
 
+def test_a_zscore_of_a_constant_column_scales_by_one():
+    """A column with no spread has nothing to scale by: its standard
+    deviation counts as one, and the warped column is the data less their
+    mean, finite."""
+    x = np.column_stack([np.full(20, 0.7),
+                         np.random.default_rng(0).normal(3.0, 2.0, 20)])
+    for weights in (None, np.linspace(1.0, 2.0, 20)):
+        warping = geoml.warping.ZScore(2)
+        warping.initialize(x, weights)
+        std = warping.parameters["std"].get_value().numpy()
+        assert std[0] == 1.0 and std[1] > 1.0
+        out = warping.forward(tf.constant(x))[0].numpy()
+        np.testing.assert_allclose(out[:, 0], 0.0, atol=1e-12)
+
+
 # --------------------------------------------------------------------------- #
 # end to end on contaminated data
 # --------------------------------------------------------------------------- #
