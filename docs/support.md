@@ -722,6 +722,21 @@ decided), those two refusing a block model rather than fanning it out.
     either route (1-2 on the support across twelve seeds, more on the
     fan-out); it now trains thirty, the contact sits at z = 40 and the
     support route refines in six passes.
+    *Retrained 10 December 2026* (internal; numbers and data stay out of
+    the repository). The GeoScape tutorial's latest Assen run is already
+    joint and unaffected by (b); it was retrained twice from its own
+    script, the rock read as a mass fraction (one-hot, contacts ignored,
+    the user's rule) under `CensoredSimplex(PowerSimplex)`: once at points
+    and once with each sample's interval as its support, cut from FROM/TO
+    in the raw table. In-sample the supported model scored a little better
+    on nearly every part, the point model matched the original run, and
+    the block models agreed closely, the supported one's within-block
+    dispersion somewhat higher -- the direction expected once samples are
+    read as interval averages. Two bugs surfaced and were fixed: a chunk
+    of realizations sliced from a traced start, which XLA refused (the
+    prediction fell back to the plain graph), and a link after the simplex
+    warping started from zero spread on one-hot rows (a `ZScore` made the
+    bound -5e31), now refused at the start.
 15. **`CensoredSimplex` with a nugget.** A noise per row and part through
     its shift and part integrals (`stats/censored.py`); tested against brute
     force as its other rules are; the gate's parts arm then declares one.
