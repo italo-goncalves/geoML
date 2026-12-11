@@ -174,8 +174,9 @@ with `set_support(offsets, weights, extents)`: the points a sample is cut
 into, relative to its location, their weights, and the variance of the
 small ball each point stands for. `DrillholeData.as_point_data(piece=)`
 cuts every interval into pieces of that length along its hole (`"auto"`
-takes an eighth of the shortest interval, at most 32 pieces an
-interval, so one very short sample makes every interval costly); a block model's support is its
+takes an eighth of the median interval, at most 32 pieces an interval,
+and a sample shorter than a piece is one point at its centre); a block
+model's support is its
 sub-blocks and needs no declaration. Training then reads each row as the
 average of the ground over its support, taken in data units, so a
 censored grade or a composition is scored on an interval exactly as it is

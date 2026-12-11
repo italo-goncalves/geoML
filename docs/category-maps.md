@@ -331,6 +331,115 @@ complete graph makes them. Both cross-validations logged that XLA could not
 compile the fold model's prediction (a realization axis of 5 where 25 was
 expected) and fell back to the plain graph; the scores are unaffected.
 
+## A log read as mass fractions
+
+GeoScape's requirement 66 (0.12.0): a class column read as a
+`MassFractionVariable` whose parts are the classes, so that an interval,
+a composite and a block all carry what they hold, and a category map
+holding that variable to its contact graph.
+
+**The conversion.** `DrillholeData.as_point_data(classes={name: column})`
+gives one part per class. At its logged intervals a row holds one class
+whole, and a **contact** is a row of its own holding half of each of its
+two classes and nothing else (`CONTEXT.md`): a point by default, or
+`contact_length` long, cut symmetrically from both neighbours and never
+more than half of either, the neighbours keeping their class whole. A
+point and a short interval holding half of each class are the same
+statement, and nothing marks a contact row: a row with three or more
+classes is a gradational zone. A change to or from an unlogged stretch or
+a gap is no contact.
+
+**Composites keep their shares.** The plan assumed a composite straddling
+a change already held both classes; it did not -- compositing kept the
+class with the greatest length and dropped the rest. A composite of a
+categorical column now keeps each class's share of its logged length
+beside it, one companion column a class, riding the rows as the censoring
+codes do and left out of `value_columns`; renaming carries them,
+`group_categories` sums them into their groups, `fill_unlogged` fills them,
+and compositing a composite averages them. `classes=` reads them where a
+table holds them and makes no contact rows there: a change between
+composites is not where the class changed.
+
+**`piece="auto"` reads the median interval.** An eighth of the shortest
+interval made one short contact cut every other interval into the cap of
+32 points; an interval no longer than a piece is now one point at its
+centre.
+
+**The contact graph.** `ContactGraph.from_points` on a mass fraction:
+inside a row every two classes above zero meet, counting directly, three
+or more included -- a mixed row cannot say which of them touch; between
+neighbours a row stands for its largest class, and a row with no single
+largest (a contact) takes part in the search without making a contact,
+as an unlogged location does, so it separates its neighbours. The
+proportions are the fractions weighted by `LENGTH`, contacts weighing
+nothing.
+
+**The likelihood.** `CategoryMapIndicator` scores a row of fractions as
+`sum_k y_k log p_k`, which its `log_lik` already was: one class whole is a
+rock type's measurement and a contact half of each is a rock type's
+contact, so one-hot fractions at points give the rock type's bound to the
+bit. On a support `p_k` is the category's probability averaged over the
+support's points with their weights. The plan was to average the soft
+rule over realizations at the points, adding back what the realizations
+leave out of each point's variance; a share is linear in its points'
+indicators, so the weighted mean of the points' probabilities, read off
+the moments the leaves already return at every support point, is its
+expectation exactly, with nothing drawn and a one-point support the point
+to rounding. No nugget is offered: a log has placed every change of
+class, so nothing varies unseen below its intervals.
+
+**Predictions** land in the mass fraction's own columns: the prediction
+is the probabilities' mean, each realization the share of the location's
+points in each category's region (one class whole at a point, a multiple
+of the sub-block share on a block), the dispersion the categories' spread
+inside a block, and the cut-off and dominance decisions as a mass
+fraction's continuous likelihoods write them, so `aggregate`,
+`as_blocks3d` and `set_dominance` read them unchanged.
+
+**The guarantee is about points.** The requirement read that a support
+holds only classes the graph lets touch; a 20 m interval running A, B, C
+holds A and C, which never touch. What the map guarantees is that no
+realization puts two categories in contact that the graph keeps apart --
+at any two neighbouring points, and so at every contact in the ground.
+
+**Gates** (`test_category_map_fractions.py`, `test_class_fractions.py`,
+`test_category_map_contacts.py`):
+
+1. One-hot fractions at points train to the rock type's bound, bit for
+   bit; a one-point support is the point to 1e-9; a support scores its
+   points' mean probability.
+2. On the synthetic section logged as 2 m intervals read on their
+   supports, contacts at 0, 0.5 and 1 m place the boundaries equally well.
+   That the log without its contact rows places them worse was planned as
+   a gate too, and failed (below); it was dropped, and the intervals read
+   as points were added, with and without their contacts.
+3. No realization on the section's grid makes a contact the graph forbids.
+4. `piece="auto"` on its own (`test_support.py`).
+
+Results (2026-12-11, 3000 iterations, seed 7, the grid's 5151 cells):
+
+| contacts | accuracy | forbidden contacts | train + grid s |
+|---|---|---|---|
+| points | 0.9530 | 0 | 203 |
+| 0.5 m | 0.9530 | 0 | 96 |
+| 1 m | 0.9530 | 0 | 148 |
+| none | 0.9538 | 0 | 147 |
+| points, intervals read as points | 0.9532 | 0 | 142 |
+| none, intervals read as points | 0.9528 | 0 | 127 |
+
+The length of a contact changes nothing, and no realization breaks the
+graph. Leaving the contact rows out did not place the boundaries worse:
+four cells of 5151 better. Where the intervals touch and are read on their
+supports, two neighbours already say the class changes somewhere between
+their pieces, and a contact row holding half of each adds nothing the
+supports do not; a short support neither pins the contact more than that
+nor is filtered out. Read as points, the intervals gain two cells from
+their contacts: at 2 m samples a contact sits 1 m from a sample on either
+side, and the samples alone place it nearly as well. The contact rows are
+kept -- they cost nothing and are the log's own statement -- and what they
+are worth is untested where samples are sparse against the contacts, or
+the holes are not logged end to end.
+
 ## Left out
 
 - Trained thresholds under a Dirichlet prior (the research's runs with it

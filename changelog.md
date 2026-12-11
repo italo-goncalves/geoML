@@ -1,3 +1,38 @@
+## version 0.11.1
+A logged class read as mass fractions, and a category map holding them to
+their contact graph (GeoScape's requirement 66; `docs/category-maps.md`).
+* **`as_point_data(classes={name: column})`** converts a categorical
+column into a `MassFractionVariable`, one part per class. At its logged
+intervals a row holds its class whole and every contact is a row of its
+own holding half of each of its two classes: a point, or
+`contact_length` long (with `piece`), cut from both neighbours and never
+more than half of either. A change to or from an unlogged stretch or a
+gap makes none. Not with `contacts=True`.
+* **Composites keep each class's share.** Compositing a categorical column
+still gives the class with the greatest length, and now also each class's
+share of the composite's logged length, in companion columns that ride
+the rows and stay out of `value_columns`; renaming, `group_categories`,
+`fill_unlogged` and compositing again carry them. `classes=` reads them,
+and makes no contact rows from a composited table.
+* **`ContactGraph.from_points` reads a mass fraction**: every two classes
+above zero in a row meet, neighbours meet through their largest class,
+and a row with no single largest -- a contact -- separates its neighbours
+without making a contact of its own.
+* **`CategoryMapIndicator` reads a mass fraction and a support**
+(experimental, as the class is): a row scores `sum_k y_k log p_k`, which
+one-hot fractions at points make the rock type's bound to the bit, and on
+a support `p_k` is the probability averaged over its points. Predictions
+land in the mass fraction's columns -- the expected share, each
+realization the share of the points in each category -- so `aggregate`,
+`as_blocks3d` and `set_dominance` read them. The map's guarantee is about
+points: a long support may hold categories that never touch.
+* **`piece="auto"` reads the median interval.** It cut every interval at
+an eighth of the *shortest* one, so a single short interval (an assay a
+few centimetres long) put every other at the cap of 32 points; it is an
+eighth of the median now, still at most 32, and an interval no longer
+than a piece is one point at its centre. A model trained on supports cut
+the old way reads them the same: only new conversions change.
+
 ## version 0.11.0
 Samples and blocks of any size as one row each, a nugget apart from the
 measurement error, and training on censored and partly missing

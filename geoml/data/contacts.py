@@ -182,12 +182,21 @@ class ContactGraph:
         but makes no contact. Two neighbours with a third location between
         them (closer to both than they are to each other) are not paired.
 
+        A mass-fraction variable, whose parts are the categories, is read
+        the same way: inside a row every two categories above zero meet,
+        counting directly, and between neighbours a row stands for its
+        largest category. A row with no single largest -- a contact
+        holding half of each of its two categories -- takes part in the
+        search and makes no contact with its neighbours, as an unlogged
+        location does. The proportions are the fractions themselves,
+        weighted by the `LENGTH` metadata where the data hold it.
+
         Parameters
         ----------
         data : PointData
-            The locations, holding a rock type variable.
+            The locations, holding a rock type or mass-fraction variable.
         variable : str
-            The rock type variable.
+            The variable.
         hole : str, optional
             A metadata column naming each location's hole. Neighbours are
             then looked for inside a hole only: consecutive locations in
@@ -221,21 +230,33 @@ class ContactGraph:
                 "max_distance is required without a hole column: between "
                 "holes, nearest neighbours pair categories the ground keeps "
                 "apart")
+        from geoml.data.variables import MassFractionVariable as _Fractions
+
         var = data.variables[variable]
         labels = [str(label) for label in var.labels]
-        index = {label: i for i, label in enumerate(labels)}
-        a = _np.array([index.get(str(x), -1)
-                       for x in var.measurements_a.to_numpy()])
-        b = _np.array([index.get(str(x), -1)
-                       for x in var.measurements_b.to_numpy()])
         n_cat = len(labels)
-
+        weights = data.get_metadata("declustering") \
+            if "declustering" in data.metadata \
+            else _np.ones(data.n_data)
         counts = _np.zeros((n_cat, n_cat), dtype=int)
-        boundary = (a != b) & (a >= 0) & (b >= 0)
-        _np.add.at(counts, (a[boundary], b[boundary]), 1)
-
-        # a location in one category, or in none (-1)
-        single = _np.where(a == b, a, -2)
+        if isinstance(var, _Fractions):
+            single, mass = _fraction_rows(var, counts)
+            if "LENGTH" in data.metadata:
+                weights = weights * _np.asarray(data.get_metadata("LENGTH"),
+                                                dtype=float)
+        else:
+            index = {label: i for i, label in enumerate(labels)}
+            a = _np.array([index.get(str(x), -1)
+                           for x in var.measurements_a.to_numpy()])
+            b = _np.array([index.get(str(x), -1)
+                           for x in var.measurements_b.to_numpy()])
+            boundary = (a != b) & (a >= 0) & (b >= 0)
+            _np.add.at(counts, (a[boundary], b[boundary]), 1)
+            # a location in one category, or in none (-1)
+            single = _np.where(a == b, a, -2)
+            mass = _np.zeros((len(single), n_cat))
+            logged = single >= 0
+            mass[_np.flatnonzero(logged), single[logged]] = 1.0
         coordinates = _np.asarray(data.coordinates, dtype=float)
 
         pairs = []
@@ -273,11 +294,8 @@ class ContactGraph:
             _np.add.at(counts, (first[keep], second[keep]), 1)
         counts = counts + counts.T
 
-        weights = data.get_metadata("declustering") \
-            if "declustering" in data.metadata else _np.ones(len(a))
-        logged = single >= 0
-        proportions = _np.bincount(single[logged], weights=weights[logged],
-                                   minlength=n_cat)
+        proportions = (_np.asarray(weights, dtype=float)[:, None]
+                       * mass).sum(axis=0)
         proportions = proportions / max(proportions.sum(), 1e-300)
         return cls._from_counts(labels, counts, min_count, proportions)
 
@@ -462,6 +480,26 @@ class ContactGraph:
 # ----------------------------------------------------------------------
 # category maps
 # ----------------------------------------------------------------------
+def _fraction_rows(var, counts):
+    """`(single, mass)` for a mass-fraction variable whose parts are
+    categories, adding to `counts` every pair two categories above zero in
+    one row make. `single` is each row's largest category, -1 where it has
+    none or no single one; `mass` the fractions, zero where missing."""
+    fractions, has_value = var.get_measurements()
+    fractions = _np.where(has_value > 0, fractions, 0.0)
+    present = fractions > 0
+    n_cat = fractions.shape[1]
+    for i, j in _it.combinations(range(n_cat), 2):
+        counts[i, j] += int(_np.sum(present[:, i] & present[:, j]))
+    order = _np.sort(fractions, axis=1)
+    largest = order[:, -1]
+    second = order[:, -2] if n_cat > 1 else _np.zeros(len(order))
+    single = _np.argmax(fractions, axis=1)
+    single = _np.where((largest > 0) & (largest - second > 1e-9),
+                       single, -1)
+    return single, fractions
+
+
 def map_branches(spec):
     """The map's branches, depth first, each with its first latent column.
 
