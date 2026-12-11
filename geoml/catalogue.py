@@ -76,6 +76,7 @@ FUNCTIONS = {
     "geoml.models.score_measurements": "workflow",
     "geoml.data.containers.PointData.assign_from_data": "workflow",
     "geoml.data.variables.ContinuousVariable.set_cutoffs": "workflow",
+    "geoml.data.variables.MassFractionVariable.set_dominance": "workflow",
     "geoml.data.meshsets.MeshSet": "workflow",
     "geoml.data.meshsets.MeshSet.to_zarr": "workflow",
     "geoml.data.meshsets.MeshSet.resume": "workflow",
@@ -124,6 +125,9 @@ WORKFLOW = {
         "refine": "geoml.models.refine",
         "reach": "geoml.data.containers.PointData.assign_from_data",
         "cutoffs": "geoml.data.variables.ContinuousVariable.set_cutoffs",
+        # what refines a rock type read as a mass fraction, having no
+        # cut-off: a block is cut until one part dominates it
+        "dominance": "geoml.data.variables.MassFractionVariable.set_dominance",
         # what a cancelled prediction is finished with: hand the answer
         # back as `where` and the rest is visited
         "resume": "geoml.data.containers.PointData.unpredicted",

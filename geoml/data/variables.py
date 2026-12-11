@@ -2042,6 +2042,65 @@ class MassFractionVariable(CompositionalVariable):
     left out.
     """
 
+    # the share a part must exceed for a block to count as dominated by it,
+    # or None; a fact declared on the data, carried to every container
+    # predicted from it
+    _NODE_ATTRS = CompositionalVariable._NODE_ATTRS + ("dominance",)
+    dominance = None
+
+    def set_dominance(self, share: float = 0.5) -> "MassFractionVariable":
+        """Splits a block until one part dominates it.
+
+        A rock type read as a mass fraction has no cut-off to refine on: what
+        makes a block worth cutting is that no rock fills most of it. Once
+        declared, every block model predicted from this variable marks, for
+        `BlockSet3D.needs_splitting` and `refine`, the blocks where no
+        part's predicted share exceeds `share`; the cutting stops where one
+        does, or at the lattice's finest level.
+
+        Parameters
+        ----------
+        share : float
+            The share one part must exceed, between 0 and 1; a half by
+            default. None removes the rule.
+
+        Returns
+        -------
+        MassFractionVariable
+            This variable.
+
+        Raises
+        ------
+        ValueError
+            Where `share` is not between 0 and 1.
+        """
+        if share is not None and not 0.0 < float(share) < 1.0:
+            raise ValueError("a dominant share is between 0 and 1, not %r"
+                             % (share,))
+        self.dominance = None if share is None else float(share)
+        return self
+
+    def split_shares(self):
+        shares = super().split_shares()
+        if self.dominance is not None:
+            parts = _np.stack(
+                [self.components[label].prediction.values.to_numpy()
+                 for label in self.labels], axis=1).astype(float) \
+                / self.divisors()[None, :]
+            predicted = _np.all(_np.isfinite(parts), axis=1)
+            top = _np.max(_np.where(predicted[:, None], parts, 0.0), axis=1)
+            shares["dominance @ %g" % self.dominance] = \
+                (predicted & (top <= self.dominance)).astype(float)
+        return shares
+
+    def _split_counts(self):
+        counts = super()._split_counts()
+        if self.dominance is not None:
+            # a flag, read off the prediction, not a coherence of the
+            # realizations: no noise floor to clear
+            counts["dominance @ %g" % self.dominance] = 0
+        return counts
+
     def get_measurements(self):
         out = [self.components[label].measurements.values.to_numpy()
                for label in self.labels]
