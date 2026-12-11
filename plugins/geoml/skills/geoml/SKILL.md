@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.10.20.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.11.0.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -330,7 +330,16 @@ in the catalogue.
   whose realizations agree on it -- their coherence, at least 0.2 and
   above the noise floor (a block the model is merely unsure about is left
   whole, however its mean wobbles across a cut-off) -- predict what the
-  split made. `MeshSet` contours a column for the prediction and every
+  split made. A block is predicted as one row through its support, its
+  sub-blocks, so a network that cannot read a support (a model saved under
+  the marginal rule, `UncertainInputGP`, `GradientConstrainedInput`)
+  refuses a block model; a saved deep model or walk reads blocks once its
+  options are switched to `propagation="joint"` and
+  `expert_propagation="independent"` and it is trained a little under
+  them. A rock type read as a mass fraction has no cut-off: declare
+  `set_dominance(share)` on it and a block is split where the rock
+  dominating its sub-blocks changes inside it, ground no rock dominates
+  being left whole. `MeshSet` contours a column for the prediction and every
   realization at once, with volumes measured as it goes; a limit given as
   `(other_set, key)` cuts each realization by that set's body of the same
   realization. A set built with `store=` and stopped is finished with
@@ -457,6 +466,18 @@ The papers and the code name the same things differently.
   at a power above zero. Links after the simplex warping that mix the parts
   (`RobustPCA`) are allowed, but then the model trains only by
   `train_sem`.
+- **A sample is the interval it was taken over.** Cut drillhole
+  intervals into pieces with `DrillholeData.as_point_data(piece=)`
+  (`"auto"`, or a length shorter than the reader's range) rather than
+  compositing to one length: each row then holds its support, trains as
+  the average of its points, and is predicted and measured over it. On a
+  real database with mixed interval lengths, raw intervals at their
+  supports tied the same samples at points and beat composites. A nugget
+  (`nugget=`, `nugget_range=` on a continuous likelihood or
+  `CensoredSimplex`) separates short-range ground from measurement error,
+  and can only be told from it where supports of several sizes are mixed;
+  expect it to take most of the short-scale variance, and check it on
+  held-out holes, since on real assays it cost a few percent of the score.
 - **A value below detection is a limit, never a number to substitute.**
   Give the variable its `censoring` codes (-1 below the number held, +1
   above; drillhole tables parse `<0.01` and take `detection_limits=`), and

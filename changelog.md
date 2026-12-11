@@ -1,6 +1,9 @@
 ## version 0.11.0
-Work in progress: training on censored and partly missing measurements
-(design record `docs/censoring-and-em.md`). What has landed:
+Samples and blocks of any size as one row each, a nugget apart from the
+measurement error, and training on censored and partly missing
+measurements (design records `docs/support.md` and
+`docs/censoring-and-em.md`). One breaking change: a network that cannot
+read a support refuses a block model (below).
 * **Censored measurements are data.** Every continuous variable and every
 component has a `censoring` column: -1 where the value lies below the
 number held in `measurements` (a laboratory's `<0.01`), +1 where it lies

@@ -15,7 +15,7 @@ should be finer*.
 
 ## 8.1 What a block prediction reports
 
-A block fans out into sub-blocks on its way through the model, and comes
+A block is read through its sub-blocks, which are its support, and comes
 back with the three variances of chapter 4 finally all on stage:
 
 | column | the question |
@@ -53,7 +53,7 @@ about each cut-off:
 `BlockSet3D` is a variable-size block model with octree discipline. Every
 block's origin and size are whole numbers of a base cell, `split` keeps
 the model tiling its box exactly, and `discretization` is both the
-sub-block fan-out and the refinement ratio, so `(2, 2, 1)` refines in plan
+sub-blocks a block is read through and the refinement ratio, so `(2, 2, 1)` refines in plan
 and leaves the bench height alone. `models.refine` drives the loop:
 predict coarse, cut every block that is undecided about a cut-off, that a
 given surface crosses, or that sits more than one level coarser than its
@@ -164,6 +164,32 @@ and chapter 14 to the reporting figures.
 > criteria `needs_splitting`, `unbalanced` and `crossed_by`, and
 > `models.refine` as the driver. Design and measurements:
 > `docs/variable-block-models.md`.
+
+## 8.4 Samples of different sizes
+
+A core one metre long and one ten metres long are not two readings of the
+same thing: the longer one averages more of the ground, and varies less
+from its neighbours. A `PointData` can say what each of its rows stands for
+with `set_support(offsets, weights, extents)`: the points a sample is cut
+into, relative to its location, their weights, and the variance of the
+small ball each point stands for. `DrillholeData.as_point_data(piece=)`
+cuts every interval into pieces of that length along its hole (`"auto"`
+takes an eighth of the shortest interval, at most 32 pieces an
+interval, so one very short sample makes every interval costly); a block model's support is its
+sub-blocks and needs no declaration. Training then reads each row as the
+average of the ground over its support, taken in data units, so a
+censored grade or a composition is scored on an interval exactly as it is
+at a point, and a block is predicted as one row whose support is its
+sub-blocks.
+
+This is also what lets the nugget and the measurement error come apart
+(section 4.2): a likelihood built with `nugget=` and `nugget_range=`
+trains its nugget from the way the scatter falls with the sample's size.
+On a synthetic test with points, segments and blocks mixed, over three
+seeds, reading the supports improved the blocks' rmse by 6 to 23% and CRPS
+by 6 to 19%, the blocks' 90% intervals covered 0.85 to 0.89 of them where
+training at the centres covered 0.71 to 0.81, and the nugget came back at
+0.83 to 0.98 of the one planted (`docs/support.md`).
 
 ## Further reading
 
