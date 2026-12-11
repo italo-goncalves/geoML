@@ -798,6 +798,17 @@ decided), those two refusing a block model rather than fanning it out.
     run with supports where they have intervals or blocks. Then the full
     suite through `run_parallel.py`, `test_manual`, the skill's sync and
     the version bump.
+    *Run 10-11 December 2026* (internal). The Macpass comparison was built
+    from the raw database rather than the project, on the largest deposit:
+    Zn, 80% of the holes trained, every arm scored on the same held-out raw
+    samples. `piece="auto"` cut every interval into 32 pieces (one assay
+    is a few centimetres long), so the arms used 0.5 m. Raw intervals at
+    points and at their supports tied, composites to 1.5 m were behind
+    both, and the nugget, at 0.5 m and at 2 m, was behind all three: it
+    took nearly all the short-scale variance and left the measurement
+    error at a tenth of it (roadmap, "The nugget made a real model
+    worse"). Chapter 8 now quotes the three-seed gate and reads blocks
+    through their support; chapters 16 and 17 hold no intervals or blocks.
 
 Stages 11, 12 and 13 are independent once 9 and 10 have run; 14 needs all
 three.
