@@ -455,9 +455,14 @@ class _Likelihood(_gpr.Parametric):
     # integrate over the moments only.
     _MONTE_CARLO = False
     # whether a row may stand for a support: its value is then the average
-    # of the field over the support's points, which only a likelihood
-    # scoring a value through its warping can read (`row_latent`)
+    # of the field over the support's points, which a likelihood scoring a
+    # value through its warping reads off the realizations (`row_latent`)
     _TAKES_SUPPORT = False
+    # whether it reads a support through each point's moments instead,
+    # `log_lik` taking the support beside them: a category's share of a
+    # support is linear in its points' probabilities, so their weighted
+    # mean is its expectation exactly, with nothing drawn
+    _SUPPORT_MOMENTS = False
 
     # Whether the data reach the latent space through one `warping` of this
     # likelihood's own, which the model reads for the warped values it
@@ -3612,6 +3617,17 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
 
+    The variable may be a rock type or a `MassFractionVariable` whose parts
+    are the categories, as `DrillholeData.as_point_data(classes=...)`
+    builds it. A row of fractions scores ``sum_k y_k log p_k``: one class
+    whole is a rock type's measurement, and a contact holding half of each
+    of its two classes is a rock type's contact. On a support -- an
+    interval, a block -- ``p_k`` is the category's probability averaged
+    over the support's points, which is the expected share of the support
+    in the category. The map's guarantee is about points: no realization
+    puts in contact two categories the graph keeps apart, while a long
+    support may hold categories that never touch.
+
     Parameters
     ----------
     category_map : dict
@@ -3648,6 +3664,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         likelihood = geoml.likelihood.CategoryMapIndicator(
             graph.category_map())
     """
+
+    _TAKES_SUPPORT = True
+    _SUPPORT_MOMENTS = True
 
     def __init__(self, category_map: dict, sharpness: int = 1,
                  anchor_strength: float = 1000.0, n_draws: int = 64,
@@ -3764,6 +3783,10 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         labels = [str(label) for label in variable.labels]
         _contacts.check_map(self.category_map, labels)
         self.labels = labels
+        # a mass fraction takes its prediction as shares (`predict`)
+        import geoml.data.variables as _variables
+        self._fractions = isinstance(variable,
+                                     _variables.MassFractionVariable)
 
     def latent_labels(self) -> "list[str]":
         """One name per latent column: its branch, and the latent's number
@@ -3930,8 +3953,18 @@ class CategoryMapIndicator(_CategoricalLikelihood):
             else _tf.reduce_logsumexp(_tf.stack(terms, axis=1), axis=1)
             for terms in per_category], axis=1)
 
-    def log_lik(self, mu, var, y, has_value, samples=None, *args, **kwargs):
+    def log_lik(self, mu, var, y, has_value, samples=None, *args,
+                support=None, **kwargs):
         log_prob = self._category_log_probabilities(mu, var)
+        if support is not None:
+            # the moments are at every support point, support-major: each
+            # row's probabilities are its points' weighted mean, taken in
+            # logs (a padded point has no weight)
+            w = support.weights
+            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
+            log_prob = _tf.reduce_logsumexp(
+                _tf.reshape(log_prob, [n, m, -1])
+                + _tf.math.log(w)[:, :, None], axis=1)
         has_value = _tf.reduce_mean(has_value, axis=1)
         data = _tf.reduce_sum(y * log_prob, axis=1)
         return _tf.reduce_sum(data * has_value) * self.sharpness
@@ -3984,11 +4017,47 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
                           for terms in per_category], axis=1)
 
+    _fractions = False
+
+    def _shares(self, prob, draws, var, n_splits, cutoffs, dominance):
+        """What a mass fraction stores: each category's share of a location
+        -- one category at a point, its sub-blocks' or support points'
+        share on a support -- in every realization, the probabilities'
+        mean as the prediction (the shares' expectation, exactly), the
+        spread of the categories inside a block, and the cut-off and
+        dominance decisions a refinement reads, as a mass fraction's own
+        likelihoods write them."""
+        winner = _tf.argmax(draws, axis=1)                  # [n, S]
+        values = _tf.transpose(_tf.one_hot(winner, len(self.labels),
+                                           dtype=prob.dtype), [0, 2, 1])
+        shares = _aggregate(values, n_splits)
+        out = {"simulations": shares,
+               "average_sim": _aggregate(prob, n_splits),
+               "dispersion": _tf.reduce_mean(
+                   _dispersion(values, n_splits=n_splits), axis=2),
+               # a class read from a log is no measurement with an error
+               "noise_variance": _tf.fill(
+                   _tf.shape(shares)[:2],
+                   _tf.constant(_np.nan, prob.dtype)),
+               "uncertainty": _aggregate(_tf.reduce_mean(var, axis=1),
+                                         n_splits)}
+        if cutoffs is not None:
+            out["proportions"] = _proportions(values, cutoffs,
+                                              n_splits=n_splits)
+            out["divided"] = _divided(values, cutoffs, n_splits=n_splits)
+        if dominance is not None:
+            out["dominance_divided"] = _dominance_divided(
+                values, dominance, n_splits=n_splits)
+        return out
+
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
-                **kwargs):
+                cutoffs=None, dominance=None, **kwargs):
         prob = _tf.exp(self._category_log_probabilities(mu, var))
         prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
         draws = self._category_draws(sims)
+        if self._fractions:
+            return self._shares(prob, draws, var, n_splits, cutoffs,
+                                dominance)
         draws_mean = _tf.reduce_mean(draws, axis=2)
         draws_var = _tf.math.reduce_variance(draws, axis=2) + 1e-12
         indicators = self._resolve(prob, draws_var, explained_var, n_splits,
@@ -4386,7 +4455,8 @@ CategoryMapIndicator._catalogue = {
     "size": {"rule": "custom",
              "note": "one latent per threshold branch of the category "
                      "map, plus each simplex branch's latents"},
-    "accepts": ["rock_type", "categorical"], "contour_rule": "largest",
+    "accepts": ["rock_type", "categorical", "mass_fraction"],
+    "contour_rule": "largest",
     "stability": "experimental",
     "params": {"category_map": {"type": "json"},
                "anchor_strength": {"constraints": {"min": 0}},

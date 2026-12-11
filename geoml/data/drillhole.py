@@ -72,6 +72,37 @@ def _censoring_column(column):
     return f"{column}{_CENSORING}"
 
 
+# A composite of a categorical column keeps, beside the class with the
+# greatest length, each class's share of its length, one column a class:
+# what `as_point_data(classes=...)` reads as mass fractions. They ride the
+# rows as the censoring codes do and are left out of `value_columns` too.
+_SHARE = " (share: "
+
+
+def _share_column(column, label):
+    """The data-frame column holding the share of `label` in `column`."""
+    return f"{column}{_SHARE}{label})"
+
+
+def _share_columns(data, column):
+    """`{label: data-frame column}` for the shares `data` holds of
+    `column`, in the order they were written; empty where it holds none."""
+    prefix = f"{column}{_SHARE}"
+    return {str(c)[len(prefix):-1]: c for c in data.columns
+            if str(c).startswith(prefix) and str(c).endswith(")")}
+
+
+def _is_companion(column, data):
+    """Whether `column` of `data` rides beside another rather than being
+    a value column of its own."""
+    name = str(column)
+    if name.endswith(_CENSORING):
+        return True
+    return _SHARE in name and name.endswith(")") and any(
+        name.startswith(f"{other}{_SHARE}") for other in data.columns
+        if _SHARE not in str(other))
+
+
 def _parse_reported(values):
     """`(numbers, codes)` for a column of text reporting limits as `<x` and
     `>x`, or None where some entry is neither a number nor a limit or no
@@ -301,6 +332,42 @@ def _weighted_majority(values, target_index, source_index, weight, n_target):
     return out
 
 
+def _composited_shares(source, column, target_index, source_index, weight,
+                       n_target):
+    """`{share column: values}`: each class's share of the logged length
+    of every target, read off the shares `source` holds where it is a
+    composite already, off its classes where it is a log. A target with
+    nothing logged is missing in every share."""
+    held = _share_columns(source, column)
+    if held:
+        labels = list(held)
+        fractions = _np.column_stack(
+            [source[held[label]].to_numpy(dtype=float) for label in labels])
+    else:
+        codes, found = _pd.factorize(_pd.Series(source[column].values))
+        labels = [str(label) for label in found]
+        fractions = _np.full((len(source), len(labels)), _np.nan)
+        logged = codes >= 0
+        fractions[logged] = 0.0
+        fractions[_np.flatnonzero(logged), codes[logged]] = 1.0
+    out = {}
+    if not labels:
+        return out
+    value = fractions[source_index]
+    known = _np.all(_np.isfinite(value), axis=1)
+    norm = _np.bincount(target_index[known], weights=weight[known],
+                        minlength=n_target)
+    for i, label in enumerate(labels):
+        total = _np.bincount(target_index[known],
+                             weights=weight[known] * value[known, i],
+                             minlength=n_target)
+        with _np.errstate(invalid="ignore", divide="ignore"):
+            share = total / norm
+        share[norm <= 0] = _np.nan
+        out[_share_column(column, label)] = share
+    return out
+
+
 def _longest_contributor(values, target_index, source_index, weight, n_target):
     """The value of the single longest interval contributing to each target."""
     out = _np.full(n_target, None, dtype=object)
@@ -401,6 +468,82 @@ def _with_contacts(database, coordinates, kept, merged, boundary,
     order = order[finite]
     return (points[order], table.iloc[order].reset_index(drop=True),
             {column: values[order] for column, values in below.items()})
+
+
+def _class_fractions(merged, tables, classes, contact_length):
+    """`(merged, labels, values)`: each class column of `classes`
+    (``{name: column}``) as fractions, one matrix a name, with the contact
+    rows of the columns read at their logged intervals inserted into
+    `merged` -- one row a depth, `contact_length` long, cut symmetrically
+    from its neighbours -- and the rows sorted down each hole."""
+    held = {}
+    for table in tables:
+        for column in table.columns_with_role("categorical"):
+            held[column] = _share_columns(table.data, column)
+    labels, values = {}, {}
+    for name, column in classes.items():
+        if column not in merged.columns or column not in held:
+            raise ValueError(
+                f"classes={{{name!r}: {column!r}}}: {column!r} is not a "
+                f"categorical column of the tables converted")
+        shares = held[column]
+        if shares:
+            labels[name] = list(shares)
+            values[name] = merged[list(shares.values())].to_numpy(
+                dtype=float)
+        else:
+            codes, found = _pd.factorize(_pd.Series(merged[column].values))
+            labels[name] = [str(label) for label in found]
+            matrix = _np.full((len(merged), len(found)), _np.nan)
+            logged = codes >= 0
+            matrix[logged] = 0.0
+            matrix[_np.flatnonzero(logged), codes[logged]] = 1.0
+            values[name] = matrix
+
+    logs = [column for name, column in classes.items() if not held[column]]
+    boundary = _contact_rows(merged, logs)
+    if len(boundary) == 0:
+        return merged, labels, values
+
+    start = merged[FROM].to_numpy(dtype=float).copy()
+    end = merged[TO].to_numpy(dtype=float).copy()
+    length = end - start
+    depth = end[boundary]
+    # half from each side, never more than half of either neighbour
+    half = _np.minimum(0.5 * contact_length,
+                       0.5 * _np.minimum(length[boundary],
+                                         length[boundary + 1]))
+    end[boundary] = depth - half
+    start[boundary + 1] = depth + half
+
+    contact = _pd.DataFrame({c: _np.nan for c in merged.columns},
+                            index=_np.arange(len(boundary)))
+    contact[HOLE] = merged[HOLE].values[boundary]
+    contact[FROM] = depth - half
+    contact[TO] = depth + half
+    shrunk = merged.copy()
+    shrunk[FROM] = start
+    shrunk[TO] = end
+    table = _pd.concat([shrunk, contact], ignore_index=True)
+
+    for name, column in classes.items():
+        k = len(labels[name])
+        added = _np.full((len(boundary), k), _np.nan)
+        if not held[column]:
+            above = values[name][boundary]
+            below = values[name][boundary + 1]
+            both = _np.all(_np.isfinite(above), axis=1) \
+                & _np.all(_np.isfinite(below), axis=1)
+            # half of each where the class changes, the class whole where
+            # it runs through, missing against an unlogged side
+            added[both] = 0.5 * (above[both] + below[both])
+        values[name] = _np.concatenate([values[name], added])
+
+    rank = {h: i for i, h in enumerate(_pd.unique(table[HOLE].values))}
+    middle = 0.5 * (table[FROM].values + table[TO].values)
+    order = _np.lexsort((middle, [rank[h] for h in table[HOLE].values]))
+    return (table.iloc[order].reset_index(drop=True), labels,
+            {name: matrix[order] for name, matrix in values.items()})
 
 
 def _merge_runs(data, column):
@@ -593,7 +736,7 @@ class IntervalTable(object):
     @property
     def value_columns(self):
         return [c for c in self.data.columns if c not in (HOLE, FROM, TO)
-                and not str(c).endswith(_CENSORING)]
+                and not _is_companion(c, self.data)]
 
     def censoring(self, column: str) -> _np.ndarray:
         """A column's censoring codes, one per interval: -1 where the value
@@ -680,7 +823,7 @@ class IntervalTable(object):
             raise ValueError(
                 f"column {column} is not in table {self.name}; found "
                 f"{self.value_columns}")
-        if column in (HOLE, FROM, TO) or str(column).endswith(_CENSORING):
+        if column in (HOLE, FROM, TO) or _is_companion(column, self.data):
             raise ValueError(f"column {column} is reserved")
         self.roles[column] = role
         return self
@@ -753,6 +896,10 @@ class IntervalTable(object):
         companions = {_censoring_column(old): _censoring_column(new)
                       for old, new in columns.items()
                       if _censoring_column(old) in self.data.columns}
+        for old, new in columns.items():
+            companions.update(
+                {share: _share_column(new, label) for label, share
+                 in _share_columns(self.data, old).items()})
         self.data = self.data.rename(columns={**columns, **companions})
         self.roles = {columns.get(str(name), name): role
                       for name, role in self.roles.items()}
@@ -977,6 +1124,21 @@ class IntervalTable(object):
         data = self.data.copy()
         data[target] = grouped.values
 
+        # a composite's shares are summed into their groups' shares
+        held = _share_columns(data, column)
+        if held:
+            named = {str(label): name for label, name in mapping.items()}
+            summed = {}
+            for label, share in held.items():
+                group = named.get(label, label if other is None else other)
+                values = data[share].to_numpy(dtype=float)
+                summed[group] = summed[group] + values \
+                    if group in summed else values
+            if target == column:
+                data = data.drop(columns=list(held.values()))
+            for group, values in summed.items():
+                data[_share_column(target, group)] = values
+
         roles = dict(self.roles)
         roles[target] = "categorical"
         return self._from_canonical(data, roles, self.name, self.units)
@@ -1060,6 +1222,11 @@ class IntervalTable(object):
                 out[column] = _weighted_majority(
                     source[column].values, target_index, source_index,
                     overlap, n_target)
+        shares = {}
+        for column in self.columns_with_role("categorical"):
+            shares.update(_composited_shares(
+                source, column, target_index, source_index, overlap,
+                n_target))
         for column in self.columns_with_role("ignore"):
             out[column] = _longest_contributor(
                 source[column].values, target_index, source_index,
@@ -1082,8 +1249,13 @@ class IntervalTable(object):
                     overlap, n_target)
             out[companion] = codes
 
-        return self._from_canonical(out[self.data.columns], self.roles,
-                                    self.name, self.units)
+        out = out[[c for c in self.data.columns
+                   if not (c in source.columns
+                           and _SHARE in str(c)
+                           and _is_companion(c, source))]]
+        for share, values in shares.items():
+            out[share] = values
+        return self._from_canonical(out, self.roles, self.name, self.units)
 
 
 # --------------------------------------------------------------------------- #
@@ -1591,11 +1763,14 @@ class DrillholeData(_data._SpatialData):
             if piece != "auto":
                 raise ValueError(f"piece must be a length or 'auto', "
                                  f"not {piece!r}")
+            # the median, not the shortest: one short interval (a contact
+            # given a length, a few centimetres of assay) would otherwise
+            # cut every other interval into the cap
             positive = length[length > 0]
             if positive.size == 0:
                 piece = 1.0
             else:
-                piece = positive.min() / 8
+                piece = _np.median(positive) / 8
             cap = 32
         else:
             piece = float(piece)
@@ -1941,6 +2116,7 @@ class DrillholeData(_data._SpatialData):
 
         data = table.data
         filled = data.copy()
+        filled["_unlogged"] = _pd.isna(filled[column])
         filled.loc[_pd.isna(filled[column]), column] = label
 
         hole = data[HOLE].values
@@ -1990,8 +2166,22 @@ class DrillholeData(_data._SpatialData):
         if len(added) > 0:
             added = _pd.concat(added, ignore_index=True)
             added[column] = label
+            added["_unlogged"] = True
             filled = _pd.concat([filled, added], ignore_index=True)
         filled = filled.sort_values([HOLE, FROM]).reset_index(drop=True)
+        # a composite's shares: the filled ground is all `label`
+        held = _share_columns(filled, column)
+        if held:
+            unlogged = filled.pop("_unlogged").to_numpy(dtype=bool)
+            own = _share_column(column, label)
+            if own not in filled.columns:
+                filled[own] = _np.where(
+                    _pd.isna(filled[list(held.values())]).all(axis=1),
+                    _np.nan, 0.0)
+            for share in _share_columns(filled, column).values():
+                filled.loc[unlogged, share] = 1.0 if share == own else 0.0
+        else:
+            filled = filled.drop(columns="_unlogged")
 
         new_object = _copy.copy(self)
         new_object.intervals = dict(self.intervals)
@@ -2024,7 +2214,8 @@ class DrillholeData(_data._SpatialData):
 
     def as_point_data(self, tables=None, position=0.5, compositional=None,
                       vector=None, drop_missing=True, contacts=False,
-                      mass_fraction=None, piece=None):
+                      mass_fraction=None, piece=None, classes=None,
+                      contact_length=0.0):
         """
         Converts the interval data to points at the centre of each interval.
 
@@ -2091,9 +2282,31 @@ class DrillholeData(_data._SpatialData):
             Whether each point carries its interval as a support, and how
             finely it is cut: the length of a piece, in data units, each
             piece read at its midpoint along the desurveyed hole. With
-            ``"auto"`` an eighth of the shortest interval, at most 32
-            pieces an interval. None, the default, leaves the points as
+            ``"auto"`` an eighth of the median interval, at most 32
+            pieces an interval; an interval no longer than a piece is one
+            point at its centre. None, the default, leaves the points as
             points. A contact is always a point.
+        classes : dict
+            Categorical columns to convert to mass-fraction variables, as
+            ``{name: column}``: one part per class, each row holding each
+            class's share of its interval. Read at its logged intervals a
+            column gives one class a row, and a contact row is added at
+            every depth where it changes between touching logged intervals
+            of a hole, holding half of each of its two classes and nothing
+            else -- a change to or from an unlogged stretch is no contact.
+            A composited table gives the shares compositing kept, and no
+            contact rows: a change between composites is not where the
+            class changed. Not with `contacts`. No nugget is offered for
+            these variables: a log has placed every change of class, so
+            nothing varies below its intervals unseen.
+        contact_length : float
+            The length of each contact row, in data units, taken half from
+            each neighbouring interval and never more than half of either,
+            so that nothing overlaps; the neighbours keep their class
+            whole. Zero, the default, makes the contacts points, and a
+            point and a short interval holding half of each class are the
+            same statement. A length needs `piece`, without which every row
+            is a point.
 
         Returns
         -------
@@ -2101,6 +2314,19 @@ class DrillholeData(_data._SpatialData):
         """
         tables = self._select_tables(tables)
         support = self._common_support(tables)
+        classes = dict(classes or {})
+        if classes and contacts:
+            raise ValueError(
+                "classes= adds the contacts of its columns as rows of their "
+                "own; it cannot be combined with contacts=True")
+        contact_length = float(contact_length)
+        if not contact_length >= 0:
+            raise ValueError(f"contact_length must be zero or a positive "
+                             f"length, not {contact_length}")
+        if contact_length > 0 and piece is None:
+            raise ValueError(
+                "a contact_length needs piece=: without a support every row "
+                "is a point")
 
         depth = support[FROM].values \
                 + position * (support[TO].values - support[FROM].values)
@@ -2112,6 +2338,14 @@ class DrillholeData(_data._SpatialData):
                .reset_index(drop=True) for t in tables],
             axis=1)
 
+        class_labels, class_values = {}, {}
+        if classes:
+            merged, class_labels, class_values = _class_fractions(
+                merged, tables, classes, contact_length)
+            depth = merged[FROM].values \
+                + position * (merged[TO].values - merged[FROM].values)
+            coordinates = self.coordinates_at(merged[HOLE].values, depth)
+
         # what each column is measured in, as the tables declare it
         column_units = {}
         for table in tables:
@@ -2122,7 +2356,7 @@ class DrillholeData(_data._SpatialData):
         fractions = {name: _composition_group(name, group, column_units)
                      for name, group in (mass_fraction or {}).items()}
 
-        claimed = set()
+        claimed = set(classes.values())
         for columns, _, _ in list(groups.values()) + list(fractions.values()):
             claimed.update(columns)
         for columns in (vector or {}).values():
@@ -2139,7 +2373,11 @@ class DrillholeData(_data._SpatialData):
         keep = _np.all(_np.isfinite(coordinates), axis=1)
         if drop_missing and len(numeric) > 0:
             values = merged[numeric].values.astype(float)
-            keep = keep & ~_np.all(_np.isnan(values), axis=1)
+            # a row holding a class is data, grades or none
+            held = _np.zeros(len(merged), dtype=bool)
+            for fraction in class_values.values():
+                held |= _np.any(_np.isfinite(fraction), axis=1)
+            keep = keep & (~_np.all(_np.isnan(values), axis=1) | held)
         # the class below each point, which only a contact tells apart from
         # the class above it
         below = {}
@@ -2151,6 +2389,8 @@ class DrillholeData(_data._SpatialData):
         else:
             coordinates, merged = coordinates[keep], merged.loc[keep] \
                 .reset_index(drop=True)
+            class_values = {name: values[keep]
+                            for name, values in class_values.items()}
 
         frame = _pd.concat(
             [_pd.DataFrame(coordinates, columns=["X", "Y", "Z"]), merged],
@@ -2216,6 +2456,8 @@ class DrillholeData(_data._SpatialData):
             point.add_mass_fraction_variable(
                 name, columns, frame[columns].values.astype(float),
                 units=units, rest=rest, censoring=censoring(columns))
+        for name, labels in class_labels.items():
+            point.add_mass_fraction_variable(name, labels, class_values[name])
 
         return point
 

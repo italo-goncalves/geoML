@@ -1864,7 +1864,11 @@ class VGPNetwork(_GPModel):
                     gaussian, c_i) in enumerate(zip(
                         self.likelihoods, mu, var, y_s, hv, sims,
                         training_inputs, self._latent_gaussian, codes)):
-                if support is not None or likelihood._nugget() is not None:
+                if support is not None and likelihood._SUPPORT_MOMENTS:
+                    # the likelihood reads the support's points' moments
+                    inp = dict(inp, support=support)
+                elif support is not None \
+                        or likelihood._nugget() is not None:
                     # the row's latent, on a support averaged over its
                     # points: realizations, read as samples whatever the
                     # leaf; the nugget's variance on it integrated inside
@@ -1918,9 +1922,11 @@ class VGPNetwork(_GPModel):
         """Refuses a supported container where the model cannot read it.
 
         A support is read by the likelihoods that score a value through a
-        warping (`_TAKES_SUPPORT`); a category over a support is a
-        proportion, not a label, and a mixture of likelihoods picks a
-        population per point (docs/support.md, D13-D14).
+        warping and by `CategoryMapIndicator`, whose categories over a
+        support are the shares a mass fraction holds (`_TAKES_SUPPORT`);
+        the other categorical likelihoods read labels, which a support has
+        none of, and a mixture of likelihoods picks a population per point
+        (docs/support.md, D13-D14).
         """
         self._check_nugget(data)
         if data.get_batched_support([0] if data.n_data else []) is None:
