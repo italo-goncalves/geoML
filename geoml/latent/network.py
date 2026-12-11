@@ -4729,12 +4729,16 @@ class BasicGP(_GPNode):
 
             def draw(c, z, fweights, frequencies, phases, fscale, ranges,
                      constant, r2, omega, kweights, *flat):
-                start = c * chunk
-                z_c = z[:, start:start + chunk, :]
+                # a gather of a static count, not a slice from a traced
+                # start: under XLA the slice's size is only bounded, by
+                # every realization, and the loop's TensorArray refused
+                # the bound against the chunk it was given
+                taken = c * chunk + _tf.range(chunk)
+                z_c = _tf.gather(z, taken, axis=1)
                 if sliced:
                     z_c = z_c[None]
                 sims = smooth = resid = target = smooth_target = 0.0
-                w_c = fweights[..., start:start + chunk]  # [size, J + 1, c]
+                w_c = _tf.gather(fweights, taken, axis=-1)  # [size, J + 1, c]
                 for g in range(len(groups)):
                     (mean, var, cov, points, spread, smooth_inv, joined,
                      alpha, bias, mask, w, residual) = \
@@ -7508,8 +7512,10 @@ class GPWalk(_FunctionalLatentVariable):
             mask = _tf.ones([1], _tf.float64)
 
         def walk(c, starts, coef, u, bias, mask, step, ranges):
-            position = starts[c * chunk:(c + 1) * chunk]       # [c, n, d]
-            c_coef = coef[c * chunk:(c + 1) * chunk]
+            # static-size gathers, as in `_pathwise_simulate`'s draw
+            taken = c * chunk + _tf.range(chunk)
+            position = _tf.gather(starts, taken)               # [c, n, d]
+            c_coef = _tf.gather(coef, taken)
             if masked:
                 # every slot walks the realization from the same start
                 position = _tf.broadcast_to(

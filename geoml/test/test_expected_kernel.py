@@ -1076,6 +1076,29 @@ def test_the_realizations_do_not_depend_on_the_batch_or_the_chunk(
     monkeypatch.setattr(_net.BasicGP, "_REALIZATIONS_PER_CHUNK", 12)
     _, _, one_chunk = _leaf_realizations(model, leaf, x[:30], 12)
     np.testing.assert_allclose(one_chunk, whole, rtol=1e-10, atol=1e-12)
+    monkeypatch.setattr(_net.BasicGP, "_REALIZATIONS_PER_CHUNK", 4)
+    _, _, three_chunks = _leaf_realizations(model, leaf, x[:30], 12)
+    np.testing.assert_allclose(three_chunks, whole, rtol=1e-10, atol=1e-12)
+
+
+def test_a_prediction_in_several_chunks_compiles(monkeypatch):
+    """Under XLA a chunk of realizations taken by a slice from a traced
+    start has a size XLA only bounds, by every realization, and the loop's
+    TensorArray refused it against the chunk's own size: the prediction
+    fell back to the plain graph (Assen, supports of eight points)."""
+    model, leaf, hidden, mapping, x = _network(
+        _two_layers, kernel=geoml.kernels.Matern52())
+    monkeypatch.setattr(_net.BasicGP, "_REALIZATIONS_PER_CHUNK", 4)
+    answers = []
+    for jit in (True, False):
+        model.options.jit_predict = jit
+        target = geoml.data.PointData.from_array(x[:20], ["X", "Y"])
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*XLA could not")
+            model.predict(target, n_sim=12)
+        answers.append(np.asarray(target.variables["v"].simulations))
+    np.testing.assert_allclose(answers[0], answers[1], rtol=1e-8,
+                               atol=1e-10)
 
 
 @pytest.mark.parametrize("n_experts", [1, 3])
