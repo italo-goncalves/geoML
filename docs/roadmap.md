@@ -45,23 +45,21 @@ and Titsias's bound recover the planted value). Beside a nugget the error
 now starts at a tenth of its usual variance: 0.83 to 0.98 of the nugget on
 three seeds, a median block's dispersion at the ground's.
 
-**M — The nugget made a real model worse** (from stage 17 of
+**S — The nugget cost a few percent on a real model** (from stage 17 of
 `docs/support.md`, 10 December 2026; internal, the scores are not in the
 repository). Zn on one Macpass deposit, 80% of the holes trained, every
 arm scored on the same held-out raw samples: raw intervals at points and
 at their supports tie, composites to one length are behind both, and a
-nugget at either range tried (0.5 m, 2 m) is behind all three -- training
-hands it nearly all the short-scale variance and drives the measurement
-error to a tenth of it, and at prediction the nugget is ground, so under a
-Box-Cox near the logarithm it widens every interval and, at 2 m, raises
-the level. The pair of nugget draws training reads a support through was
-checked against the exact interval mean with the trained parameters and
-agrees to 1%, so it is not the cause. Open: whether the start (the error
-at a tenth) leads training into the basin the synthetic gate already
-showed, whether the support sizes here (nearly all 1 to 1.5 m) can tell a
-nugget at all, and the detection limit a tenth of the assays sit at, which
-a plain Gaussian fits poorly. Until then the nugget stays opt-in and the
-manual does not recommend it for real data.
+nugget beside the supports, at either range tried (0.5 m, 2 m), costs 3 to
+10% of rmse and 5 to 7% of CRPS against the supports alone -- one split,
+whose models all score below the mean, so within reach of its own noise;
+only the 2 m arm's bias, twice the others', stands out. The nugget took
+most of the short-scale variance and left the error at a tenth of it,
+which is expected of assays. The pair of nugget draws training reads a
+support through was checked against the exact interval mean with the
+trained parameters and agrees to 1%. Worth a cross-validation over folds
+of holes, and a censored likelihood for the tenth of the assays at the
+detection limit, before saying more.
 
 **S — `CensoredSimplex` with a nugget** (from the support build). Its
 integrals gather one noise variance per part; the nugget reaches a row as

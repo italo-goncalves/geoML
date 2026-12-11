@@ -804,10 +804,11 @@ decided), those two refusing a block model rather than fanning it out.
     samples. `piece="auto"` cut every interval into 32 pieces (one assay
     is a few centimetres long), so the arms used 0.5 m. Raw intervals at
     points and at their supports tied, composites to 1.5 m were behind
-    both, and the nugget, at 0.5 m and at 2 m, was behind all three: it
-    took nearly all the short-scale variance and left the measurement
-    error at a tenth of it (roadmap, "The nugget made a real model
-    worse"). Chapter 8 now quotes the three-seed gate and reads blocks
+    both, and the nugget, at 0.5 m and at 2 m, cost a few percent against
+    the supports alone on one split: it took most of the short-scale
+    variance and left the measurement error at a tenth of it, as assays
+    are expected to (roadmap, "The nugget cost a few percent on a real
+    model"). Chapter 8 now quotes the three-seed gate and reads blocks
     through their support; chapters 16 and 17 hold no intervals or blocks.
 
 Stages 11, 12 and 13 are independent once 9 and 10 have run; 14 needs all
