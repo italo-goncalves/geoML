@@ -102,6 +102,23 @@ def test_a_power_of_zero_takes_no_zero():
         _model(x, coords, _censored(alpha=0.0))
 
 
+def test_categories_read_as_fractions_take_no_link():
+    """A category read as a mass fraction is all of one part in every row,
+    so each part's positive values are all the whole: a link after the
+    simplex warping would start from no spread (a ZScore made the bound
+    -5e31 on Assen), and is refused; the simplex warping alone trains."""
+    rng = np.random.default_rng(3)
+    coords = rng.uniform(0.0, 100.0, (60, 2))
+    x = np.eye(D)[rng.integers(0, D, 60)]
+    with pytest.raises(wp.DomainError, match="no spread"):
+        _model(x, coords, _censored())
+    _, model = _model(x, coords, lk.CensoredSimplex(wp.ChainedWarping(
+        wp.PowerSimplex(D, alpha=0.5, fixed=False))))
+    model.train_full(max_iter=5)
+    assert np.all(np.isfinite(model.training_log))
+    assert model.training_log[-1] > -1e4
+
+
 # --------------------------------------------------------------------------- #
 # training and prediction
 # --------------------------------------------------------------------------- #

@@ -4230,6 +4230,17 @@ class CensoredSimplex(Gaussian):
                     "part %d is zero in every complete row, which leaves "
                     "its links nothing to start from" % k, self._simplex,
                     k, int((~positive[:, k]).sum()))
+            if self._links and _np.ptp(values) == 0.0:
+                # a one-hot row (a category read as a mass fraction) is
+                # all of one part, so every positive value of each part is
+                # the whole: a link would start from no spread, and a
+                # ZScore divided by it
+                raise _warp.DomainError(
+                    "every positive value of part %d is the same, which "
+                    "leaves the links after the simplex warping no spread "
+                    "to start from: drop them (data that are all of one "
+                    "part or none need only the simplex warping)" % k,
+                    self._simplex, k, int(values.size))
             gaps = _np.where(~positive[:, k])[0]
             filled[gaps, k] = values[_np.arange(gaps.size) % values.size]
         for link in self._links:
