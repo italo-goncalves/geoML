@@ -2047,22 +2047,34 @@ class MassFractionVariable(CompositionalVariable):
     # predicted from it
     _NODE_ATTRS = CompositionalVariable._NODE_ATTRS + ("dominance",)
     dominance = None
+    # where the part dominating a block changes across its sub-blocks, the
+    # coherence of that edge among the realizations; 0 elsewhere
+    _ZARR_ATTRS = CompositionalVariable._ZARR_ATTRS + ("dominance_divided",)
+    _COLUMNS = {**CompositionalVariable._COLUMNS,
+                "dominance_divided": ("value", "unit_interval")}
+
+    def __init__(self, name, coordinates, labels, measurements=None,
+                 units=None):
+        super().__init__(name, coordinates, labels, measurements, units)
+        self.dominance_divided = self._Attribute(coordinates)
 
     def set_dominance(self, share: float = 0.5) -> "MassFractionVariable":
-        """Splits a block until one part dominates it.
+        """Splits a block where the part dominating it changes inside it.
 
-        A rock type read as a mass fraction has no cut-off to refine on: what
-        makes a block worth cutting is that no rock fills most of it. Once
-        declared, every block model predicted from this variable marks, for
-        `BlockSet3D.needs_splitting` and `refine`, the blocks where no
-        part's predicted share exceeds `share`; the cutting stops where one
-        does, or at the lattice's finest level.
+        A rock type read as a mass fraction has no cut-off to refine on:
+        what makes a block worth cutting is a contact running through it.
+        Once declared, every block model predicted from this variable marks,
+        for `BlockSet3D.needs_splitting` and `refine`, the blocks whose
+        sub-blocks are not all dominated by the same part -- a part
+        dominating a sub-block where its predicted share exceeds `share` and
+        every other part's -- as far as the realizations agree on where that
+        edge runs. Ground no part dominates is left whole, however coarse.
 
         Parameters
         ----------
         share : float
-            The share one part must exceed, between 0 and 1; a half by
-            default. None removes the rule.
+            The share a part must exceed to dominate, between 0 and 1; a half
+            by default. None removes the rule.
 
         Returns
         -------
@@ -2080,25 +2092,30 @@ class MassFractionVariable(CompositionalVariable):
         self.dominance = None if share is None else float(share)
         return self
 
+    def prediction_input(self):
+        out = super().prediction_input()
+        if self.dominance is not None:
+            out["dominance"] = self.dominance
+        return out
+
+    def update(self, idx, **kwargs):
+        super().update(idx, **kwargs)
+        if "dominance_divided" in kwargs:
+            self.dominance_divided.values[idx] = _np.asarray(
+                kwargs["dominance_divided"])
+
     def split_shares(self):
         shares = super().split_shares()
         if self.dominance is not None:
-            parts = _np.stack(
-                [self.components[label].prediction.values.to_numpy()
-                 for label in self.labels], axis=1).astype(float) \
-                / self.divisors()[None, :]
-            predicted = _np.all(_np.isfinite(parts), axis=1)
-            top = _np.max(_np.where(predicted[:, None], parts, 0.0), axis=1)
             shares["dominance @ %g" % self.dominance] = \
-                (predicted & (top <= self.dominance)).astype(float)
+                self.dominance_divided.values.to_numpy()
         return shares
 
     def _split_counts(self):
         counts = super()._split_counts()
         if self.dominance is not None:
-            # a flag, read off the prediction, not a coherence of the
-            # realizations: no noise floor to clear
-            counts["dominance @ %g" % self.dominance] = 0
+            counts["dominance @ %g" % self.dominance] = \
+                self.components[self.labels[0]].n_sim
         return counts
 
     def get_measurements(self):

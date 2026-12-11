@@ -409,6 +409,32 @@ def _divided(x, cutoffs, n_splits=None, realizations=None):
     return _tf.reduce_mean(straddles, axis=2) * coherence[:, :, None]
 
 
+def _dominance_divided(x, share, n_splits=None):
+    """Whether the part dominating a block changes across its sub-blocks.
+
+    `x` holds the parts of a whole as fractions, `(rows, parts, n_sim)`. A
+    part dominates a sub-block where its predicted share exceeds `share`
+    and every other part's; each part's lead -- its share less the larger
+    of `share` and its best rival's -- is zero at the edge of the ground it
+    dominates, so `_divided` at a cut-off of zero says whether that edge
+    runs through the block, and how coherently the realizations place it.
+    Ground no part dominates anywhere is never divided: cutting it would
+    find nothing to separate.
+
+    Returns `(n_blocks,)`: the largest coherence over the parts where some
+    part's edge runs through the block, 0 elsewhere and without a
+    discretization.
+    """
+    n_parts = _tf.shape(x)[1]
+    own = _tf.eye(n_parts, dtype=_tf.bool)[None, :, :, None]
+    rivals = _tf.reduce_max(
+        _tf.where(own, _tf.constant(-_np.inf, x.dtype), x[:, None, :, :]),
+        axis=2)
+    lead = x - _tf.maximum(_tf.constant(share, x.dtype), rivals)
+    return _tf.reduce_max(
+        _divided(lead, [0.0], n_splits=n_splits)[..., 0], axis=1)
+
+
 class _Likelihood(_gpr.Parametric):
 
     # The noise machinery below reads these two; a likelihood that has
@@ -1275,7 +1301,7 @@ class _ContinuousLikelihood(_Likelihood):
 
     def predict(self, mu, var, sims, explained_var, *args, include_noise=True,
                 n_splits=None, cutoffs=None, jitter=None, smooth=None,
-                own=None, **kwargs):
+                own=None, dominance=None, **kwargs):
         # One field, and everything is read from it. The noise is integrated
         # out rather than drawn, so what comes back is already free of the
         # part of the spread that refining cannot resolve: a block's
@@ -1328,6 +1354,9 @@ class _ContinuousLikelihood(_Likelihood):
                 values, cutoffs, n_splits=n_splits)
             out["divided"] = _divided(
                 values, cutoffs, n_splits=n_splits)
+        if dominance is not None:
+            out["dominance_divided"] = _dominance_divided(
+                values, dominance, n_splits=n_splits)
         return out
 
     def _column_log_lik(self, mu, var, y, has_value, samples,
@@ -2488,7 +2517,8 @@ class LikelihoodMixture(_Likelihood):
         return out
 
     def predict(self, mu, var, sims, explained_var, *args, include_noise=True,
-                n_splits=None, cutoffs=None, jitter=None, **kwargs):
+                n_splits=None, cutoffs=None, jitter=None, dominance=None,
+                **kwargs):
         labels = self._location_labels(sims)
         values, noise, by_population = [], [], []
         for component, columns in self._slices():
@@ -2527,6 +2557,9 @@ class LikelihoodMixture(_Likelihood):
             out["proportions"] = _proportions(
                 values, cutoffs, n_splits=n_splits)
             out["divided"] = _divided(values, cutoffs, n_splits=n_splits)
+        if dominance is not None:
+            out["dominance_divided"] = _dominance_divided(
+                values, dominance, n_splits=n_splits)
         return out
 
     def measurement_samples(self, sims, n_nodes=_MEASUREMENT_NODES,

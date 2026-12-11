@@ -169,11 +169,17 @@ nugget 0.83 of the planted one, a block's dispersion 0.69 of the ground's
 (the median block's at it).
 * **A rock type read as a mass fraction refines on dominance.**
 `MassFractionVariable.set_dominance(share=0.5)` declares that a block is
-worth cutting while no part's predicted share exceeds `share`; the rule
-travels with the variable to every container predicted from it and
-through Zarr, `needs_splitting` and `refine` read it beside the cut-offs,
-and the cutting stops where one part dominates or at the lattice's finest
-level. Listed in the catalogue under `predict.dominance`.
+worth cutting where the part dominating it -- its share above `share`
+and every other part's -- changes across its sub-blocks, as far as the
+realizations agree on where that edge runs: the coherence `divided`
+carries for a cut-off, written to a `dominance_divided` column, the
+likelihood computing it while the sub-blocks are in hand. Contacts are
+cut and ground no part dominates is left whole. A first version marked
+every block no part dominated, which on a real model sent two thirds of
+the volume to the finest level. The rule travels with the variable to
+every container predicted from it and through Zarr, `needs_splitting`
+and `refine` read it beside the cut-offs, and it is listed in the
+catalogue under `predict.dominance`.
 * **A `ZScore` column with no spread scales by one.** A category read as a
 mass fraction is the whole or nothing in every row, so after the simplex
 warping each part is one constant and the `ZScore` divided by zero (a

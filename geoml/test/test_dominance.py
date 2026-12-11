@@ -13,58 +13,80 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""A rock type read as a mass fraction splits a block until one rock
-dominates it (`MassFractionVariable.set_dominance`)."""
+"""A rock type read as a mass fraction splits a block where the rock
+dominating it changes inside it (`MassFractionVariable.set_dominance`)."""
 import numpy as np
 import pytest
 
 import geoml
 import geoml.likelihood as lk
 import geoml.storage as storage
+import tensorflow as tf
 import geoml.warping as wp
 
 
-def _blocks_with_shares(shares):
-    """A block set of as many blocks as rows in `shares`, its "rock"
-    predicted as given (fractions, NaN where unpredicted)."""
-    shares = np.asarray(shares, dtype=float)
-    blocks = geoml.data.BlockSet3D([0, 0, 0], [len(shares), 1, 1],
+def _sub_blocks(*blocks, n_sim=16, noise=0.01, seed=0):
+    """Rows of sub-blocks, block by block, each `(parts,)` row a predicted
+    share, with a little noise of each realization's own."""
+    rng = np.random.default_rng(seed)
+    rows = np.concatenate([np.asarray(b, dtype=float) for b in blocks])
+    x = rows[:, :, None] + noise * rng.standard_normal(rows.shape + (n_sim,))
+    return tf.constant(x), len(blocks)
+
+
+A, B, MIXED = [0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.4, 0.35, 0.25]
+
+
+def test_a_block_is_divided_where_its_dominant_part_changes():
+    x, n_blocks = _sub_blocks(
+        [A] * 4,               # one rock throughout
+        [A, A, B, B],          # a contact
+        [MIXED] * 4,           # no rock dominates anywhere
+        [A, A, MIXED, MIXED],  # the edge of the ground a rock dominates
+    )
+    flag = lk._dominance_divided(x, 0.5, n_splits=n_blocks).numpy()
+    assert flag[0] == 0 and flag[2] == 0
+    assert flag[1] > 0.9 and flag[3] > 0.9
+
+    # a sub-block whose rock leads by less than the noise is no edge the
+    # realizations agree on
+    x, n_blocks = _sub_blocks([[0.51, 0.49, 0.0], [0.49, 0.51, 0.0]] * 2,
+                              noise=0.2)
+    assert lk._dominance_divided(x, 0.5, n_splits=n_blocks).numpy()[0] < 0.5
+
+    # a point has no sub-blocks
+    assert not np.any(lk._dominance_divided(x, 0.5).numpy())
+
+
+def _blocks_with_flags(flags):
+    blocks = geoml.data.BlockSet3D([0, 0, 0], [len(flags), 1, 1],
                                    [10.0, 10.0, 10.0], max_levels=1)
     blocks.add_mass_fraction_variable("rock", ["a", "b", "c"])
     variable = blocks.variables["rock"]
-    for i, label in enumerate(variable.labels):
-        variable.components[label].prediction.values = \
-            storage.ArrayStore.from_numpy(shares[:, i].copy())
+    variable.allocate_simulations(16)
+    variable.dominance_divided.values = storage.ArrayStore.from_numpy(
+        np.asarray(flags, dtype=float))
     return blocks, variable
 
 
-def test_a_block_no_rock_dominates_is_marked():
-    blocks, variable = _blocks_with_shares([
-        [0.6, 0.3, 0.1],          # dominated
-        [0.4, 0.4, 0.2],          # no rock past a half
-        [0.5, 0.5, 0.0],          # a half is not more than a half
-        [np.nan, np.nan, np.nan],  # not predicted: nothing to judge
-    ])
+def test_the_flag_is_what_splitting_reads():
+    blocks, variable = _blocks_with_flags([0.0, 0.95, 0.02, 0.6])
     assert not np.any(blocks.needs_splitting())     # nothing declared
     variable.set_dominance(0.5)
-    shares = variable.split_shares()
-    np.testing.assert_array_equal(shares["dominance @ 0.5"], [0, 1, 1, 0])
+    assert set(variable.split_shares()) == {"dominance @ 0.5"}
+    # the noise floor of sixteen realizations over eight sub-blocks lies
+    # between the faint flag and the clear ones
     np.testing.assert_array_equal(blocks.needs_splitting(),
-                                  [False, True, True, False])
+                                  [False, True, False, True])
     np.testing.assert_array_equal(
-        blocks.needs_splitting(split_on="rock"), [False, True, True, False])
-
-    # a stricter rule marks the dominated block too
-    variable.set_dominance(0.7)
-    np.testing.assert_array_equal(blocks.needs_splitting(),
-                                  [True, True, True, False])
+        blocks.needs_splitting(split_on="rock"), [False, True, False, True])
     variable.set_dominance(None)
     assert not np.any(blocks.needs_splitting())
 
 
 @pytest.mark.parametrize("share", [0.0, 1.0, -0.2, 1.5])
 def test_a_share_outside_the_unit_interval_is_refused(share):
-    _, variable = _blocks_with_shares([[0.6, 0.3, 0.1]])
+    _, variable = _blocks_with_flags([0.0])
     with pytest.raises(ValueError, match="between 0 and 1"):
         variable.set_dominance(share)
 
@@ -85,20 +107,20 @@ def test_the_rule_travels_with_the_variable(tmp_path):
     assert reopened.variables["rock"].dominance == 0.6
 
 
-def test_refinement_follows_the_contact_and_stops_where_a_rock_dominates():
-    """Two rocks meet on the plane x = 80, through the middle of a
-    column of blocks (a block runs half a step either side of its centre),
-    every sample all of one; a block cut in half is not dominated at 0.6. Refined
-    on dominance, the cut blocks are the ones the contact runs through and
-    the blocks left whole are each mostly one rock."""
+def test_refinement_follows_the_contact():
+    """Two rocks meet on the plane x = 70, inside the blocks spanning 40 to
+    80, every sample all of one; the box is the data's. Refined on
+    dominance, the first pass marks those blocks only, and the finest
+    blocks follow the contact: the ground either side is one rock
+    throughout."""
     geoml.set_seed(1234)
     rng = np.random.default_rng(1234)
     xyz = rng.uniform(0, 160, size=[300, 3])
-    east = (xyz[:, 0] > 80).astype(float)
+    east = (xyz[:, 0] > 70).astype(float)
     point = geoml.data.PointData.from_array(xyz)
     point.add_mass_fraction_variable(
         "rock", ["west", "east"], np.column_stack([1 - east, east]))
-    point.variables["rock"].set_dominance(0.6)
+    point.variables["rock"].set_dominance(0.5)
 
     ip = geoml.data.inducing.from_kmeans(point, 60, seed=0)
     root = geoml.latent.BasicInput(
@@ -110,22 +132,24 @@ def test_refinement_follows_the_contact_and_stops_where_a_rock_dominates():
         options=geoml.models.GPOptions(verbose=False, training_samples=8))
     model.train_full(max_iter=60)
 
-    blocks = geoml.data.BlockSet3D([0, 0, 0], [4, 4, 2], [40.0, 40.0, 80.0],
-                                   max_levels=2)
+    # block centres at 20, 60, 100, 140 across, 40 and 120 down
+    blocks = geoml.data.BlockSet3D([20, 20, 40], [4, 4, 2],
+                                   [40.0, 40.0, 80.0], max_levels=2)
+    model.predict(blocks, n_sim=8)
+    marked = blocks.needs_splitting()
+    contact = blocks.coordinates[:, 0] == 60
+    assert not np.any(marked & ~contact)
+    assert marked[contact].sum() >= 6
+
     refined = geoml.models.refine(model, blocks, n_sim=8)
     assert refined.is_full()
-    assert refined.n_data > blocks.n_data
-
-    # the cut blocks sit at the contact, the whole ones away from it
-    centre_x = refined.coordinates[:, 0]
-    cut = refined.level > 0
-    assert np.median(np.abs(centre_x[cut] - 80)) \
-        < np.median(np.abs(centre_x[~cut] - 80))
-
-    # and none is left marked short of the finest level
     assert not np.any(refined.needs_splitting())
-    shares = np.column_stack([
-        refined.variables["rock"].components[label]
-        .prediction.values.to_numpy() for label in ["west", "east"]])
-    whole = refined.level < refined.max_levels
-    assert np.all(shares[whole].max(axis=1) > 0.6)
+
+    # the finest blocks hug the contact; what is cut elsewhere is the
+    # balancing `refine` adds around them
+    centre_x = refined.coordinates[:, 0]
+    finest = refined.level == refined.max_levels
+    assert np.any(finest)
+    near = np.abs(centre_x[finest] - 70) < 10
+    assert near.mean() > 0.9
+    assert np.all(np.abs(centre_x[finest] - 70) < 30)
