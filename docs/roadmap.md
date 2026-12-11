@@ -1373,6 +1373,23 @@ and nothing can sit on it.
      has Experts, so this is what lets it offer the node.
   8. The skill, the changelog, a section in the manual if a gate earned one.
 
+**Low priority — the selection bank as a kernel: a gated mixture of
+anisotropic kernels** (from the Lab review, 2026-12-09; nothing built in
+the package). The covariance `k(x, x') = sum_i w_i(x) w_i(x') k_i(x, x')`,
+with deterministic weights (a softmax over a few trained fields) and each
+`k_i` a stationary kernel with its own range and orientation, is the
+covariance of `sum_i w_i(x) f_i(x)` for independent `f_i`. It is the
+selection taper above with the weights held certain, and it is positive
+definite by construction. It changes the covariance's local shape, where
+`GPWalk` and the transforms move the coordinates instead; and it gates the
+kernels inside one node, where `GaussianMixture` gates whole nodes'
+outputs. The Lab prototypes: `Lab\geoML\Covariance\mixing_weights.py`
+(2-D simulation, two anisotropic kernels), `covariance_weights_net.py`,
+`Scrap\kernel_neural_net.py` (`NonStationarySum`) and `NonStationary` in
+`Scrap\vgp_experimental_layers.py` (none records a result). Pursue it only
+as an arm of this item or of LVA as a transform (section 1, *[geostat]*),
+against the offset taper and `GPWalk` on the folded vein.
+
 **What the gridded-GP research gives geoML as it stands** (assessed
 2026-10-14 from the research project `OneDrive\Claude\Research\Kronecker
 GP\`, report `report/main.pdf`, which compared against `master` at 0.9.0).
@@ -2915,6 +2932,60 @@ the plain likelihood: `proportions` and `reliability` for the shares and
 the calibration, per-category recall, and the log and Brier scores out of
 fold, which say whether the rare categories are found or only over-called.
 
+**L–XL — Low priority: a Matérn prior through a precision (GMRF/SPDE), for
+barriers and non-Euclidean domains** (from the Lab review, 2026-12-09;
+nothing built). The Matérn field as the solution of an SPDE on a grid or a
+mesh: a sparse precision built from a discrete Laplacian, read through its
+eigenpairs or by CG and Lanczos. The Lab prototype,
+`Lab\geoML\Variational GP\markov random fields mask.py` (draws only), maps
+the Lanczos eigenpairs of a masked grid Laplacian through the Matérn
+spectrum `(2 nu / kappa^2 + lambda)^(nu / 2)`. Its point is the mask: the
+correlation then **does not cross the excluded ground**. A grade field
+confined to its domain, or cut by a dyke or a fault, gets that behaviour
+from the geometry alone, with nothing fitted (the barrier model of Bakka
+et al., 2019). No kernel in geoML can say this.
+- **Non-Euclidean geometries, the sphere first.** On a sphere a Matérn of the
+  geodesic distance is positive definite only up to `nu = 1/2` (Gneiting,
+  2013), and the chordal distance cuts through the Earth. The SPDE on a
+  triangulated sphere gives a valid Matérn-like field for any smoothness
+  (Lindgren, Rue and Lindström, 2011). The same construction serves a
+  surface of any shape: a fold limb, a fault plane, a vein's own mesh.
+  References are cited from memory and still to be checked.
+- **What it takes.** A new model, not a node: the prior is a precision on a
+  mesh, so the inducing-point machinery, the experts and the pathwise
+  realizations do not apply as they are. The gridded port's Kronecker, CG
+  and Lanczos code (branch `gridded-gp`) is the nearest base for the grid
+  case. A mesh case needs a finite-element Laplacian.
+- **Before building.** A design note, and a dataset that needs it. Gate in 2-D:
+  a grade field with a barrier, against `ImplicitFaultBlocks` and a domain
+  split by hand.
+
+**M — Low priority: Fourier features as an inducing family, beyond 1-D
+through turning bands** (from the Lab review, 2026-12-09). Variational
+Fourier features (Hensman, Durrande and Solin, 2017) use the Fourier
+coefficients on a box as the inducing variables. `Kuu` is diagonal plus
+low rank for the Matérn 1/2 and 3/2, so no Cholesky is needed. In d
+dimensions the tensor-product basis grows as `(2F+1)^d`. The dark module
+`latent/fourier.py` already avoids that growth the turning-bands way:
+`VFFMatern0/1/2` project the input onto `uniform_directions` and put 1-D
+features on each projection. It is unadvertised, untested and imported by
+nothing. The settled result "the variational family is not why intervals
+tighten" concerns `q`, not the inducing basis, so this is untested rather
+than rejected. Lab prototypes: `Scrap\vgp_gridded_layer_mk12 fourier
+features.py` and `Covariance\variational fourier features.py`. First step:
+bring one `VFFMatern` node up to the current node protocol and measure it on
+Walker against `BasicGP` at equal cost. The edges of the box and the
+directions' coverage in 3-D are the known risks.
+
+**M — Low priority: amortized variational sites** (from the Lab review,
+2026-12-09). `alpha_white` and `delta` as a small network's function of the
+inducing coordinates, instead of free values per point
+(`Lab\geoML\Scrap\vgp_nnet.py`, `NetGP`; unmeasured). The parameters per
+expert would then no longer grow with its inducing points, which bears on
+the finding that many small experts cost more than a few large ones. It
+pulls against the conjugate trainer (section 2, item L), which removes `q`
+altogether. Consider it only if expert scaling reopens.
+
 ## 2. Fitting and initialization
 
 The theme is measured rather than assumed: **training does not leave the
@@ -4402,6 +4473,20 @@ no than a number. Revisit if the premise changes.
   it with what was typed -- the parameter's name is the argument's, as the
   catalogue's `trainable.start` says -- and say so on the Run where they
   differ.
+- **Heteroscedastic likelihoods** (dropped quietly after 0.3.3; recorded
+  2026-12-09 from the Lab review). `HeteroscedasticGaussian` and
+  `HeteroscedasticLaplace` read a second latent column as the log noise
+  variance. Noise that varies with grade is the warping's job. Noise that
+  varies with location alone is hard to justify, data that need it seem
+  rare, and the likelihood would carry a second scale through the noise
+  integration, `noise_variance` and `measurement_samples`, which is not
+  worth maintaining. Reopen if a dataset needs it. The last code is in
+  `Lab\geoML\geoML 2025_09_08\likelihood.py`.
+- **User-chosen balances for compositions** (2026-12-09, from
+  `Lab\geoML\geoML mk3\compositional likelihood ilr.py`). The
+  log-determinant does not depend on the orthonormal basis, so no balance
+  matrix has to be chosen. A learned low-rank basis is
+  `CenteredLogRatio → RobustPCA`.
 
 ### Already here under another name
 
@@ -4417,4 +4502,13 @@ everyone. Spatial bootstrap → the ensemble, directly. Cell declustering →
 discrete Gaussian model** need a specific note: the sub-block simulation
 route is strictly stronger, needing no permanence-of-distribution
 hypothesis, so the change-of-support likelihood above is the remaining
-piece and DGM is not a reason to import anything.
+piece and DGM is not a reason to import anything. From the Lab review
+(2026-12-09):
+- A **Beta likelihood** for a share in (0, 1) → a two-part composition
+  `(x, 1 − x)` under a simplex warping and a Gaussian, a logistic-normal
+  (`ScaledSimplex`) or power-normal (`PowerSimplex`) law. `CensoredSimplex`
+  also takes the exact 0 and 1 that a Beta cannot.
+- A **presence-only (one-class) likelihood** → `AnomalyVariable`.
+- **Curl-free vector fields from vector observations** → `StructuralField`,
+  which that experiment became. Reopen if a dataset needs the vector field
+  itself, or streamlines.
