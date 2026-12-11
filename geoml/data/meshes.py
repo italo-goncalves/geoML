@@ -1224,6 +1224,13 @@ def _local_frame(mine, theirs):
     return _np.round(corner)
 
 
+# what manifold3d raises on a body it refuses: an exception of its own from
+# version 4, none before it
+_MANIFOLD_ERRORS = tuple(
+    error for error in (getattr(_manifold, "ManifoldError", None),)
+    if error is not None)
+
+
 def _to_manifold(solid, shift):
     """A body as Manifold takes it: welded, moved by `shift`, in double
     precision.
@@ -1240,13 +1247,17 @@ def _to_manifold(solid, shift):
     points, triangles = _gmt.weld(
         _np.asarray(solid.coordinates, dtype=float), solid.triangles)
     points = points - shift
-    body = _manifold.Manifold(_manifold.Mesh64(
-        vert_properties=_np.ascontiguousarray(points),
-        tri_verts=_np.ascontiguousarray(triangles, dtype=_np.uint64)))
+    message = ("Manifold cannot take this body (%s), though it closes and "
+               "its triangles agree which way is out")
+    # manifold3d 4 raises where 3.x returned a status, so both are refused
+    try:
+        body = _manifold.Manifold(_manifold.Mesh64(
+            vert_properties=_np.ascontiguousarray(points),
+            tri_verts=_np.ascontiguousarray(triangles, dtype=_np.uint64)))
+    except _MANIFOLD_ERRORS as error:
+        raise InconsistentMeshError(message % error) from error
     if body.status() != _manifold.Error.NoError:
-        raise InconsistentMeshError(
-            "Manifold cannot take this body (%s), though it closes and its "
-            "triangles agree which way is out" % body.status().name)
+        raise InconsistentMeshError(message % body.status().name)
     return body
 
 
