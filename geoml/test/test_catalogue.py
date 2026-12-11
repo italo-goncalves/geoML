@@ -610,6 +610,8 @@ def every_variable():
 _SIMPLEX_MAP = {"kind": "simplex", "latents": 1,
                 "groups": ["granite", "basalt"], "contacts": [[0, 1]]}
 _THRESHOLD_MAP = {"kind": "threshold", "groups": ["granite", "basalt"]}
+# the mass fraction's three parts as categories
+_FRACTION_MAP = {"kind": "threshold", "groups": ["u", "v", "w"]}
 
 
 def _likelihood(cls, length):
@@ -634,7 +636,7 @@ def _likelihood(cls, length):
     if cls is lk.OrderedGaussianIndicator:
         return cls(1)
     if cls is lk.CategoryMapIndicator:
-        return cls(_SIMPLEX_MAP)
+        return cls(_SIMPLEX_MAP if length == 2 else _FRACTION_MAP)
     if cls in (lk.Bernoulli, lk.BernoulliMaximumMargin):
         return cls()
     return cls(wp.ZScore(length))

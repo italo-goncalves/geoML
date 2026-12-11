@@ -270,9 +270,14 @@ piece's axis variances.** That is the ball inscribed in the piece's
 covariance, which adds variance in no direction: `h²/12` for a cube
 sub-block, 0 for a piece of a segment, `(h_z)²/12` for a flat sub-block
 (`discretization=[2, 2, 1]`), whose remaining axes then carry part of the
-midpoint error. **The default for `piece`** is an eighth of the shortest
-interval, with at least 8 and at most 32 points an interval: 2.5% at worst
-on the within variance at the shortest interval, less on every longer one.
+midpoint error. **The default for `piece`** is an eighth of the median
+interval, at most 32 points an interval: 2.5% at worst on the within
+variance at the median interval, less on every longer one. It was the
+shortest interval until the contacts of a class log were given a length
+(`docs/category-maps.md`): one interval of a few centimetres then cut every
+other into the cap, as the Macpass assays did below. A shorter interval
+takes fewer points, one at its centre when it is no longer than a piece;
+its within variance is small beside the longer ones' for the same reason.
 Blocks use their sub-blocks, whose counts are the lattice's.
 
 ## The gate

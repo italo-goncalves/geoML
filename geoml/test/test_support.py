@@ -347,9 +347,31 @@ def test_an_interval_is_cut_into_equal_pieces_along_its_hole():
                        atol=1e-9)
 
 
-def test_auto_pieces_take_an_eighth_of_the_shortest_interval_up_to_32():
+def test_auto_pieces_take_an_eighth_of_the_median_interval_up_to_32():
+    # lengths 2, 8 and 20: the median 8 makes pieces of 1
     _, weights, _ = _hole().as_point_data(piece="auto").support
-    assert np.array_equal((weights > 0).sum(axis=1), [8, 32, 32])
+    assert np.array_equal((weights > 0).sum(axis=1), [2, 8, 20])
+
+
+def test_one_short_interval_does_not_set_the_auto_piece():
+    from geoml.data.drillhole import DrillholeData
+    collar = pd.DataFrame({"HoleID": ["H1"], "X": [0.0], "Y": [0.0],
+                           "Z": [100.0], "Length": [40.0], "Dip": [90.0],
+                           "Azimuth": [0.0]})
+    holes = DrillholeData(collar, hole="HoleID", x="X", y="Y", z="Z",
+                          length="Length", dip="Dip", azimuth="Azimuth")
+    holes.add_intervals(
+        "assay", pd.DataFrame({"HoleID": "H1",
+                               "From": [0.0, 8.0, 8.1, 16.0, 24.0],
+                               "To": [8.0, 8.1, 16.0, 24.0, 32.0],
+                               "g": [1.0, 2.0, 3.0, 4.0, 5.0]}),
+        hole="HoleID", fr="From", to="To")
+    point = holes.as_point_data(piece="auto")
+    offsets, weights, _ = point.support
+    # the median 8 makes pieces of 1; the 0.1 interval is one point at its
+    # centre, where the shortest would have cut every other one into 32
+    assert np.array_equal((weights > 0).sum(axis=1), [8, 1, 8, 8, 8])
+    assert np.allclose(offsets[1], 0)
     with pytest.raises(ValueError, match="positive"):
         _hole().as_point_data(piece=0)
 
