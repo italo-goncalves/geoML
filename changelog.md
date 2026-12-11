@@ -1,4 +1,4 @@
-## version 0.12.0
+## version 0.11.1
 A logged class read as mass fractions, and a category map holding them to
 their contact graph (GeoScape's requirement 66; `docs/category-maps.md`).
 * **`as_point_data(classes={name: column})`** converts a categorical
