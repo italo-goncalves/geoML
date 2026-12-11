@@ -66,8 +66,11 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: VTK system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
+      # "numpy<2.6": manifold3d 4 asks for numpy>=1.26.0b1, and a requirement
+      # naming a pre-release lets pip pick numpy 2.6.0rc1, under which
+      # TensorFlow 2.22 does not import (2026-12-11)
       - name: Install the package
-        run: pip install -e .[geoh5] pytest
+        run: pip install -e .[geoh5] pytest "numpy<2.6"
       # one process per file, two at a time: as one process the structural
       # files outgrew the runner's 16 GB from 0.8.7 on
       - name: Structural tests, one process per file
@@ -102,8 +105,11 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: VTK system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
+      # "numpy<2.6": manifold3d 4 asks for numpy>=1.26.0b1, and a requirement
+      # naming a pre-release lets pip pick numpy 2.6.0rc1, under which
+      # TensorFlow 2.22 does not import (2026-12-11)
       - name: Install the package
-        run: pip install -e .[geoh5] pytest
+        run: pip install -e .[geoh5] pytest "numpy<2.6"
       # one at a time on all four CPUs, the two heaviest files a slice of
       # their tests a process (run_parallel.py's SPLIT): alone in one
       # process they peaked at 28.1 and 16.0 GB, the runner has 16
@@ -124,7 +130,10 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: VTK system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
+      # "numpy<2.6": manifold3d 4 asks for numpy>=1.26.0b1, and a requirement
+      # naming a pre-release lets pip pick numpy 2.6.0rc1, under which
+      # TensorFlow 2.22 does not import (2026-12-11)
       - name: Install the package
-        run: pip install -e .[geoh5] pytest
+        run: pip install -e .[geoh5] pytest "numpy<2.6"
       - name: The manual's chapters
         run: python -m pytest -q geoml/test/test_manual.py

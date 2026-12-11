@@ -30,8 +30,11 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: VTK system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
+      # "numpy<2.6": manifold3d 4 asks for numpy>=1.26.0b1, and a requirement
+      # naming a pre-release lets pip pick numpy 2.6.0rc1, under which
+      # TensorFlow 2.22 does not import (2026-12-11)
       - name: Install the package
-        run: pip install -e .[dev]
+        run: pip install -e .[dev] "numpy<2.6"
       # Reports without blocking, on purpose and not for long. pyright is
       # clean against the maintainer's environment and finds ~90 things
       # against CI's newer dependency stubs, none of them so far about
@@ -61,8 +64,11 @@ jobs:
       # autodoc imports the package, and `stats/probability.py` subclasses a
       # tensorflow-probability distribution, so the real dependencies are
       # installed rather than mocked
+      # "numpy<2.6": manifold3d 4 asks for numpy>=1.26.0b1, and a requirement
+      # naming a pre-release lets pip pick numpy 2.6.0rc1, under which
+      # TensorFlow 2.22 does not import (2026-12-11)
       - name: Install the package
-        run: pip install -e .[dev]
+        run: pip install -e .[dev] "numpy<2.6"
       - name: Build the site
         run: sphinx-build -W --keep-going -b html docs/source docs/build/html
       - name: Keep the built site
