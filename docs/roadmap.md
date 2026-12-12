@@ -2262,6 +2262,43 @@ are enough.
 - Then a case `CensoredSimplex` cannot fit: `PowerSimplex` followed by a
   mixing normalization, against the same data without zeros.
 
+**M — `CensoredSimplex` under a link that drops one dimension** (raised
+2026-12-12, in conversation; reasoning only, nothing measured).
+`_simplex_and_links` lets a mixing link after the simplex warping through
+only when it maps D parts onto D (`size_in == size_out`, "needs it only to
+be invertible"), so a `PCA` from D to D − 1 -- decorrelating the parts and
+nothing more -- is refused. The rule is stronger than the E-step needs:
+
+- **A composition carries D − 1 numbers at every α.** The way back ignores
+  a shift of `w` along `1`, and the forward values lie on the surface
+  `F(w) = Σ m_k (1 + α w_k)_+^(1/α) = 1` (`Σ m_k e^{w_k} = 1` at α = 0), a
+  plane only at α = 1 (`Σ m_k w_k = 0`). `F` increases in every positive
+  part, so a line along a direction `v` with non-negative components
+  crosses the surface at most once, and a projection dropping such a `v`
+  (`1` or `m`) is one-to-one on the data for every α. A zero's flat stretch
+  below the threshold is its censoring, hidden anyway.
+- **The E-step needs a proper density only along the coordinates it
+  samples** (`stats/censored_sem.py`): the shift `tau` along `1`, plus one
+  axis per zero or missing part. The projection's log-determinant is a
+  constant there. The density is improper only where the dropped direction
+  lies in a row's free span: for a complete row, only if it is `1`, where
+  `tau` then moves neither the composition nor the latent and can be fixed
+  rather than sampled; otherwise only with about D − 1 hidden parts, rows
+  to leave out with a count, as rows past `max_hidden` are on the exact
+  route.
+- **A PCA fitted by variance** drops `m` exactly at α = 1 and, for other α,
+  a direction near the surface's normal at the data (positive, but not
+  guaranteed so). The safe reduction drops `1` explicitly -- centre each
+  row, then rotate within `1'v = 0`, the clr's choice -- lossless at every α.
+
+*To do.* Accept a link from D to D − 1 after the simplex warping (a fitted
+`PCA` checked for a dropped direction of one sign, or the centred form);
+fix `tau` where the dropped direction is `1`; leave out the rows whose free
+span holds it. *Gates*: against the square `PCA` on E5's data
+(`docs/censoring-and-em.md`), CRPS and the share of rows with a zero; the
+completions against brute-force rejection sampling for a few patterns of
+zeros and missing parts, as the square links were checked.
+
 *Bridges to the grain-count law* (2026-11-14). These compare the items above
 with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
 there; Section 9 of `scaled_simplex_entmax.tex` here). Checks:
