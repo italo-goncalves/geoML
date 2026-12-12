@@ -18,7 +18,7 @@ file is for the cross-cutting ones. Design records for finished work are the
 
 ## 1. Modelling and inference
 
-**L — Supports of any size, one row each** (agreed 2026-12-08; design
+**Done — Supports of any size, one row each** (released in 0.11.0; agreed 2026-12-08; design
 record `docs/support.md`; built 2026-12-08 on `feat/support`, its gate's
 G1-G3 passed and G4 failed, the follow-ups below). A row carries its support as
 weighted support points with their own small extents; the network averages
@@ -61,12 +61,15 @@ trained parameters and agrees to 1%. Worth a cross-validation over folds
 of holes, and a censored likelihood for the tenth of the assays at the
 detection limit, before saying more.
 
-**S — `CensoredSimplex` with a nugget** (from the support build). Its
+**Done — `CensoredSimplex` with a nugget** (from the support build; built
+in stage 15, released in 0.11.0). Its
 integrals gather one noise variance per part; the nugget reaches a row as
 a variance of that row (`row_latent`), so the shift and part integrals
 need a noise per row and part. Supports it reads already.
 
-**M — Expert slots, deep trees and walks reading a support** (from the
+**Done — Expert slots, deep trees and walks reading a support** (built as
+stages 11-14 and released in 0.11.0; the fan-out is gone. Still refusing a
+support: `train_sem` and `ProjectedVGP`.) (from the
 support build; planned as stages 11-14 of `docs/support.md`, D18-D20).
 `predict_by_expert`, a GP reading another GP or a `GPWalk` keep fanning
 blocks out and refuse a stored support, and training by expert refuses
@@ -77,12 +80,14 @@ slots read a support per slot. Then the fan-out goes; `UncertainInputGP`
 and `GradientConstrainedInput` refuse a block model. `train_sem` still
 refuses a support.
 
-**S — Measurements over a support** (from the support build).
+**Done — Measurements over a support** (from the support build; stage 16,
+released in 0.11.0).
 `predict_measurements`, the `pit_*` columns and `cross_validate`'s scores
 refuse a container holding a support, and a prediction refuses supports of
 unequal weights (a drillhole cut into different numbers of pieces).
 
-**M — A category over a volume as a mass fraction** (from
+**Done — A category over a volume as a mass fraction** (released in 0.11.1
+as `as_point_data(classes=)`, read by `CategoryMapIndicator`; from
 `docs/support.md`, D14). A rock type logged over an interval or reported
 for a block is the share of each category in it, a composition, not an
 indicator. The support build keeps categorical data on point support;
@@ -114,7 +119,9 @@ East and the folded vein hold where a map extends past the data.
 2026-11-07): `Invalid TensorList shape: (f64[5,5,2,6,1021]) expected
 (f64[5,25,2,6,1021])`, a realization count of 5 against 25 in a list the
 walk builds, on the Assen GeoScape network at `n_sim=25`. geoML warns and
-predicts without XLA, so it costs speed, not answers.
+predicts without XLA, so it costs speed, not answers. *Possibly fixed by
+0.11.0, which gathers realization chunks at a fixed size so XLA compiles
+them; not yet rechecked on that network.*
 
 **M — The walk's memory beyond 0.9.2** (measured 2026-10-16 on a GeoScape
 network: a size-3 field, a five-step walk, three readers, 32 experts of
@@ -191,7 +198,8 @@ before 0.9.11 predicts with, and a GPU network reading an uncertain input.
   networks with the quadrature); under XLA there is little left to win.
 
 **M — Refinement cuts unsampled ground wherever the background sits on a
-cut-off** (found 2026-10-27, on a GeoScape Run). GeoScape's Run 12 -- a
+cut-off** (found 2026-10-27, on a GeoScape Run; *the coherence rule for
+`divided` is built, the share bias is what is left*). GeoScape's Run 12 -- a
 `GPWalk` network, a `LikelihoodMixture` of two populations over Ag, Pb and
 Zn with `shares="latent"` beside a rock type, 32 experts -- refined a 20 m
 block set to three levels, every variable voting (`split_on` unset): the
@@ -251,8 +259,10 @@ expected kernel replaces, and it is deprecated since 2026-10-09 (removed
 with the simplification item in section 5); `RadialTrend` is a nonlinear function of its parent's
 mean whose variance is dropped.
 
-**L–XL — Batched experts: memory independent of the number of experts**
-(**top priority**, raised 2026-10-05). Train the product of experts on a
+**Done — Batched experts: memory independent of the number of experts**
+(released in 0.8.7 as `train_by_expert`, `predict_by_expert` and
+`expert_weights`; raised 2026-10-05). The record below is kept for its
+measurements. Train the product of experts on a
 few experts per step, down to one, so that device memory does not grow
 with the number of experts J. The research is a project of its own,
 `OneDrive\Claude\Research\Batched experts\`: a literature review
@@ -1002,7 +1012,10 @@ and trains under `train_svi` and `train_by_expert`. The weighted form
 may be better served by the Gaussian node of the next item, which would
 make that half of this preset unnecessary.
 
-**S — Check `AdditiveGP`'s realizations** (noticed 2026-10-30, building
+**Done — Check `AdditiveGP`'s realizations** (settled in 0.10.17: its
+realizations draw the residual from `BasicGP`'s features over all the
+dimensions, so they miss the averaged kernel's correlation, and the class
+was deprecated rather than fixed; noticed 2026-10-30, building
 `TaperedGP`; found by reading the code, not measured). `BasicGP._feature_kernel`
 returns True for it: it has no override and inherits
 `_CONDITIONED_SECOND_MOMENT = True`, where `MultiStructureGP` sets the flag False,
@@ -1032,9 +1045,9 @@ wide `Linear`, GP network against Monte Carlo over the input's full covariance,
 then decide whether the node takes the columns' covariance (the `Linear` knows
 its weights and what it reads) or a wide `Linear` warns.
 
-**L — Deep moments without the quadrature** (agreed 2026-11-02 from the
+**Done — Deep moments without the quadrature** (agreed 2026-11-02 from the
 research project's report on the expected kernel's closure, `kq_closure.tex`;
-**being built** on branch `deep-moments`). `GPOptions(deep_moments=)` chooses
+**released in 0.10.0**). `GPOptions(deep_moments=)` chooses
 how a GP node whose own inducing points are uncertain takes its variance:
 `"quadrature"` (what a save made before keeps), `"hinge"` (the default for a
 new model), `"blur"` and `"bound"`, the last three without nodes. The end is
@@ -1824,7 +1837,7 @@ draw -- Salimbeni & Deisenroth as written, whose inducing inputs are free
   closed form, though not as mixtures of Gaussians), which would let them
   carry the gap too.
 
-**M–L — Merging subcompositions** (requested 2026-09-10). *Superseded
+**Superseded — Merging subcompositions** (requested 2026-09-10). *Superseded
 (2026-11-17)*: a shorter assay suite is parts missing in some rows, which
 `MassFractionVariable` (0.10.13) keeps and the censored likelihood with
 missing parts (below) will score inside one composition, with no second
@@ -1884,7 +1897,7 @@ whole.
 notation throughout: `m` is the `scale` (mean composition of the complete
 rows), `zeta = x/m` the latent, and `D` the number of parts.
 
-**S — `ScaledSimplex.forward`'s log-determinant is off by `-log D`
+**Done — `ScaledSimplex.forward`'s log-determinant is off by `-log D`
 against `CenteredLogRatio`** — done in 0.10.13, and `PowerSimplex`
 reports the factor onto the same plane. Both backward maps ignore a latent shift
 along `1` (`softmax(z + c)`, and `ScaledSimplex.backward(zeta + c)`), so for
@@ -1901,7 +1914,7 @@ learnable `m` (item below); only cross-warping comparisons move, by
 discards the direction `1`. Checked symbolically for D = 3, 4 and by Monte
 Carlo of the pushed-forward density to within 2%.)
 
-**S — `ScaledSimplex.backward` leaves its zeros at about `1e-17`** —
+**Done — `ScaledSimplex.backward` leaves its zeros at about `1e-17`** —
 done in 0.10.13: the threshold that replaced the shrink reads a part
 within rounding of it as exactly zero, and a zero sent out and back
 comes back 0.0. After
@@ -1909,7 +1922,7 @@ the shrink, the binding part is exactly 0.0 in only 71% of infeasible
 latents (20,000 draws, D = 5). Code that tests `== 0` misses the rest.
 Setting the arg-max part of `shift` to 0 makes them exact.
 
-**M — `ScaledSimplex` cannot produce two zeros at once** — done in
+**Done — `ScaledSimplex` cannot produce two zeros at once** — done in
 0.10.13: its way back is the threshold below (a weighted sparsemax, one
 sort), with no compatibility kept for saves that used the shrink (the
 user's call). The shrink moves
@@ -1940,8 +1953,10 @@ direction fit `sum(x/m)`, a quantity the back-map throws away. Not measured
 on a trained geoML model; the check is to score both warpings with the
 along-`1` component removed and compare fitted noise and CRPS.
 
-**M — Keep the partial rows under `ScaledSimplex`, with a (D−1)-wide
-latent.** The goal is always the full composition of mass or volume (user,
+**Done by another route — Keep the partial rows under `ScaledSimplex`,
+with a (D−1)-wide latent.** *`MassFractionVariable` keeps the partial rows
+and `CensoredSimplex` scores them (0.10.13); the (D−1)-wide latent was not
+built.* The goal is always the full composition of mass or volume (user,
 2026-11-13): a row with some parts unassayed is a set of exact shares of
 the whole plus a known remainder, never a re-closed subcomposition. Today
 the row is dropped whole (`_prepare_composition`, and `log_lik` averages
@@ -1975,10 +1990,10 @@ Fenchel–Young loss is finite at zeros too, so either removes the
 obstacle. Still open: `m(s)` and the GP's own mean both carry a trend, so
 one of them has to be held smooth or low-rank.
 
-**M–L — A Box–Cox family of `ScaledSimplex`, trainable with zeros
+**Done — A Box–Cox family of `ScaledSimplex`, trainable with zeros
 (weighted entmax)** — the warping is done in 0.10.13 as
-`warping.PowerSimplex(size, alpha, fixed)`; the censored likelihood is
-not (next item). The threshold is found by sorting -- the breakpoints
+`warping.PowerSimplex(size, alpha, fixed)`; the censored likelihood too,
+as `CensoredSimplex` (next item). The threshold is found by sorting -- the breakpoints
 where a part reaches zero fix which parts stay positive exactly -- and a
 Newton step on the log of the sum on that segment, closed forms at 0
 (softmax) and 1 (`ScaledSimplex`), the Jacobian `diag(g) - gg'/sum(g)`
@@ -2039,7 +2054,7 @@ density is measured on the `|P| - 1` free coordinates of the positive
 shares, so the `sqrt|P|` above drops out. Scripts: `experiments/censored.py`;
 checks: `verification/censored_general.py`, `censored_noise_warping.py`.
 
-**M — Extend the censored likelihood: per-part σ, per-sample σ and
+**Done — Extend the censored likelihood: per-part σ, per-sample σ and
 missing parts.** *Built 2026-11-19 for 0.10.13 (experimental; gates passed, see the changelog), from the plan agreed that day*:
 `likelihood.CensoredSimplex`, a `Gaussian` subclass (one noise per part,
 Gaussian noise only) with `_PARTIAL_ROWS = True`, accepting `mass_fraction`
@@ -2092,7 +2107,7 @@ for each hidden part being zero. All forms matched Monte Carlo
 (|z| < 2.3). This is the Box–Cox-family counterpart of the partial-rows
 item above, valid for every α, not only α = 1.
 
-**M — Samples of different volume (support).** *Superseded on 2026-12-08 by
+**Superseded — Samples of different volume (support).** *Superseded on 2026-12-08 by
 `docs/support.md` for everything but the grain-count law; the nugget
 there is a micro-range field rather than `v0/v`, which it tends to.* For a sample of `v`
 independent cells of volume `v0`, the latent noise variance is
@@ -2124,7 +2139,8 @@ quantile: a ±12 s.d. grid lost 40% of a rare vertex probability under t4.
 Gauss + sinh-arcsinh and t4 + sinh-arcsinh (|z| < 2.1); the generic code
 matches the closed form to 9e-7.
 
-**M — Evidence that the current `log_lik` is biased on data with zeros.**
+**Done — Evidence that the current `log_lik` is biased on data with zeros.**
+*Its recommendation was carried out by `CensoredSimplex` (0.10.13).*
 The current `log_lik` scores `forward(x)` as an exact latent value: zeros
 at `-1/α`, and `D` independent Gaussians. Fitted to data simulated from
 the censored model (D = 4, N = 500, 20 reps), it underestimates the noise
@@ -2169,7 +2185,7 @@ or arXiv full texts on 2026-11-19:
 
 Details are in Section 11 of `scaled_simplex_entmax.tex`.
 
-**M–L — Stochastic EM as an alternative to `CensoredSimplex`**
+**Done — Stochastic EM as an alternative to `CensoredSimplex`**
 (requested 2026-12-03).
 
 *Built 2026-12-06 for 0.11.0 as `VGPNetwork.train_sem`, which trains
@@ -2324,7 +2340,7 @@ would separate the two.
   scale a few global parameters and settles the trend identifiability noted
   in the `m(s)` item.
 
-**M–L — *[geostat]* Censored observations (a Tobit likelihood).** Plan
+**Done — *[geostat]* Censored observations (a Tobit likelihood).** Plan
 *Built 2026-12-06 for 0.11.0: the `censoring` column, the exact route
 for elementwise chains and `train_sem` for the rest (E1: the Tobit term
 beats substitution at both limits); `docs/censoring-and-em.md`.*
@@ -2375,7 +2391,7 @@ fit the field and freeze it, or train it jointly and risk orientation and
 range trading against each other unidentifiably. Measure the frozen version
 first — it is also the fallback.
 
-**L — *[geostat]* Truncated plurigaussian.** The lithotype rule encodes
+**Done as category maps — *[geostat]* Truncated plurigaussian.** The lithotype rule encodes
 which domains may touch which, which is real geological knowledge
 `CategoricalGaussianIndicator` cannot express — it treats categories
 symmetrically. The maths fits: the likelihood is an orthant probability over
@@ -2390,7 +2406,10 @@ shelved transition-counts diagnostic in §3, which shares the rule.
 `docs/category-maps.md`, with the measurements. Open there: restarts of a
 simplex branch, trained thresholds, rings around a junction.*
 
-**L — Mixtures of GP nodes for multimodal distributions.** Nothing can say
+**L — Mixtures of GP nodes for multimodal distributions.** *Partly built:
+`latent.GaussianMixture` (0.8.0, experimental) and
+`likelihood.LikelihoodMixture` (0.8.6); what is left is under "Open"
+below.* Nothing can say
 "this field is drawn from one of K regimes": every composition stays
 unimodal-Gaussian in the latent, and multimodality can only come from the
 warping, which is a global marginal reshaping rather than a spatial
@@ -2511,7 +2530,7 @@ the fix moved under 1% of the grid's labels, and its effect on Tom East has not
 been measured.
 
 **S — Say when a heavy-tailed noise under a log-like warping has no
-finite mean** (requested 2026-10-15, after a GeoScape mixture that would
+finite mean** (*the warning is done; the safe start is what is left*; requested 2026-10-15, after a GeoScape mixture that would
 not show its two populations; **the warning built 2026-10-16, 0.9.3**:
 `_ContinuousLikelihood.initialize` calls `_warn_log_tail`, each family
 declaring `_tail_rates`, the reach read off the data by least squares of
@@ -2821,7 +2840,7 @@ sit at rows of small variance.
 
 ---
 
-**M — Experts with fixed weights** (requested 2026-11-03; **built
+**Done — Experts with fixed weights** (requested 2026-11-03; **built
 2026-11-06** for 0.10.6 as `GPOptions(expert_weights="coverage",
 expert_temperature=, expert_blend=)`, the record and the measurements in
 `docs/expert-weights.md`: better on Tom East and the folded vein's walk,
@@ -2848,7 +2867,8 @@ sets do, how they meet slots and prediction by expert, what a save records,
 and the gate against today's weights (held-out scores, seams in a map, time
 and memory on a many-expert model).
 
-**M — What a walk still costs** (measured 2026-11-05, after 0.10.3 cut the
+**M — What a walk still costs** (*the first part is done in 0.10.4, the
+other two are open*; measured 2026-11-05, after 0.10.3 cut the
 folded section's training step from 555 to 349 ms on the GPU and from 808 to
 609 on the CPU; `docs/benchmarks/walk_cost.py`, `walk_ops.py`). Three parts
 remain, largest first:
@@ -3006,7 +3026,7 @@ scale and the GP's unit prior variance trade along a ridge of their own
 (an amplitude on the GP, the scale fixed at its start), and whether it
 shows outside this synthetic ground.
 
-**M — Gradient-free training experiments.** Closed against three conditions
+**Closed — Gradient-free training experiments.** Closed against three conditions
 in 2026-09-03 (see below) and kept here only for the part that survived: the
 memory saving is real and available today, since taking the ranges off the
 tape cuts peak GPU memory 3–4× and the step 1.5×.
@@ -3624,7 +3644,10 @@ Variables that describe how the ground will behave in the plant rather
 than what it contains: support, non-additivity and the rules that carry
 a sample's value to a block's.
 
-**XL — Change of support from the theory of sampling.** From the author's
+**XL — Change of support from the theory of sampling.** *Since 0.11.0 the
+support is visible to the model (`docs/support.md`) and censoring rides a
+variable's `censoring` column, which settles the prerequisite and the
+channel question below; the `BetaSupport` likelihood is not built.* From the author's
 paper draft, which is the specification. A window of volume `v` has grade
 `g ~ Beta(μ s(v), (1−μ) s(v))`: the mean pinned to the block grade at every
 support, all support dependence in the concentration. What the package
