@@ -25,7 +25,8 @@ dimension. A positive part sits on the fibre, ``w_k = b_k + tau`` (`b_k`
 the warping's forward value); a zero part lies below the point where it
 vanishes, ``w_k <= tau + t0`` (`t0 = -1/alpha`), and scores a probability;
 a part not assayed is integrated over every value it could take, given
-what the observed parts leave of the whole (`R`).
+what the observed parts leave of the whole (`R`), and a part known only to
+lie below or above a detection limit over the values on that side of it.
 
 Everything here is in log space and in float64, and works on whole
 batches: `n` rows, `S` latent realizations, `T` nodes in `tau`.
@@ -57,6 +58,8 @@ _LOG_ZERO = -1e4
 _TAIL = 30.0
 # a remainder below this is no remainder: the parts not assayed are zero
 _WHOLE = 1e-10
+# a hidden part's share with no limit above it: more than any share
+_UNBOUNDED = 2.0
 
 
 _NORMAL = _tfp.distributions.Normal(_tf.constant(0.0, _tf.float64),
@@ -331,25 +334,42 @@ class Rule:
         return self._sobol[dimension]
 
 
-def patterns(y, observed, max_hidden=6):
+def patterns(y, observed, max_hidden=6, censoring=None):
     """Each row's parts as positive, zero and hidden, the remainder the
     hidden parts share, and which rows are scored.
 
-    A row whose observed parts already make up the whole has its hidden
+    A censored part -- `observed`, its `censoring` code -1 or +1, `y` its
+    limit -- is hidden: its value is integrated over its side of the limit.
+    A row whose measured parts already make up the whole has its hidden
     parts at zero. A row with no observed part, or more than `max_hidden`
     hidden ones, is not scored.
     """
     observed = _tf.cast(observed, _tf.bool)
-    y = _tf.where(observed, y, 0.0)
+    measured = observed
+    if censoring is not None:
+        measured = observed & (_tf.cast(censoring, _tf.float64) == 0.0)
+    y = _tf.where(measured, y, 0.0)
     remainder = 1.0 - _tf.reduce_sum(y, axis=1)
     whole = remainder <= _WHOLE
-    hidden = _tf.logical_not(observed)
-    zero = (observed & (y <= 0.0)) | (hidden & whole[:, None])
+    hidden = _tf.logical_not(measured)
+    zero = (measured & (y <= 0.0)) | (hidden & whole[:, None])
     hidden = hidden & _tf.logical_not(whole[:, None])
-    positive = observed & (y > 0.0)
+    positive = measured & (y > 0.0)
     n_hidden = _tf.reduce_sum(_tf.cast(hidden, _tf.int32), axis=1)
     scored = _tf.reduce_any(observed, axis=1) & (n_hidden <= max_hidden)
     return positive, zero, hidden, _tf.maximum(remainder, 0.0), scored
+
+
+def bounds(y, observed, censoring):
+    """Each part's share bounds as a hidden part, `(lower, upper)`, ``(n,
+    D)``: a limit below a part above it (+1), above a part below it (-1),
+    nothing (0, `_UNBOUNDED`) on a part not assayed."""
+    c = _tf.where(_tf.cast(observed, _tf.bool),
+                  _tf.cast(censoring, _tf.float64), 0.0)
+    y = _tf.cast(y, _tf.float64)
+    lower = _tf.where(c > 0, y, 0.0)
+    upper = _tf.where(c < 0, y, _UNBOUNDED)
+    return lower, upper
 
 
 def _pooled(centre, width):
@@ -414,7 +434,7 @@ def _scan(y, b, positive, zero, anchor, b_anchor, target, f, noise_sd,
 
 
 def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
-                   max_hidden=6):
+                   max_hidden=6, censoring=None):
     """The log-likelihood of each row at each latent realization.
 
     Parameters
@@ -434,7 +454,11 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
     links : Links
     rule : Rule
     max_hidden : int
-        The most hidden parts a scored row may have.
+        The most hidden parts a scored row may have, censored ones
+        included.
+    censoring : tensor, optional
+        `(n, D)`, -1 where an observed part lies below the share `y` holds,
+        +1 where it lies above it, 0 at a measurement.
 
     Returns
     -------
@@ -447,7 +471,8 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
     n = _tf.shape(y)[0]
     size = y.shape[1]
     positive, zero, hidden, remainder, scored = patterns(
-        y, observed, max_hidden)
+        y, observed, max_hidden, censoring)
+    limits = None if censoring is None else bounds(y, observed, censoring)
     columns = _tf.broadcast_to(_tf.range(size)[None, :], _tf.shape(y))
     sd_rows = _tf.broadcast_to(
         _tf.reshape(_tf.cast(noise_sd, _tf.float64), [-1, size]),
@@ -554,7 +579,8 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
         for m in range(1, min(max_hidden, size) + 1):
             rows = _tf.where(scored & (n_hidden == m))[:, 0]
             part = _hidden_rows(rows, m, hidden, remainder, gamma, f, sd,
-                                tau, log_zero, simplex, links, rule, guide)
+                                tau, log_zero, simplex, links, rule, guide,
+                                limits)
             log_h = _tf.tensor_scatter_nd_update(log_h, rows[:, None], part)
         return log_h
 
@@ -590,9 +616,11 @@ def log_likelihood(y, observed, latent, noise_sd, simplex, links, rule,
 
 
 def _hidden_rows(rows, m, hidden, remainder, gamma, f, sd, tau, log_zero,
-                 simplex, links, rule, guide=False):
+                 simplex, links, rule, guide=False, limits=None):
     """``log h_M(tau)`` for the rows with `m` hidden parts: every face, a
-    subset of them positive and the others zero."""
+    subset of them positive and the others zero. `limits`, the parts'
+    share bounds (`bounds`), keep each positive part on its side of its
+    limit, and rule out the faces where a part above one is zero."""
     hide = _tf.gather(hidden, rows)
     # the hidden columns first, in order
     order = _tf.argsort(_tf.cast(_tf.logical_not(hide), _tf.int32),
@@ -605,14 +633,22 @@ def _hidden_rows(rows, m, hidden, remainder, gamma, f, sd, tau, log_zero,
                       batch_dims=1)[:, :, None]            # (r,m,1)
     tau_r = _tf.gather(tau, rows)                          # (r,S,T)
     lz = _tf.gather(_tf.gather(log_zero, rows), cols, batch_dims=1)
+    lim = None if limits is None else tuple(
+        _tf.gather(_tf.gather(a, rows), cols, batch_dims=1) for a in limits)
 
     faces = []
     for face in _faces(m):
         rest = [p for p in range(m) if p not in face]
         log_value = _tf.reduce_sum(_tf.gather(lz, rest, axis=1), axis=1) \
             if rest else _tf.zeros_like(tau_r)
+        if lim is not None and rest:
+            # a part above its limit is never zero
+            above = _tf.reduce_any(_tf.gather(lim[0], rest, axis=1) > 0,
+                                   axis=1)
+            log_value = _tf.where(~above[:, None, None], log_value,
+                                  _LOG_ZERO)
         k = _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links,
-                  rule, guide)
+                  rule, guide, lim)
         faces.append(log_value + k)
     return _tf.reduce_logsumexp(_tf.stack(faces, axis=0), axis=0)
 
@@ -627,6 +663,26 @@ def _of_part(p, cols, f_r, sd_r, like):
         [_tf.shape(f_r[:, p, :]), [1] * (rank - 2)], axis=0))
     s = _tf.reshape(sd_r[:, p, :], [-1, 1] + [1] * (rank - 2))
     return col, f, s
+
+
+def _limit(lim, which, p, like):
+    """Part `p`'s lower (`which` 0) or upper (1) share bound, shaped to
+    broadcast with `like`, a tensor ``(r, ...)``; None without limits."""
+    if lim is None:
+        return None
+    bound = _tf.reshape(lim[which][:, p], [-1] + [1] * (len(like.shape) - 1))
+    return _tf.broadcast_to(bound, _tf.shape(like))
+
+
+def _lower_value(p, lower, tau, cols, simplex, links, col):
+    """Part `p`'s link value where its share is `lower`: where it vanishes
+    at a lower bound of zero."""
+    edge, _ = links.forward(tau + simplex.threshold, col)
+    if lower is None:
+        return edge
+    b, _ = simplex.parts(_tf.where(lower > 0, lower, 0.5), col)
+    at, _ = links.forward(b + tau, col)
+    return _tf.where(lower > 0, at, edge)
 
 
 def _standard(p, w, cols, f_r, sd_r, links):
@@ -660,11 +716,14 @@ def _free(p, z, tau, cols, f_r, sd_r, simplex, links):
     return x, _tf.exp(log_g)
 
 
-def _range(p, upper, tau, cols, f_r, sd_r, simplex, links):
+def _range(p, upper, tau, cols, f_r, sd_r, simplex, links, lower=None):
     """Part `p`'s latent noise, in standard units, from where it vanishes
-    to where it holds `upper`."""
-    col, _, _ = _of_part(p, cols, f_r, sd_r, tau)
-    lo, _ = _standard(p, tau + simplex.threshold, cols, f_r, sd_r, links)
+    -- or holds `lower` -- to where it holds `upper`."""
+    col, f, s = _of_part(p, cols, f_r, sd_r, tau)
+    if lower is None:
+        lo, _ = _standard(p, tau + simplex.threshold, cols, f_r, sd_r, links)
+    else:
+        lo = (_lower_value(p, lower, tau, cols, simplex, links, col) - f) / s
     b, _ = simplex.parts(upper, col)
     hi, _ = _standard(p, b + tau, cols, f_r, sd_r, links)
     lo = _tf.clip_by_value(lo, -_TAIL, _TAIL)
@@ -692,14 +751,15 @@ def _free_value(p, v, tau, cols, simplex, links):
     return x, _tf.exp(log_g)
 
 
-def _value_range(p, upper, tau, cols, f_r, sd_r, simplex, links):
-    """Part `p`'s link value from where it vanishes to where it holds
-    `upper`, clipped to the `_TAIL` of the realizations' reach; shaped as
-    `tau`, ``(r, 1, ...)``."""
+def _value_range(p, upper, tau, cols, f_r, sd_r, simplex, links,
+                 lower=None):
+    """Part `p`'s link value from where it vanishes -- or holds `lower` --
+    to where it holds `upper`, clipped to the `_TAIL` of the realizations'
+    reach; shaped as `tau`, ``(r, 1, ...)``."""
     rank = len(tau.shape)
     shape = [-1] + [1] * (rank - 1)
     col = _tf.broadcast_to(_tf.reshape(cols[:, p], shape), _tf.shape(tau))
-    lo, _ = links.forward(tau + simplex.threshold, col)
+    lo = _lower_value(p, lower, tau, cols, simplex, links, col)
     b, _ = simplex.parts(upper, col)
     hi, _ = links.forward(b + tau, col)
     s = _tf.reshape(sd_r[:, p, 0], shape)
@@ -745,18 +805,32 @@ def _adaptive(lo, hi, log_f, rule, passes=3, coarse=False):
 
 
 def _pair(j, l, R, gamma, tau, cols, f_r, sd_r, simplex, links, rule,
-          passes=3, coarse=False):
+          passes=3, coarse=False, lim=None):
     """``log K`` for two hidden parts sharing `R`, both positive: each in
-    turn is the free one, up to half the remainder, the other solved."""
+    turn is the free one, up to half the remainder, the other solved; each
+    within its limits where `lim` gives them."""
     pieces = []
     for free, solved in ((j, l), (l, j)):
-        lo, hi = _value_range(free, R / 2.0, tau, cols, f_r, sd_r, simplex,
-                              links)
+        upper, lower = R / 2.0, None
+        if lim is not None:
+            # the free part on its side of its limit, and the solved one,
+            # what is left of `R`, on its own
+            lo_s, hi_s = _limit(lim, 0, solved, R), _limit(lim, 1, solved, R)
+            upper = _tf.minimum(_tf.minimum(upper, _limit(lim, 1, free, R)),
+                                R - lo_s)
+            lower = _tf.maximum(_limit(lim, 0, free, R), R - hi_s)
+        lo, hi = _value_range(free, upper, tau, cols, f_r, sd_r, simplex,
+                              links, lower)
 
-        def log_f(v, free=free, solved=solved):
+        def log_f(v, free=free, solved=solved, upper=upper, lower=lower):
             x, g = _free_value(free, v, tau, cols, simplex, links)
             x_l = R[..., None] - x
             valid = x_l > 0
+            if lower is not None:
+                # nothing outside the bounds: where they leave no room, the
+                # range is a point the nodes still visit
+                valid = valid & (x >= lower[..., None]) \
+                    & (x <= upper[..., None])
             term, g_l = _solved(solved,
                                 _tf.where(valid, x_l, R[..., None] / 2),
                                 _tf.broadcast_to(tau[..., None],
@@ -771,38 +845,51 @@ def _pair(j, l, R, gamma, tau, cols, f_r, sd_r, simplex, links, rule,
 
 
 def _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links, rule,
-          guide=False):
+          guide=False, lim=None):
     """``log K_Q(tau)`` for the face where the hidden parts at positions
     `face` are positive and share the remainder; a `guide` value in one
-    coarse pass of each integral."""
+    coarse pass of each integral. `lim`, the hidden parts' share bounds by
+    position, ``(r, m)`` each, keeps every part on its side of its limit."""
     q = len(face)
     R_t = _tf.broadcast_to(R[:, None, None], _tf.shape(tau_r))
     gamma_t = _tf.broadcast_to(gamma_r[:, None, None], _tf.shape(tau_r))
     if q == 1:
         term, g_l = _solved(face[0], R_t, tau_r, cols, f_r, sd_r, simplex,
                             links)
-        return term + _tf.math.log(gamma_t + g_l)
+        out = term + _tf.math.log(gamma_t + g_l)
+        if lim is not None:
+            inside = (R_t > _limit(lim, 0, face[0], R_t)) \
+                & (R_t < _limit(lim, 1, face[0], R_t))
+            out = _tf.where(inside, out, _LOG_ZERO)
+        return out
     if q == 2:
         return _pair(face[0], face[1], R_t, gamma_t, tau_r, cols, f_r, sd_r,
                      simplex, links, rule, passes=1 if guide else 3,
-                     coarse=guide)
+                     coarse=guide, lim=lim)
     if q == 3:
         # a convolution: the first part over all it could hold, the other
         # two sharing what it leaves
         a = face[0]
-        lo, hi = _value_range(a, R_t, tau_r, cols, f_r, sd_r, simplex,
-                              links)
+        upper, lower = R_t, None
+        if lim is not None:
+            upper = _tf.minimum(R_t, _limit(lim, 1, a, R_t))
+            lower = _limit(lim, 0, a, R_t)
+        lo, hi = _value_range(a, upper, tau_r, cols, f_r, sd_r, simplex,
+                              links, lower)
 
         def log_f(v):
             x, g = _free_value(a, v, tau_r, cols, simplex, links)
             left = R_t[..., None] - x
             valid = left > 0
+            if lower is not None:
+                valid = valid & (x >= lower[..., None]) \
+                    & (x <= upper[..., None])
             inner = _pair(face[1], face[2],
                           _tf.where(valid, left, R_t[..., None] / 2),
                           gamma_t[..., None] + g,
                           _tf.broadcast_to(tau_r[..., None], _tf.shape(x)),
                           cols, f_r, sd_r, simplex, links, rule,
-                          passes=1 if guide else 2, coarse=guide)
+                          passes=1 if guide else 2, coarse=guide, lim=lim)
             return _value_density(a, v, cols, f_r, sd_r) \
                 + _tf.where(valid, inner, _LOG_ZERO)
 
@@ -818,8 +905,12 @@ def _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links, rule,
         free = [p for p in face if p != l]
         zs, log_widths = [], 0.0
         for i, p in enumerate(free):
-            lo, hi = _range(p, R_t / 2.0, tau_r, cols, f_r, sd_r, simplex,
-                            links)
+            upper, lower = R_t / 2.0, None
+            if lim is not None:
+                upper = _tf.minimum(upper, _limit(lim, 1, p, R_t))
+                lower = _limit(lim, 0, p, R_t)
+            lo, hi = _range(p, upper, tau_r, cols, f_r, sd_r, simplex,
+                            links, lower)
             z, log_width = _cdf_nodes(lo, hi, cube[:, i])
             zs.append(z)
             log_widths = log_widths + log_width
@@ -830,6 +921,9 @@ def _face(face, cols, R, gamma_r, f_r, sd_r, tau_r, simplex, links, rule,
             g_free = g_free + g
         x_l = R_t[..., None] - _tf.add_n(shares)
         valid = (x_l > 0) & (x_l >= _tf.reduce_max(_tf.stack(shares), 0))
+        if lim is not None:
+            valid = valid & (x_l > _limit(lim, 0, l, x_l)) \
+                & (x_l < _limit(lim, 1, l, x_l))
         term, g_l = _solved(l, _tf.where(valid, x_l, R_t[..., None] / 2),
                             _tf.broadcast_to(tau_r[..., None],
                                              _tf.shape(x_l)),

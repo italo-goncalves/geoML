@@ -2149,8 +2149,12 @@ class MassFractionVariable(CompositionalVariable):
         out = self._fractions()
 
         missing = _np.isnan(out)
-        complete = ~_np.any(missing, axis=1)
-        total = _np.nansum(out, axis=1)
+        # a limit is no value: a row holding one is not complete, and only
+        # its measured parts are held to the whole
+        limit = _np.stack([self.components[label].get_censoring() != 0
+                           for label in self.labels], axis=1)
+        complete = ~_np.any(missing | limit, axis=1)
+        total = _np.sum(_np.where(missing | limit, 0.0, out), axis=1)
         # a complete row is the whole, and a partial one cannot exceed it;
         # `add_mass_fraction_variable` makes both true, and a column written
         # in by hand afterwards is held to them here

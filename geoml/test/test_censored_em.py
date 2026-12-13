@@ -156,7 +156,7 @@ def test_the_exact_route_is_left_alone_unless_forced():
     point, _, _ = _walker()
     model = _model(point)
     assert model.likelihoods[0].em_exact()
-    with pytest.raises(ValueError, match="no variable has entries"):
+    with pytest.raises(ValueError, match="already scores its censored"):
         model._stochastic_em(1, 1)
     model._stochastic_em(1, 2, force=True)
     assert np.all(np.isfinite(model.training_log))

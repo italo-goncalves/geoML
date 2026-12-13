@@ -217,7 +217,7 @@ def test_stochastic_em_trains_on_completed_rows_and_puts_them_back():
 def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():
     model = _model([wp.ZScore(D)])
     assert model.likelihoods[0].em_exact()
-    with pytest.raises(ValueError, match="no variable"):
+    with pytest.raises(ValueError, match="already scores its censored"):
         model._stochastic_em(1, 2)
     model._stochastic_em(2, 3, force=True)
     model.train_full(2)

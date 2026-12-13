@@ -185,7 +185,8 @@ def _prepare_composition(values, labels, units, rest, name):
         [written(changed), residual[:, None] * rest_divisor], axis=1)
 
 
-def _prepare_mass_fractions(values, labels, units, rest, name):
+def _prepare_mass_fractions(values, labels, units, rest, name,
+                            censoring=None):
     """The parts of a mass-fraction variable, ready to be stored.
 
     `_prepare_composition`'s counterpart for parts known as exact fractions
@@ -205,8 +206,10 @@ def _prepare_mass_fractions(values, labels, units, rest, name):
        complete row is closed by scaling, and one holding nothing at all is
        marked missing.
 
-    Zeros are kept as they are. A row nothing above touches keeps the
-    numbers it came with, to the last bit.
+    A censored entry (`censoring`, shaped like `values`) holds a limit, not
+    a value: in all of the above it counts as missing, and keeps its
+    number. Zeros are kept as they are. A row nothing above touches keeps
+    the numbers it came with, to the last bit.
     """
     values = _np.asarray(values, dtype=float)
     given = labels[:-1] if rest else labels
@@ -234,9 +237,12 @@ def _prepare_mass_fractions(values, labels, units, rest, name):
               "it before adding the variable")
 
     missing = _np.isnan(parts)
+    if censoring is not None:
+        missing = missing | (_np.nan_to_num(_np.asarray(
+            censoring, dtype=float)).reshape(parts.shape) != 0)
     complete = ~_np.any(missing, axis=1)
     partial = _np.any(missing, axis=1) & ~_np.all(missing, axis=1)
-    total = _np.nansum(parts, axis=1)
+    total = _np.sum(_np.where(missing, 0.0, parts), axis=1)
 
     over = partial & (total > 1 + 1e-10)
     if over.any():
@@ -278,7 +284,8 @@ def _prepare_mass_fractions(values, labels, units, rest, name):
         changed |= crowded
 
     with _np.errstate(invalid="ignore"):
-        residual = 1.0 - parts.sum(axis=1)
+        residual = _np.where(_np.any(missing, axis=1), _np.nan,
+                             1.0 - parts.sum(axis=1))
         residual = _np.where(_np.abs(residual) < 1e-10, 0.0, residual)
 
     rest_divisor = _divisor(units[labels[-1]])
@@ -1439,7 +1446,7 @@ class _PointBased(_SpatialData):
 
         if measurements is not None:
             measurements = _prepare_mass_fractions(
-                measurements, labels, per_label, rest, name)
+                measurements, labels, per_label, rest, name, censoring)
 
         self.variables[name] = MassFractionVariable(
             name, self, labels, measurements, units=per_label)
