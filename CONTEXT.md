@@ -370,10 +370,28 @@ A row with its unseen entries replaced by completions for one cycle of
 training.
 _Avoid_: imputed row, full row (a row that held everything to begin with)
 
+**Completion coordinates**:
+The coordinates of a row in which stochastic EM draws its unseen entries:
+the row as it stands just past the last step of the warping that sends
+several values to one -- a composition's vanishing point, below which every
+latent value reads as the same zero. Every step beyond them is one-to-one,
+so a completion has a density there, and a limit is a bound on them.
+_Avoid_: latent (the Gaussian process's side of the likelihood), warped
+values (the end of the chain)
+
+**Discarded direction**:
+A direction of a row that a link narrowing the warping leaves out. One the
+closure of a composition has already removed carries nothing; any other is
+given the spread the link left in it, so a completion along it is still
+drawn from a proper law.
+_Avoid_: null space, dropped component (a component is a part)
+
 **Exact route**:
 Training that scores a censored entry or a partial row as it is, by the
-probability of the limit's side or by the columns held, with nothing
-drawn. Open only to a likelihood whose warping keeps the columns apart.
+probability of the limit's side or by integrating the entries the row does
+not hold, with nothing drawn. Open to a likelihood that can integrate a
+row's unseen entries -- along columns its warping keeps apart, or along
+the closure of a composition.
 _Avoid_: Tobit (one term of it), analytic training
 
 **Stochastic EM**:
