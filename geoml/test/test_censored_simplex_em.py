@@ -46,6 +46,16 @@ ROWS = {
     "zero": [0.6, 0.4, 0.0],
     "zero_missing": [0.4, 0.0, np.nan],
     "nothing_left": [1.0, np.nan, np.nan],
+    # censored: the second part below 0.05, above 0.15, or the last two
+    # both below limits that together hold more than is left
+    "below": [0.4, 0.05, np.nan],
+    "above": [0.4, 0.15, np.nan],
+    "only_below": [0.6, 0.25, 0.3],
+}
+CODES = {
+    "below": [0, -1, 0],
+    "above": [0, 1, 0],
+    "only_below": [0, -1, -1],
 }
 
 
@@ -70,27 +80,33 @@ def _likelihood(alpha, mixing=False):
     return likelihood
 
 
-def _brute_force(likelihood, row, f, n=1_500_000, window=0.01):
+def _brute_force(likelihood, row, f, n=1_500_000, window=0.01, codes=None):
     rng = np.random.default_rng(5)
     z = f + SD * rng.standard_normal((n, D))
     w = likelihood._links_chain.backward(tf.constant(z, tf.float64)).numpy()
     x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
     keep = np.ones(n, bool)
+    codes = [0] * D if codes is None else codes
     for k, v in enumerate(row):
         if np.isnan(v):
             continue
-        if v in (0.0, 1.0):
+        if codes[k] < 0:
+            keep &= x[:, k] < v
+        elif codes[k] > 0:
+            keep &= x[:, k] > v
+        elif v in (0.0, 1.0):
             keep &= x[:, k] == v
         else:
             keep &= np.abs(x[:, k] - v) < window
     return w[keep], x[keep]
 
 
-def _completed(likelihood, row, f, chains=3000, sweeps=300):
+def _completed(likelihood, row, f, chains=3000, sweeps=300, codes=None):
     row = np.asarray(row)
     state = SimplexCompletion(
         likelihood, np.tile(np.nan_to_num(row), (chains, 1)),
-        np.tile(np.isfinite(row) * 1.0, (chains, 1)))
+        np.tile(np.isfinite(row) * 1.0, (chains, 1)),
+        None if codes is None else np.tile(codes, (chains, 1)))
     w = state.complete(np.tile(f, (chains, 1)), np.random.default_rng(1),
                        sweeps=sweeps)
     x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
@@ -105,21 +121,29 @@ def _completed(likelihood, row, f, chains=3000, sweeps=300):
     (0.5, False, "missing", [0.3, -0.1, -0.4]),
     (0.5, False, "zero", [0.3, -0.1, -0.4]),
     (0.5, True, "missing", [0.3, -0.1, -0.4]),
+    (1.0, False, "below", [0.0, -1.0, 0.5]),
+    (1.0, False, "above", [0.3, -0.1, -0.4]),
+    (0.5, False, "below", [0.0, -1.0, 0.5]),
+    (0.5, True, "above", [0.3, -0.1, -0.4]),
+    (1.0, False, "only_below", [0.3, 0.2, 0.1]),
+    (0.5, True, "only_below", [0.3, 0.2, 0.1]),
 ])
 def test_the_completed_rows_are_the_brute_force_ones(alpha, mixing, case, f):
     likelihood = _likelihood(alpha, mixing)
     row = ROWS[case]
+    codes = CODES.get(case)
     # zeros are rarer at a power of one half
     w_ref, x_ref = _brute_force(likelihood, row, np.asarray(f),
-                                n=5_000_000 if alpha < 1 else 1_500_000)
+                                n=5_000_000 if alpha < 1 else 1_500_000,
+                                codes=codes)
     assert len(w_ref) > 2000
-    w, x = _completed(likelihood, row, np.asarray(f))
+    w, x = _completed(likelihood, row, np.asarray(f), codes=codes)
     error = np.sqrt(w_ref.var(0) / len(w_ref) + w.var(0) / len(w))
     assert np.all(np.abs(w.mean(0) - w_ref.mean(0)) < 4 * error)
     assert np.all(np.abs(w.std(0) / w_ref.std(0) - 1) < 0.1)
-    # what the parts not assayed come back as, to within the window the
-    # brute force keeps a positive part in
-    missing = np.isnan(row)
+    # what the parts not assayed or censored come back as, to within the
+    # window the brute force keeps a positive part in
+    missing = np.isnan(row) | (np.asarray(codes or [0] * D) != 0)
     error = np.sqrt(x_ref.var(0) / len(x_ref) + x.var(0) / len(x)) + 2.5e-4
     assert np.all(np.abs(x.mean(0) - x_ref.mean(0))[missing]
                   < 4 * error[missing])
@@ -141,6 +165,36 @@ def test_a_completed_row_reproduces_what_was_observed():
     np.testing.assert_allclose(x.sum(1), 1.0, atol=1e-8)
     assert x[2, 1] + x[2, 2] == pytest.approx(0.5, abs=1e-8)
     assert x[3, 1] == x[3, 2] == 0.0
+
+
+def test_a_censored_part_comes_back_on_its_side_of_its_limit():
+    likelihood = _likelihood(0.5)
+    y = np.array([[0.4, 0.05, np.nan], [0.4, 0.15, np.nan],
+                  [0.6, 0.25, 0.3], [0.7, 0.3, np.nan]])
+    has_value = np.isfinite(y) * 1.0
+    codes = np.array([[0, -1, 0], [0, 1, 0], [0, -1, -1], [0, -1, 0]])
+    state = SimplexCompletion(likelihood, np.nan_to_num(y), has_value,
+                              codes)
+    rng = np.random.default_rng(0)
+    for _ in range(30):
+        w = state.complete(rng.normal(size=(4, D)), rng, sweeps=5)
+        x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
+        np.testing.assert_allclose(x[:, 0], y[:, 0], atol=1e-8)
+        np.testing.assert_allclose(x.sum(1), 1.0, atol=1e-8)
+        assert x[0, 1] < 0.05 and x[1, 1] > 0.15
+        assert x[2, 1] < 0.25 and x[2, 2] < 0.3
+        # under a limit above what is left, the part shares it freely
+        assert 0.0 <= x[3, 1] <= 0.3
+
+
+def test_rows_with_nothing_left_are_drawn_by_gibbs_where_the_links_are_affine():
+    likelihood = _likelihood(1.0)
+    y = np.array([[0.6, 0.4, 0.0], [1.0, 0.0, 0.0], [0.4, 0.2, np.nan]])
+    state = SimplexCompletion(likelihood, np.nan_to_num(y),
+                              np.isfinite(y) * 1.0)
+    state.complete(np.zeros((3, D)), np.random.default_rng(0))
+    # the Metropolis steps tune only where a row shares a remainder
+    assert np.isnan(state.rate[0]) and np.isfinite(state.rate[3])
 
 
 # --------------------------------------------------------------------------- #
@@ -222,3 +276,21 @@ def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():
     model._stochastic_em(2, 3, force=True)
     model.train_full(2)
     assert np.isfinite(model.training_log).all()
+
+
+def test_forced_stochastic_em_completes_a_limit_on_its_side():
+    model = _model([wp.ZScore(D)])
+    variable = model.data.variables["m"]
+    held = variable.components["c"].measurements.values
+    rows = np.flatnonzero(np.nan_to_num(held) > 0.01)[:10]
+    codes = np.zeros(len(held))
+    codes[rows] = -1
+    variable.components["c"].set_censoring(codes)
+    limits = held[rows]
+    seen = []
+    model._stochastic_em(1, 2, force=True,
+                         callback=lambda cycle, m: seen.append(m.y.copy()))
+    w = seen[-1][rows]
+    x = model.likelihoods[0]._simplex.backward(
+        tf.constant(w, tf.float64)).numpy()
+    assert np.all(x[:, 2] < limits)

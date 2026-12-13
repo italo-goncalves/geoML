@@ -59,6 +59,32 @@ def _apply(links, x):
     return x, log_det
 
 
+def _affine_map(forward, u):
+    """`(W, c)` with ``forward(u)[0] = u W + c``, read off the map at the
+    origin and the unit vectors and verified at the rows `u`; None where
+    the map is not affine there.
+
+    Parameters
+    ----------
+    forward
+        A warping's `forward`, returning the values and the log-determinant.
+    u
+        `(n_rows, d)` points to verify the map at.
+    """
+    u = _np.asarray(u, dtype=float)
+    d = u.shape[1]
+    probe = _np.vstack([_np.zeros([1, d]), _np.eye(d)])
+    z = _np.asarray(forward(_tf.constant(probe, _tf.float64))[0])
+    c = z[0]
+    w = z[1:] - c
+    check = _np.asarray(forward(_tf.constant(u, _tf.float64))[0])
+    scale = 1.0 + _np.max(_np.abs(check))
+    if not _np.all(_np.isfinite(check)) \
+            or _np.max(_np.abs(check - (u @ w + c))) > 1e-8 * scale:
+        return None
+    return w, c
+
+
 def _invert(links, x):
     for link in reversed(links):
         x = link.backward(x)
@@ -133,16 +159,7 @@ class ContinuousCompletion:
         """`(W, b)` with `rest(u) = u W + b`, read off the rest at the
         current rows and verified there; None where the rest is not affine.
         """
-        d = u.shape[1]
-        probe = _np.vstack([_np.zeros([1, d]), _np.eye(d)])
-        z = _apply(rest, _tf.constant(probe, _tf.float64))[0].numpy()
-        b = z[0]
-        w = z[1:] - b
-        check = _apply(rest, _tf.constant(u, _tf.float64))[0].numpy()
-        scale = 1.0 + _np.max(_np.abs(check))
-        if _np.max(_np.abs(check - (u @ w + b))) > 1e-8 * scale:
-            return None
-        return w, b
+        return _affine_map(lambda x: _apply(rest, x), u)
 
     def _gaussian_noise(self):
         lik = self.likelihood

@@ -4288,7 +4288,7 @@ class CensoredSimplex(Gaussian):
 
     def em_start(self, y, has_value, censoring):
         import geoml.stats.censored_sem as _sem
-        return _sem.SimplexCompletion(self, y, has_value)
+        return _sem.SimplexCompletion(self, y, has_value, censoring)
 
     def em_training(self, completed):
         """Puts `log_lik` on the completed latent rows, or back on the
