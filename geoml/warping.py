@@ -246,6 +246,39 @@ class _Warping(_gpr.Parametric):
         """
         return not self._mixes or self.size_out == 1
 
+    def dropped_directions(self):
+        """
+        The directions of its input a narrowing warping leaves out.
+
+        None for a warping that keeps every direction. A warping with
+        fewer outputs than inputs that is linear declares them, so that
+        stochastic EM can give a row a proper law along them; a narrowing
+        warping that does not is refused there.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            `(size_in - size_out, size_in)`, one unit direction a row, at
+            the point `backward` puts a latent zero at.
+
+        See Also
+        --------
+        residual_variance : the spread the data left along each.
+        """
+        return None
+
+    def residual_variance(self):
+        """
+        The variance the data it was initialized on held along each of its
+        `dropped_directions`, or None for a warping that keeps every
+        direction.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            `(size_in - size_out,)`.
+        """
+        return None
 
     def refresh(self):
         """
@@ -2053,7 +2086,11 @@ class PCA(_Warping):
     # set by `initialize` and kept by a save: a robust estimate is a random
     # search, and either estimate on other data is another basis than the
     # one the links after it were trained on
-    _SAVED_STATE = ("mean", "eigvals", "eigvecs")
+    # the discarded axes since 0.12.0, for stochastic EM; an older save
+    # takes them from the fit the rebuild makes, `dropped_directions`
+    # keeping them orthogonal to the restored axes
+    _SAVED_STATE = ("mean", "eigvals", "eigvecs", "dropped_eigvals",
+                    "dropped_eigvecs")
 
     def __init__(self, n_dim, n_components=None):
         super().__init__()
@@ -2065,6 +2102,8 @@ class PCA(_Warping):
         self.mean = None
         self.eigvals = None
         self.eigvecs = None
+        self.dropped_eigvals = None
+        self.dropped_eigvecs = None
 
     def forward(self, x):
         x = x - self.mean
@@ -2113,6 +2152,29 @@ class PCA(_Warping):
                    rank))
         self.eigvals = _tf.constant(vals[None, :self.size_out], _tf.float64)
         self.eigvecs = _tf.constant(vecs[:, :self.size_out], _tf.float64)
+        # what a projection leaves out; a rank-deficient direction's
+        # rounding-level eigenvalue is read as none at all. Nothing for a
+        # square one, which a save could not hold as an empty array
+        if self.size_out < self.size_in:
+            self.dropped_eigvals = _np.maximum(vals[self.size_out:], 0.0)
+            self.dropped_eigvecs = vecs[:, self.size_out:].copy()
+
+    def dropped_directions(self):
+        if self.size_out == self.size_in:
+            return None
+        vecs = _np.asarray(self.dropped_eigvecs, dtype=float)
+        kept = _np.asarray(self.eigvecs, dtype=float)
+        # a save made before they were kept took them from the rebuilt fit,
+        # which a robust estimate does not repeat: held orthogonal to the
+        # axes restored
+        vecs = vecs - kept @ (kept.T @ vecs)
+        vecs, _ = _np.linalg.qr(vecs)
+        return vecs.T
+
+    def residual_variance(self):
+        if self.size_out == self.size_in:
+            return None
+        return _np.asarray(self.dropped_eigvals, dtype=float).ravel()
 
     def initialize(self, x, weights=None):
         _check_domain(self, x)

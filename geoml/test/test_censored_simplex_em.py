@@ -80,9 +80,28 @@ def _likelihood(alpha, mixing=False):
     return likelihood
 
 
+def _narrowing_likelihood(alpha):
+    """The simplex warping and a PCA from D parts to D - 1, fitted to the
+    forward values of compositions as `initialize` fits it."""
+    geoml.set_seed(3)
+    if alpha < 1:
+        simplex = wp.PowerSimplex(D, alpha=alpha)
+    else:
+        simplex = wp.ScaledSimplex(D)
+    simplex.scale = tf.constant(SCALE, tf.float64)
+    x = np.random.default_rng(0).dirichlet(8 * SCALE.ravel(), 400)
+    pca = wp.PCA(D, D - 1)
+    pca.initialize(simplex.forward(tf.constant(x, tf.float64))[0].numpy())
+    likelihood = lk.CensoredSimplex(wp.ChainedWarping(simplex, pca))
+    likelihood.parameters["noise"].set_value(
+        (SD[:D - 1] ** 2)[None, :, None])
+    return likelihood
+
+
 def _brute_force(likelihood, row, f, n=1_500_000, window=0.01, codes=None):
     rng = np.random.default_rng(5)
-    z = f + SD * rng.standard_normal((n, D))
+    sd = np.sqrt(likelihood.parameters["noise"].get_value().numpy().ravel())
+    z = f + sd * rng.standard_normal((n, len(sd)))
     w = likelihood._links_chain.backward(tf.constant(z, tf.float64)).numpy()
     x = likelihood._simplex.backward(tf.constant(w, tf.float64)).numpy()
     keep = np.ones(n, bool)
@@ -147,6 +166,65 @@ def test_the_completed_rows_are_the_brute_force_ones(alpha, mixing, case, f):
     error = np.sqrt(x_ref.var(0) / len(x_ref) + x.var(0) / len(x)) + 2.5e-4
     assert np.all(np.abs(x.mean(0) - x_ref.mean(0))[missing]
                   < 4 * error[missing])
+
+
+@pytest.mark.parametrize("alpha, case, f", [
+    # latents where the brute force keeps enough rows of each pattern
+    (1.0, "missing", [0.3, -0.2]),
+    (1.0, "zero", [-2.5, 0.0]),
+    (1.0, "nothing_left", [-2.0, -3.0]),
+    (1.0, "below", [3.0, -1.5]),
+    (0.5, "missing", [0.3, -0.2]),
+    (0.5, "zero_missing", [3.0, -2.5]),
+])
+def test_a_link_dropping_a_dimension_is_completed_exactly(alpha, case, f):
+    """A PCA from D parts to D - 1 drops a direction of one sign: the
+    latent rows it goes back to lie on a plane the shift crosses once, and
+    the completion, pinned to it, has the brute force's distribution."""
+    likelihood = _narrowing_likelihood(alpha)
+    row = ROWS[case]
+    codes = CODES.get(case)
+    w_ref, x_ref = _brute_force(likelihood, row, np.asarray(f),
+                                n=5_000_000 if alpha < 1 else 1_500_000,
+                                codes=codes)
+    assert len(w_ref) > 2000
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        w, x = _completed(likelihood, row, np.asarray(f), codes=codes)
+    # pinned, an observed part's latent value is exact, where the brute
+    # force keeps it in a window: its mean off by up to a tenth of the
+    # window's reach in the latent
+    error = np.sqrt(w_ref.var(0) / len(w_ref) + w.var(0) / len(w))
+    assert np.all(np.abs(w.mean(0) - w_ref.mean(0)) < 4 * error + 2e-3)
+    # beyond what the window alone spreads an observed part over
+    spread = w_ref.std(0) > 0.05
+    assert np.all(np.abs(w.std(0)[spread] / w_ref.std(0)[spread] - 1) < 0.1)
+    missing = np.isnan(row) | (np.asarray(codes or [0] * D) != 0)
+    error = np.sqrt(x_ref.var(0) / len(x_ref) + x.var(0) / len(x)) + 2.5e-4
+    assert np.all(np.abs(x.mean(0) - x_ref.mean(0))[missing]
+                  < 4 * error[missing])
+
+
+def test_a_dropped_direction_of_mixed_sign_takes_the_data_spread():
+    """Where the direction a narrowing link drops is not one a shift
+    crosses with every part, the completion gives it the spread the data
+    left there, and says so."""
+    likelihood = _narrowing_likelihood(1.0)
+    pca = likelihood._links[0]
+    # a basis whose dropped axis is turned off the plane's normal
+    turn = np.array([[0.8, -0.5, 0.33]])
+    turn /= np.linalg.norm(turn)
+    kept = np.linalg.svd(np.eye(D) - turn.T @ turn)[0][:, :D - 1]
+    pca.eigvecs = tf.constant(kept, tf.float64)
+    pca.dropped_eigvecs = turn.T
+    pca.dropped_eigvals = np.array([0.04])
+    y = np.array([[0.4, np.nan, np.nan]] * 50)
+    state = SimplexCompletion(likelihood, np.nan_to_num(y),
+                              np.isfinite(y) * 1.0)
+    with pytest.warns(UserWarning, match="both signs"):
+        w = state.complete(np.zeros((50, D - 1)), np.random.default_rng(0),
+                           sweeps=20)
+    assert np.all(np.isfinite(w))
 
 
 def test_a_completed_row_reproduces_what_was_observed():
@@ -217,7 +295,7 @@ def _fractions(n, seed):
     return coords, x
 
 
-def _model(links):
+def _model(links, size=D):
     coords, x = _fractions(60, 2)
     point = geoml.data.PointData.from_array(coords, ["x", "y"])
     point.add_mass_fraction_variable("m", list("abc"), x)
@@ -225,7 +303,7 @@ def _model(links):
         np.random.default_rng(1).uniform(0.0, 100.0, (10, 2)), ["x", "y"])
     geoml.set_seed(1234)
     gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
-        inducing, transform=geoml.transform.Isotropic(30.0)), size=D)
+        inducing, transform=geoml.transform.Isotropic(30.0)), size=size)
     likelihood = lk.CensoredSimplex(wp.ChainedWarping(
         wp.PowerSimplex(D, alpha=0.5), *links))
     with warnings.catch_warnings():
@@ -266,6 +344,35 @@ def test_stochastic_em_trains_on_completed_rows_and_puts_them_back():
     assert not model.likelihoods[0]._completed
     with pytest.raises(ValueError, match="train_sem"):
         model.train_full(1)
+
+
+def test_a_link_dropping_a_dimension_trains_by_stochastic_em():
+    """`PCA(D, D - 1)` after the simplex warping, the chain GeoScape's run
+    was refused with: taken, trained on rows pinned to its plane, and
+    predicted."""
+    # the PCA first, so that the plane stays where it is while the ZScore
+    # after it trains
+    model = _model([wp.PCA(D, D - 1), wp.ZScore(D - 1)], size=D - 1)
+    assert not model.likelihoods[0].em_exact()
+    assert model.likelihoods[0].completion_coordinates() \
+        == "the latent row after PowerSimplex"
+    seen = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model._stochastic_em(2, 5, callback=lambda cycle, m:
+                             seen.append(m.y.copy()))
+    assert np.isfinite(model.training_log).all()
+    pca = model.likelihoods[0]._links[0]
+    # every completed row on the plane the PCA goes back to
+    w = seen[-1][np.any(model.has_value > 0, axis=1)]
+    u = pca.dropped_directions()[0]
+    origin = np.asarray(pca.mean).ravel()
+    np.testing.assert_allclose((w - origin) @ u, 0.0, atol=1e-8)
+    model.predict(model.data, n_sim=4)
+    m = model.data.variables["m"]
+    total = sum(np.asarray(m.components[k].prediction.values)
+                for k in "abc")
+    np.testing.assert_allclose(total, 1.0, atol=1e-8)
 
 
 def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():

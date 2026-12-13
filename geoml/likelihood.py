@@ -514,6 +514,23 @@ class _Likelihood(_gpr.Parametric):
         raise NotImplementedError(
             "%s cannot complete its rows" % type(self).__name__)
 
+    def completion_coordinates(self):
+        """
+        Where stochastic EM draws this likelihood's unseen entries.
+
+        Returns
+        -------
+        str
+            The coordinates of a row the completion works in, named by the
+            warping steps they follow; None where the likelihood does not
+            complete its rows.
+
+        See Also
+        --------
+        geoml.models.VGPNetwork.train_sem : the trainer that completes them.
+        """
+        return None
+
     def em_complete(self, state, f, rng, sweeps=1):
         """One E-step: the state's rows completed in data units, given
         draws `f` of the latent at them (`(len(state.rows), size)`)."""
@@ -1267,6 +1284,13 @@ class _ContinuousLikelihood(_Likelihood):
 
     def em_start(self, y, has_value, censoring):
         return _completion.ContinuousCompletion(self, y, has_value, censoring)
+
+    def completion_coordinates(self):
+        prefix, rest = _completion._links(self.warping)
+        if not prefix:
+            return "the measurements as they are"
+        return "the measurements after %s" % ", ".join(
+            type(link).__name__ for link in prefix)
 
     def log_lik(self, mu, var, y, has_value, samples=None,
                 *args, latent_gaussian=True, censoring=None,
@@ -4132,9 +4156,13 @@ def _simplex_and_links(warping):
     for link in rest:
         if not isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
                 and not link.elementwise and link.size_in is not None \
-                and link.size_in == link.size_out:
+                and (link.size_in == link.size_out
+                     or type(link).dropped_directions
+                     is not _warp._Warping.dropped_directions):
             # a link that mixes the parts trains by stochastic EM, which
-            # needs it only to be invertible
+            # needs it invertible or to say what it drops: a direction a
+            # shift of the latent row crosses is pinned, the composition
+            # not seeing it, and any other is given the data's spread
             continue
         if isinstance(link, (_warp.PowerSimplex, _warp.ScaledSimplex)) \
                 or not link.elementwise \
@@ -4145,8 +4173,9 @@ def _simplex_and_links(warping):
                 "defined on the whole line (ZScore, Center, Scale, "
                 "SinhArcsinh, YeoJohnson, Arcsinh, Spline): the integral "
                 "over the row's shift evaluates them at any latent value -- "
-                "or links that mix every part into as many, which train by "
-                "train_sem. %s is neither" % type(link).__name__)
+                "or links that mix the parts into as many, or into fewer "
+                "saying which directions they drop (PCA, RobustPCA), which "
+                "train by train_sem. %s is neither" % type(link).__name__)
     return first, rest
 
 
@@ -4289,6 +4318,9 @@ class CensoredSimplex(Gaussian):
     def em_start(self, y, has_value, censoring):
         import geoml.stats.censored_sem as _sem
         return _sem.SimplexCompletion(self, y, has_value, censoring)
+
+    def completion_coordinates(self):
+        return "the latent row after %s" % type(self._simplex).__name__
 
     def em_training(self, completed):
         """Puts `log_lik` on the completed latent rows, or back on the

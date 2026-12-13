@@ -125,6 +125,56 @@ def test_a_missing_component_is_drawn_from_its_gaussian_conditional():
     assert st.kstest(out[:, 1], st.norm(cond_mean, cond_sd).cdf).pvalue > 0.01
 
 
+def test_a_missing_component_behind_a_narrowing_pca_is_the_ppca_conditional():
+    """A PCA from three columns to two drops a direction; the completion
+    gives it the spread the data left there (probabilistic PCA's), so a
+    missing column is the conditional of that joint normal."""
+    n = 4000
+    rng = np.random.default_rng(4)
+    cov = np.array([[1.0, 0.6, 0.2], [0.6, 2.0, 0.5], [0.2, 0.5, 0.8]])
+    data = rng.multivariate_normal([0.0, 1.0, -1.0], cov, 500)
+    likelihood = lk.Gaussian(wp.PCA(3, 2))
+    likelihood.initialize(data)
+    pca = likelihood.warping
+    noise = np.broadcast_to(
+        likelihood.parameters["noise"].get_value().numpy().ravel(), 2)
+    mean = np.asarray(pca.mean).ravel()
+    axes = np.asarray(pca.eigvecs) * np.sqrt(np.asarray(pca.eigvals))
+    u = pca.dropped_directions()[0]
+    residual = float(pca.residual_variance()[0])
+
+    f = np.array([0.4, -0.2])
+    y = np.c_[np.full(n, 0.5), np.zeros(n), np.full(n, -0.7)]
+    held = np.c_[np.ones(n), np.zeros(n), np.ones(n)]
+    assert likelihood.completion_coordinates() \
+        == "the measurements as they are"
+    state = likelihood.em_start(y, held, np.zeros((n, 3)))
+    out = likelihood.em_complete(state, np.tile(f, (n, 1)), rng)
+    np.testing.assert_array_equal(out[:, [0, 2]], y[:, [0, 2]])
+
+    # y = mean + axes z + u r, z ~ N(f, noise), r ~ N(0, residual)
+    m = mean + axes @ f
+    c = axes @ np.diag(noise) @ axes.T + residual * np.outer(u, u)
+    h, k = [0, 2], 1
+    gain = np.linalg.solve(c[np.ix_(h, h)], c[h, k])
+    cond_mean = m[k] + gain @ (y[0, h] - m[h])
+    cond_sd = np.sqrt(c[k, k] - gain @ c[h, k])
+    assert st.kstest(out[:, k], st.norm(cond_mean, cond_sd).cdf).pvalue \
+        > 0.01
+
+
+def test_a_narrowing_link_that_says_nothing_of_what_it_drops_is_refused():
+    from geoml.stats.completion import Discarded
+
+    class Narrowing(wp.Identity):
+        def __init__(self):
+            super().__init__(3)
+            self._size_out = 2
+
+    with pytest.raises(TypeError, match="does not"):
+        Discarded([Narrowing()])
+
+
 # --------------------------------------------------------------------------- #
 # through the model
 # --------------------------------------------------------------------------- #

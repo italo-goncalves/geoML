@@ -88,13 +88,27 @@ def test_the_warping_starts_with_a_simplex_warping():
         lk.CensoredSimplex(wp.ZScore(D))
 
 
+class _Narrowing(wp.Identity):
+    """A link from D columns to fewer that does not say what it drops."""
+
+    def __init__(self):
+        super().__init__(D)
+        self._size_out = D - 1
+        self._mixes = True
+
+
 @pytest.mark.parametrize("link", [lambda: wp.BoxCox(D), lambda: wp.Log(D),
-                                  lambda: wp.Softplus(D),
-                                  lambda: wp.PCA(D, 2)])
-def test_a_link_off_the_whole_line_or_projecting_is_refused(link):
+                                  lambda: wp.Softplus(D), _Narrowing])
+def test_a_link_off_the_whole_line_or_projecting_blindly_is_refused(link):
     made = link()
     with pytest.raises(TypeError, match=type(made).__name__):
         lk.CensoredSimplex(wp.ChainedWarping(wp.PowerSimplex(D), made))
+
+
+def test_a_pca_dropping_directions_is_taken():
+    likelihood = lk.CensoredSimplex(wp.ChainedWarping(
+        wp.PowerSimplex(D), wp.PCA(D, D - 1)))
+    assert not likelihood.em_exact()
 
 
 def test_a_power_of_zero_takes_no_zero():
