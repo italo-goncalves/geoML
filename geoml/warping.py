@@ -443,57 +443,93 @@ class Spline(_Warping):
         warped_coordinates = 10 * warped_coordinates - 5
         return warped_coordinates
     
-    def _limits(self):
-        """The data's smallest and largest values, or None."""
+    def _limits(self, columns=None):
+        """The data's smallest and largest values, or None: `[1, size]`,
+        or with `columns`, each value's own column's, shaped as
+        `columns`."""
         if not self.linear_tails or self.upper is None:
             return None
-        return (_tf.cast(_tf.reshape(self.lower, [1, -1]), _tf.float64),
-                _tf.cast(_tf.reshape(self.upper, [1, -1]), _tf.float64))
+        lower = _tf.cast(_tf.reshape(self.lower, [1, -1]), _tf.float64)
+        upper = _tf.cast(_tf.reshape(self.upper, [1, -1]), _tf.float64)
+        if columns is not None:
+            lower = _tf.gather(lower[0], columns)
+            upper = _tf.gather(upper[0], columns)
+        return lower, upper
 
-    def forward(self, x):
+    def _knots(self):
         warped_coordinates = _tf.stack(
             [self._get_warped_coordinates(i) for i in range(self.size_in)],
             axis=1
         )
-        limits = self._limits()
-        # beyond the data the spline is read at the limit and continued
-        # along its tangent there: value and derivative both continuous
-        x_in = x if limits is None \
-            else _tf.clip_by_value(x, limits[0], limits[1])
-        x_warp = self.spline.interpolate(self.x_original, warped_coordinates,
-                                         x_in)
-        xd = self.spline.interpolate_d1(self.x_original, warped_coordinates,
-                                        x_in)
-        if limits is not None:
-            x_warp = x_warp + xd * (x - x_in)
+        return self.x_original, warped_coordinates
+
+    def forward(self, x):
+        x_warp, xd = self._forward_on(x)
         log_det = _tf.reduce_sum(_tf.math.log(xd), axis=1)
 
         return x_warp, log_det
 
+    def forward_columns(self, x, columns):
+        """Each value of `x` through its own column's map: the value and
+        the slope there, shaped as `x`, of any shape, `columns` naming
+        each value's column. Each column of the warping is a map of its
+        own, so the values of one need not be laid out beside the
+        others'."""
+        return self._forward_on(x, columns)
+
+    def backward_columns(self, x, columns):
+        """`backward` for each value of `x` in its own column, as
+        `forward_columns` reads it."""
+        return self._backward_on(x, columns)
+
+    def _forward_on(self, x, columns=None):
+        """The value and the slope, `x` as `forward` takes it or, with
+        `columns`, as `forward_columns` does."""
+        x_original, warped_coordinates = self._knots()
+        limits = self._limits(columns)
+        # beyond the data the spline is read at the limit and continued
+        # along its tangent there: value and derivative both continuous
+        x_in = x if limits is None \
+            else _tf.clip_by_value(x, limits[0], limits[1])
+        x_warp = self.spline.interpolate(x_original, warped_coordinates,
+                                         x_in, columns=columns)
+        xd = self.spline.interpolate_d1(x_original, warped_coordinates,
+                                        x_in, columns=columns)
+        if limits is not None:
+            x_warp = x_warp + xd * (x - x_in)
+        return x_warp, xd
+
     def backward(self, x):
-        warped_coordinates = _tf.stack(
-            [self._get_warped_coordinates(i) for i in range(self.size_in)],
-            axis=1
-        )
-        limits = self._limits()
+        return self._backward_on(x)
+
+    def _backward_on(self, x, columns=None):
+        x_original, warped_coordinates = self._knots()
+        limits = self._limits(columns)
         if limits is not None:
             # the limits' images, between which the spline is inverted and
             # beyond which the tangent is
-            ends = self.spline.interpolate(
-                self.x_original, warped_coordinates,
-                _tf.concat(limits, axis=0))
-            x_in = _tf.clip_by_value(x, ends[:1], ends[1:])
+            if columns is None:
+                ends = self.spline.interpolate(
+                    x_original, warped_coordinates,
+                    _tf.concat(limits, axis=0))
+                ends = ends[:1], ends[1:]
+            else:
+                ends = [self.spline.interpolate(
+                    x_original, warped_coordinates, limit, columns=columns)
+                    for limit in limits]
+            x_in = _tf.clip_by_value(x, ends[0], ends[1])
         else:
             x_in = x
         # solved rather than approximated: interpolating the knots the
         # other way round meets `forward` at the knots and parts between
         # them, which used to leave `forward(backward(y))` a tenth of a
         # standard deviation from `y`
-        x_back = self.spline.invert(self.x_original, warped_coordinates, x_in)
+        x_back = self.spline.invert(x_original, warped_coordinates, x_in,
+                                    columns=columns)
         if limits is not None:
             x_back = _tf.clip_by_value(x_back, limits[0], limits[1])
             slope = self.spline.interpolate_d1(
-                self.x_original, warped_coordinates, x_back)
+                x_original, warped_coordinates, x_back, columns=columns)
             x_back = x_back + (x - x_in) / slope
         return x_back
 

@@ -301,7 +301,7 @@ class GPOptions(_ModelOptions):
             backward pass, which keeps one chunk alive at a time. `None`
             (the default for a new model) takes a fifth of the device's
             memory -- the GPU's where TensorFlow sees one, else the host's,
-            rounded to a power of two -- divided among the GP nodes that
+            rounded down to a whole GiB -- divided among the GP nodes that
             take the quadrature, and never more than 2e9; a model saved
             before 0.9.7 keeps 2e9. The capacity rather than the memory
             free at the time, so that a model chunks, and so rounds, the

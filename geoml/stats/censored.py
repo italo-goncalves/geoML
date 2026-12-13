@@ -177,9 +177,10 @@ class Links:
 
     `links` is a warping, a list of them applied in order, or None. An
     affine chain is read off two points per part, so a value of any part
-    costs one multiplication; any other chain is evaluated on whole rows,
-    each value placed in its own column of a matrix as tall as the most
-    values one part holds.
+    costs one multiplication; a chain whose every link reads each value in
+    its own column (`forward_columns`) takes the values as they are; any
+    other chain is evaluated on whole rows, each value placed in its own
+    column of a matrix as tall as the most values one part holds.
     """
 
     def __init__(self, links, size):
@@ -195,6 +196,8 @@ class Links:
         self.links = flat
         self.size = size
         self.affine = all(_is_affine(link) for link in flat)
+        self.by_column = all(hasattr(link, "forward_columns")
+                             for link in flat)
         if self.affine:
             ends = self._apply(
                 _tf.constant([[0.0] * size, [1.0] * size], _tf.float64))
@@ -244,6 +247,18 @@ class Links:
             s = _tf.gather(self.slope, columns)
             return a + s * v, _tf.math.log(s) + 0.0 * v
 
+        if self.by_column:
+            # every value through its own column's map, its slope the
+            # links' own: a whole-row matrix is as wide as the composition
+            # and as tall as its busiest part, and a part every row hides --
+            # the rest -- filled one column of it in nine, which on the GPU
+            # made the matrix most of a training step's memory (2026-12-13)
+            log_slope = 0.0
+            for link in self.links:
+                v, slope = link.forward_columns(v, columns)
+                log_slope = log_slope + _tf.math.log(slope)
+            return v, log_slope
+
         def log_slope(x):
             with _tf.GradientTape() as tape:
                 tape.watch(x)
@@ -260,6 +275,10 @@ class Links:
             a = _tf.gather(self.offset, columns)
             s = _tf.gather(self.slope, columns)
             return (z - a) / s
+        if self.by_column:
+            for link in reversed(self.links):
+                z = link.backward_columns(z, columns)
+            return z
         return self._whole_rows(z, columns, self._invert)
 
 

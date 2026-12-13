@@ -407,6 +407,46 @@ def test_each_value_is_read_through_its_own_column_alone(kind):
     assert links.backward(empty, tf.zeros((0, 3), tf.int32)).shape == (0, 3)
 
 
+@pytest.mark.parametrize("backbone", ["rq", "cubic"])
+@pytest.mark.parametrize("tails", [True, False])
+def test_a_chain_read_column_by_column_is_the_padded_one(backbone, tails):
+    """Splines read one column at a time: the padded matrix's values and
+    gradients, the spline's own parameters included, with the columns
+    unevenly filled and one of them empty. To rounding, not to the bit:
+    TensorFlow takes an elementwise power on a vector path and a scalar one
+    that differ in the last bit, and a tensor's shape decides which of its
+    elements take which."""
+    size = 5
+    rng = np.random.default_rng(4)
+    chain = wp.ChainedWarping(wp.Spline(size, backbone=backbone,
+                                        linear_tails=tails),
+                              wp.Spline(size, backbone=backbone,
+                                        linear_tails=tails))
+    chain.initialize(rng.normal(0.0, 1.0, (200, size)) ** 3)
+    links = cs.Links(chain, size)
+    assert links.by_column and not links.affine
+    v = tf.constant(rng.normal(0.0, 2.5, (7, 3, 4)))
+    columns = tf.constant(rng.choice([0, 1, 3, 4], (7, 3, 4),
+                                     p=[0.6, 0.2, 0.1, 0.1]))
+    variables = [p.variable for p in chain._all_parameters]
+    with tf.GradientTape(persistent=True) as tape:
+        tape.watch(v)
+        new = [*links.forward(v, columns), links.backward(v, columns)]
+        links.by_column = False
+        old = [*links.forward(v, columns), links.backward(v, columns)]
+        links.by_column = True
+    for a, b in zip(new, old):
+        np.testing.assert_allclose(a.numpy(), b.numpy(), rtol=1e-13,
+                                   atol=1e-14)
+    for a, b in zip(new, old):
+        for x, y in zip(tape.gradient(a, [v] + variables),
+                        tape.gradient(b, [v] + variables)):
+            np.testing.assert_allclose(x.numpy(), y.numpy(), rtol=1e-11,
+                                       atol=1e-13)
+    empty = tf.zeros((0, 3), tf.float64)
+    assert links.backward(empty, tf.zeros((0, 3), tf.int32)).shape == (0, 3)
+
+
 def _slope(links, x):
     with tf.GradientTape() as tape:
         tape.watch(x)

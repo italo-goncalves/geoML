@@ -1833,11 +1833,14 @@ _WALK_SHARE = 0.2
 @_functools.lru_cache(maxsize=None)
 def _device_bytes():
     """The memory TensorFlow can use on the device a model runs on -- the
-    GPU's where one is visible, else the host's -- rounded to the nearest
-    power of two, or None where it cannot be read."""
+    GPU's where one is visible, else the host's -- rounded down to a whole
+    GiB, or None where it cannot be read."""
     # the capacity, never what is free at the time, and rounded: a few
     # hundred MB more or less free when the process started must not move
-    # the budget, which sets the chunks and so the rounding
+    # the budget, which sets the chunks and so the rounding. Down, never to
+    # the nearest power of two, which read a 16 GB card's 14.35 GB as
+    # 17.2 and let a training step plan for memory it did not have
+    # (2026-12-13)
     size = None
     if _gpu_visible():
         from tensorflow.python.client import device_lib
@@ -1852,7 +1855,7 @@ def _device_bytes():
             size = None
     if not size:
         return None
-    return float(2 ** round(_np.log2(size)))
+    return float(max(size // 2 ** 30, 1) * 2 ** 30)
 
 
 def _automatic_budget(n_nodes):
