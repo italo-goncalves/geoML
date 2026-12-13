@@ -1895,6 +1895,12 @@ class CompositionalVariable(VectorVariable):
     `_Component.update` on the way back.
     """
 
+    # whether the last part is a `rest` the door made, holding whatever the
+    # others leave of the whole; None on a store written before the fact,
+    # where the door's name for that part, `rest`, is what tells
+    _NODE_ATTRS = VectorVariable._NODE_ATTRS + ("rest",)
+    rest = None
+
     def __init__(self, name, coordinates, labels, measurements=None,
                  units=None):
         super().__init__(name, coordinates, labels, measurements, units)
@@ -1905,6 +1911,30 @@ class CompositionalVariable(VectorVariable):
                 coordinates,
                 measurements[:, i] if measurements is not None else None,
                 unit=units[label])
+
+    def _rest_unknown(self):
+        """The rows whose made rest is not known, or None where there is no
+        made rest: a part beside it censored holds a limit, never a value,
+        so what it leaves of the whole is no number either."""
+        made = self.rest if self.rest is not None \
+            else self.labels[-1] == "rest"
+        if not made:
+            return None
+        codes = _np.stack([self.components[label].get_censoring()
+                           for label in self.labels[:-1]], axis=1)
+        return _np.any(codes != 0, axis=1)
+
+    def _fractions(self):
+        """The parts as fractions of the whole, in order; a made rest
+        missing where it is not known (`_rest_unknown`) -- which a store
+        written before that rule may still hold a number for."""
+        out = [self.components[label].measurements.values.to_numpy()
+               for label in self.labels]
+        out = _np.stack(out, axis=1).astype(float) / self.divisors()[None, :]
+        unknown = self._rest_unknown()
+        if unknown is not None:
+            out[unknown, -1] = _np.nan
+        return out
 
     def divisors(self):
         """What each part is divided by to become a fraction, in order."""
@@ -1925,13 +1955,10 @@ class CompositionalVariable(VectorVariable):
 
     def get_measurements(self):
         # not allowing partial missing data
-        out = [self.components[label].measurements.values.to_numpy()
-               for label in self.labels]
-
         # each part divided by its own unit, so that they can be added up:
         # 1 % and 10 000 ppm are the same fraction, and only in fractions
         # does a row sum to one
-        out = _np.stack(out, axis=1) / self.divisors()[None, :]
+        out = self._fractions()
         total = _np.sum(out, axis=1, keepdims=True)
         total = _np.where(_np.abs(total - 1) < 1e-10, 1.0, _np.nan)
         out = out * total
@@ -2119,9 +2146,7 @@ class MassFractionVariable(CompositionalVariable):
         return counts
 
     def get_measurements(self):
-        out = [self.components[label].measurements.values.to_numpy()
-               for label in self.labels]
-        out = _np.stack(out, axis=1).astype(float) / self.divisors()[None, :]
+        out = self._fractions()
 
         missing = _np.isnan(out)
         complete = ~_np.any(missing, axis=1)

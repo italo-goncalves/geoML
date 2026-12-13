@@ -193,6 +193,7 @@ def _aggregate_onto(target, data, variables=None, metadata=True):
                 variable.from_model_units(parts),
                 units={label: variable.components[label].unit
                        for label in variable.labels})
+            target.variables[name].rest = variable.rest
         elif isinstance(variable, CompositionalVariable):
             # averaged part by part, then closed again: means of parts do not
             # sum to one on their own, and a composition that does not close
@@ -206,6 +207,7 @@ def _aggregate_onto(target, data, variables=None, metadata=True):
                 parts = _np.where(total > 0, parts / total, _np.nan)
             target.variables[name] = CompositionalVariable(
                 name, target, list(variable.labels), parts)
+            target.variables[name].rest = variable.rest
         elif isinstance(variable, VectorVariable):
             carried = [_censored_means(n_cells, cell, part)
                        for part in variable.components.values()]

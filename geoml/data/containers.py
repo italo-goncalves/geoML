@@ -290,7 +290,8 @@ def _set_part_censoring(variable, censoring, rest=False):
     """Give each part of a vector variable its column of `censoring`, in
     label order, the matrix shaped like the measurements the door was
     given; the `rest` part a door adds is left uncensored, and so is a row
-    the door marked missing."""
+    the door marked missing. A made rest goes missing wherever a part
+    beside it is censored."""
     if censoring is None:
         return
     censoring = _np.asarray(censoring, dtype=float)
@@ -306,6 +307,13 @@ def _set_part_censoring(variable, censoring, rest=False):
         held = _np.isfinite(_np.asarray(part.measurements.values,
                                         dtype=float))
         part.set_censoring(_np.where(held, censoring[:, i], _np.nan))
+    unknown = variable._rest_unknown() if rest else None
+    if unknown is not None and unknown.any():
+        # computed from the limits as though they were values
+        part = variable.components[variable.labels[-1]]
+        values = _np.asarray(part.measurements.values, dtype=float)
+        part.measurements = part._Attribute(
+            variable.coordinates, _np.where(unknown, _np.nan, values))
 
 
 def _labels_and_units(labels, units, rest):
@@ -1361,7 +1369,8 @@ class _PointBased(_SpatialData):
             Which measurements are limits rather than values, a matrix
             shaped like `measurements`: -1 below the number given, +1 above
             it, 0 or missing at it. The `rest` part, made here, is never
-            censored.
+            censored, and is missing wherever another part is: what a
+            limit leaves of the whole is not known.
         """
         labels, per_label = _labels_and_units(labels, units, rest)
 
@@ -1371,6 +1380,10 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = CompositionalVariable(
             name, self, labels, measurements, units=per_label)
+        if measurements is not None:
+            # a store being opened calls this door with labels alone, and
+            # brings the fact with it
+            self.variables[name].rest = bool(rest)
         _set_part_censoring(self.variables[name], censoring, rest)
 
     def add_mass_fraction_variable(
@@ -1415,7 +1428,8 @@ class _PointBased(_SpatialData):
             Which measurements are limits rather than values, a matrix
             shaped like `measurements`: -1 below the number given, +1 above
             it, 0 or missing at it. The `rest` part, made here, is never
-            censored.
+            censored, and is missing wherever another part is: what a
+            limit leaves of the whole is not known.
 
         See Also
         --------
@@ -1429,6 +1443,10 @@ class _PointBased(_SpatialData):
 
         self.variables[name] = MassFractionVariable(
             name, self, labels, measurements, units=per_label)
+        if measurements is not None:
+            # a store being opened calls this door with labels alone, and
+            # brings the fact with it
+            self.variables[name].rest = bool(rest)
         _set_part_censoring(self.variables[name], censoring, rest)
 
     def get_batched_coordinates(self, index=None):
