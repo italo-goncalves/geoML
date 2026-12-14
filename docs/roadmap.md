@@ -309,18 +309,30 @@ and trains under `train_svi` and `train_by_expert`. The weighted form
 may be better served by the Gaussian node of the next item, which would
 make that half of this preset unnecessary.
 
-**S — The conditioned quadrature takes a wide `Linear`'s columns as independent**
-(found 2026-10-31 by the research project; the code read here, the error not
-measured here). `_conditioned_sums` and `_at_input_nodes` place a location's
-quadrature nodes at `mean + sd * nodes`, one standard deviation per parent column
-and independent nodes (`_input_rule`, `_input_nodes`). A `Linear` wider than what
-it reads has correlated columns, so the input's spread is put in directions it
-does not have. The project reports a kernel error of 0.039 at width 4 against
-0.003 at width 0. This is released code and not the taper's: it should reach any
-GP node on a wide `Linear` over an uncertain input. To do: measure a plain GP,
-wide `Linear`, GP network against Monte Carlo over the input's full covariance,
-then decide whether the node takes the columns' covariance (the `Linear` knows
-its weights and what it reads) or a wide `Linear` warns.
+**M — The conditioned quadrature takes a `Linear`'s columns as independent**
+(found 2026-10-31 by the research project, measured 2026-12-14).
+`_conditioned_sums`, `_at_input_nodes` and the expected kernel read a
+location's input as independent columns, one variance each: the moment
+protocol carries `var [n, d]` and no covariance between a location's
+columns. A `Linear` over an uncertain GP output makes its columns
+correlated -- perfectly so when it is wider than what it reads. Measured
+in closed form for the Gaussian kernel at unit range (the full covariance
+`v a a^T` against its diagonal, weights from the `Linear`'s prior, 200
+draws, inducing points around the mean; `docs/benchmarks/wide_linear_kernel.py`):
+
+| width | latent variance | largest error | mean error |
+|---|---|---|---|
+| 1 | any | 0 | 0 |
+| 2 | 0.01 / 0.1 / 0.5 | 0.015 / 0.076 / 0.128 | 0.001 / 0.007 / 0.020 |
+| 4 | 0.01 / 0.1 / 0.5 | 0.021 / 0.123 / 0.197 | 0.001 / 0.011 / 0.027 |
+| 8 | 0.01 / 0.1 / 0.5 | 0.033 / 0.132 / 0.185 | 0.001 / 0.005 / 0.011 |
+
+on a kernel of one, the variance in range² of the reader. The fix is the
+columns' covariance: every linear operation carrying a `d x d` block per
+location beside the variance (as `_Joint.within` carries a support's), the
+quadrature drawing its nodes through its Cholesky, the expected kernel
+taking it whole -- hence M. A warning was not added: it would fire on any
+GP reading a mixing `Linear`, the manual's deep inputs among them.
 
 **L — Spatially varying weights as a Gaussian node (the offset taper)**
 (requested 2026-10-26, planned 2026-10-30, from the research project
