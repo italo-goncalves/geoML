@@ -1905,17 +1905,6 @@ Read it after calibration: the ladder measured 0.86 coverage at nominal
 0.90 on Jura, and a relative error off overconfident intervals flatters the
 deposit by exactly that.
 
-**S — A `Mixture`'s measurement samples bisect over the whole batch**
-(measured 2026-09-09). Rotating the noise nodes per location made the
-mixture quantile's sixty bisections run over `(n_nodes, n, size, n_sim)`
-rather than over `n_nodes` values: 18 s against 0.1 for a 20 000-row batch
-at the defaults on the CPU, 2.6 against 1.7 on the GPU. Only the
-`Mixture` likelihood pays it, only through `predict_measurements`. If it
-matters: bisect once on the unrotated node grid per component and
-interpolate the rotated `u` through the monotone quantile, or halve the
-iteration count (a bracket the width of the widest component reaches
-1e-14 in about fifty).
-
 **S–M — `noise_variance` off an eight-node quadrature for an exponential-
 tailed noise through a convex link** (measured 2026-09-10). The second
 moment `integrated_backward` writes comes off the same eight Gauss–Hermite

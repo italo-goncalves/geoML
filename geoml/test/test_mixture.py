@@ -300,6 +300,34 @@ def test_measurement_nodes_follow_the_mixture_quantile():
         assert abs(node - exact) < 1e-6
 
 
+@pytest.mark.parametrize("family,size", [("laplace", 1),
+                                         ("epsiloninsensitive", 2),
+                                         ("studentt", 2)])
+def test_rotated_nodes_land_on_the_mixture_quantile(family, size):
+    """Under a rotation each node is finished from a grid by Newton steps;
+    it must be where sixty bisections of the whole set put it, within the
+    CDF's own conditioning in the tails."""
+    mix = geoml.likelihood.Mixture(geoml.warping.ZScore(size),
+                                   n_components=2, family=family)
+    shift = np.random.default_rng(0).uniform(size=(50, size, 7))
+    got = mix._measurement_values(32, shift).numpy()
+
+    u = mix._measurement_nodes(32, shift)
+    w = tf.reshape(mix.parameters["weights"].get_value(), [-1, 1, 1, 1, 1])
+    dists = mix._component_distributions()
+    q = tf.stack([d.quantile(u) for d in dists], 0)
+    lo, hi = tf.reduce_min(q, 0), tf.reduce_max(q, 0)
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        below = tf.reduce_sum(
+            tf.stack([d.cdf(mid) for d in dists], 0) * w, 0) < u
+        lo, hi = tf.where(below, mid, lo), tf.where(below, hi, mid)
+    reference = (0.5 * (lo + hi)).numpy()
+
+    assert got.shape == reference.shape
+    np.testing.assert_allclose(got, reference, atol=1e-9, rtol=0)
+
+
 def test_a_robust_zscore_does_not_let_contamination_set_the_scale():
     """`ZScore(size, robust=True)` initializes on a winsorized copy: a
     handful of gross outliers must not inflate the scale everything is

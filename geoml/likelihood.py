@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from scipy.linalg import helmert as _helmert
-from scipy.special import ndtri as _scipy_ndtri
+from scipy.special import ndtr as _scipy_ndtr, ndtri as _scipy_ndtri
 import copy as _copy
 import warnings as _warnings
 from collections.abc import Sequence
@@ -2050,6 +2050,12 @@ def _separate(component, factor):
         parameter.set_value(value)
 
 
+# a mixture's measurement quantile: the grid it is settled on, and the
+# Newton steps that finish each node from it (`Mixture._measurement_values`)
+_QUANTILE_GRID = 257
+_NEWTON_STEPS = 6
+
+
 class Mixture(_ContinuousLikelihood):
     """A likelihood whose noise is a mixture of scales.
 
@@ -2239,36 +2245,79 @@ class Mixture(_ContinuousLikelihood):
         """Equal-share nodes of the full mixture, contamination included.
 
         A fresh measurement can be a bad one, so what a sample would read is
-        described by everything. The mixture quantile has no closed form;
-        sixty bisections of the closed-form CDF settle it to working
-        precision. With a shift the bisection runs over the whole
-        `(n_nodes, n, size, n_sim)` set of a batch rather than over
-        `n_nodes` values, so it costs what the batch is: measured 2.6 s
-        against 1.7 for a 20 000-row batch at the defaults on the GPU, and
-        18 s against 0.1 on the CPU.
+        described by everything. The mixture quantile has no closed form. It
+        is settled once on a fixed grid of `_QUANTILE_GRID` probabilities,
+        evenly spaced in normal score between the nodes' clip limits, by
+        sixty bisections of the closed-form CDF; each node then starts from
+        linear interpolation inside its grid interval and takes
+        `_NEWTON_STEPS` Newton steps, one falling outside the interval
+        replaced by a bisection of it. With a shift the nodes are the whole
+        `(n_nodes, n, size, n_sim)` set of a batch, and bisecting all of it
+        cost 13.6 s for a 20 000-row batch at the defaults on the CPU; the
+        grid and the steps take 2.8, to the same values within the CDF's
+        own conditioning (1e-10 at most, in the tails).
         """
         u = self._measurement_nodes(n_nodes, shift)
         if shift is None:
             u = u[:, :, None]
+        rank = len(u.shape)
         w = self.parameters["weights"].get_value()
-        # one weight per component, broadcast over whatever `u` is shaped
-        w = _tf.reshape(w, [-1] + [1] * len(u.shape))
         distributions = self._component_distributions()
 
-        quantiles = _tf.stack([d.quantile(u) for d in distributions], axis=0)
+        def mixture(x, weights, which):
+            parts = _tf.stack([getattr(d, which)(x) for d in distributions],
+                              axis=0)
+            return _tf.reduce_sum(parts * weights, axis=0)
+
+        # the grid, its ends at the clip limits so every node lies inside
+        z = _np.linspace(_scipy_ndtri(1e-6), -_scipy_ndtri(1e-6),
+                         _QUANTILE_GRID)
+        g = _np.clip(_scipy_ndtr(z), 1e-6, 1 - 1e-6)
+        grid = _tf.constant(_np.tile(g[:, None, None], [1, self.size, 1]))
+        w_grid = _tf.reshape(w, [-1, 1, 1, 1])
+        quantiles = _tf.stack([d.quantile(grid) for d in distributions],
+                              axis=0)
         lo = _tf.reduce_min(quantiles, axis=0)
         hi = _tf.reduce_max(quantiles, axis=0)
-
-        def mixture_cdf(x):
-            parts = _tf.stack([d.cdf(x) for d in distributions], axis=0)
-            return _tf.reduce_sum(parts * w, axis=0)
-
         for _ in range(60):
             mid = 0.5 * (lo + hi)
-            below = mixture_cdf(mid) < u
+            below = mixture(mid, w_grid, "cdf") < grid
             lo = _tf.where(below, mid, lo)
             hi = _tf.where(below, hi, mid)
-        return 0.5 * (lo + hi)
+        # (size, grid): one row of quantiles per column
+        table = _tf.transpose(0.5 * (lo + hi)[:, :, 0])
+
+        # each node's interval, found from its normal score; the column
+        # axis is the second last, brought first to gather by column
+        step = (z[-1] - z[0]) / (_QUANTILE_GRID - 1)
+        j = _tf.clip_by_value(
+            _tf.cast(_tf.floor((_tf.math.ndtri(u) - z[0]) / step), _tf.int32),
+            0, _QUANTILE_GRID - 2)
+        perm = [rank - 2] + [a for a in range(rank) if a != rank - 2]
+        back = list(_np.argsort(perm))
+
+        def by_column(index):
+            flat = _tf.reshape(_tf.transpose(index, perm), [self.size, -1])
+            found = _tf.gather(table, flat, batch_dims=1)
+            return _tf.transpose(
+                _tf.reshape(found, _tf.shape(_tf.transpose(index, perm))),
+                back)
+
+        lo, hi = by_column(j), by_column(j + 1)
+        g = _tf.constant(g)
+        g_lo, g_hi = _tf.gather(g, j), _tf.gather(g, j + 1)
+        x = lo + (u - g_lo) / (g_hi - g_lo) * (hi - lo)
+
+        w = _tf.reshape(w, [-1] + [1] * rank)
+        for _ in range(_NEWTON_STEPS):
+            f = mixture(x, w, "cdf") - u
+            lo = _tf.where(f < 0, x, lo)
+            hi = _tf.where(f < 0, hi, x)
+            newton = x - f / mixture(x, w, "prob")
+            inside = (newton >= lo) & (newton <= hi) \
+                & _tf.math.is_finite(newton)
+            x = _tf.where(inside, newton, 0.5 * (lo + hi))
+        return x
 
     def responsibilities(self, latent_mean: _types.ArrayLike,
                          latent_variance: _types.ArrayLike,

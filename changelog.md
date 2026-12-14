@@ -18,6 +18,12 @@ one warning at the end gives the count, the largest and the remedies
 (`linear_tails=True`, a `MassFractionVariable`). Corta Atalaya's Run 4 had
 blocks at 4e7 % Cu with nothing said. A free-text unit, or none, is not
 checked, compositions are closed already, and no value changes.
+* **A `Mixture`'s measurement samples are five times faster to draw.** The
+mixture quantile was sixty bisections over every rotated node of a batch:
+13.6 s for 20 000 rows at the defaults on the CPU. It is now settled once on
+a grid and each node finished by Newton steps inside its grid interval: 2.8
+s, to the same values within the CDF's own conditioning (1e-10 at most, in
+the tails).
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
