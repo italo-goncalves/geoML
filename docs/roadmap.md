@@ -2144,15 +2144,6 @@ drillhole planning.
 
 ## 4. Data, I/O and interchange
 
-**S — Investigate what `get_contacts` makes of an unlogged interval**
-(asked 2026-09-25). `as_point_data(contacts=True)` makes no contact where
-a class meets an unlogged stretch or a gap, which is what GeoScape's "To
-points" does. `get_contacts` merges runs with two missing values counting
-as one run, so a class meeting an interval logged with no category makes a
-contact with one side empty -- and `as_classification_input` inherits it.
-Whether that is ever wanted, and whether the two should agree, is the
-question; nothing has been measured.
-
 **S — Surface I/O residue.** OBJ/PLY/STL both ways, the vendor formats, and
 any attribute travelling with the geometry. Nothing has demanded them yet.
 

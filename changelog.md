@@ -24,6 +24,13 @@ mixture quantile was sixty bisections over every rotated node of a batch:
 a grid and each node finished by Newton steps inside its grid interval: 2.8
 s, to the same values within the CDF's own conditioning (1e-10 at most, in
 the tails).
+* **`get_contacts` makes no contact against an unlogged interval.** A
+class meeting an interval logged with no category made a contact with one
+side empty, which the model could not score (its indicator summed to a
+half) and `as_classification_input` carried along. Now it makes none there,
+as across a gap, agreeing with `as_point_data(contacts=True)` and
+`contact_graph`; `as_classification_input` works on a log with no contacts
+at all.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

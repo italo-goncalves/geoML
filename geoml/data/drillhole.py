@@ -2481,10 +2481,10 @@ class DrillholeData(_data._SpatialData):
         came from and its depth down it are carried as the metadata columns
         `HOLEID` and `DEPTH`; a contact has no length, so none is recorded.
 
-        An interval logged without a category is a run of its own here, so
-        a class meeting one makes a contact with an empty side;
-        `as_point_data(contacts=True)` makes none there, an unlogged stretch
-        saying nothing about where a class ends.
+        An interval logged without a category, like a gap between
+        intervals, makes no contact: an unlogged stretch says nothing about
+        where a class ends, which is also what `as_point_data(contacts=True)`
+        and `contact_graph` read.
 
         Parameters
         ----------
@@ -2500,10 +2500,12 @@ class DrillholeData(_data._SpatialData):
 
         hole = runs[HOLE].values
         value = runs[column].values
+        logged = ~_pd.isna(value)
         touching = (hole[1:] == hole[:-1]) \
                    & (_np.abs(runs[FROM].values[1:]
                               - runs[TO].values[:-1]) <= _TOL) \
-                   & (value[1:] != value[:-1])
+                   & (value[1:] != value[:-1]) \
+                   & logged[1:] & logged[:-1]
         above = _np.where(touching)[0]
         if len(above) == 0:
             raise _data.NoDataError(f"no contacts found in {column}")
@@ -2621,23 +2623,27 @@ class DrillholeData(_data._SpatialData):
         frame[HOLE] = interior[HOLE].values[keep]
         frame[LENGTH] = interior[TO].values[keep] - interior[FROM].values[keep]
 
-        contacts = self.get_contacts(domain)
-        contact_frame = _pd.DataFrame(_np.asarray(contacts.coordinates),
-                                      columns=["X", "Y", "Z"])
-        # `get_contacts` builds a rock-type variable, which is the one
-        # kind holding the pair of classes a contact lies between
-        contact_variable = _cast("_data.RockTypeVariable",
-                                 contacts.variables[column])
-        contact_frame[column + "_a"] = \
-            contact_variable.measurements_a.to_numpy()
-        contact_frame[column + "_b"] = \
-            contact_variable.measurements_b.to_numpy()
-        contact_frame[HOLE] = contacts.get_metadata(HOLE)
-        # a contact is a point, not an interval — the zero support is the
-        # whole reason it is added
-        contact_frame[LENGTH] = 0.0
-
-        frame = _pd.concat([frame, contact_frame], ignore_index=True)
+        try:
+            contacts = self.get_contacts(domain)
+        except _data.NoDataError:
+            # no class meets another anywhere: the intervals stand alone
+            contacts = None
+        if contacts is not None:
+            contact_frame = _pd.DataFrame(_np.asarray(contacts.coordinates),
+                                          columns=["X", "Y", "Z"])
+            # `get_contacts` builds a rock-type variable, which is the one
+            # kind holding the pair of classes a contact lies between
+            contact_variable = _cast("_data.RockTypeVariable",
+                                     contacts.variables[column])
+            contact_frame[column + "_a"] = \
+                contact_variable.measurements_a.to_numpy()
+            contact_frame[column + "_b"] = \
+                contact_variable.measurements_b.to_numpy()
+            contact_frame[HOLE] = contacts.get_metadata(HOLE)
+            # a contact is a point, not an interval — the zero support is
+            # the whole reason it is added
+            contact_frame[LENGTH] = 0.0
+            frame = _pd.concat([frame, contact_frame], ignore_index=True)
 
         labels = label_order if label_order is not None \
             else _pd.unique(runs[column].dropna())
