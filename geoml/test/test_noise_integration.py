@@ -104,6 +104,8 @@ def test_a_single_component_has_nothing_to_mix():
     assert wp.Rotation(1).elementwise
     assert wp.PCA(1).elementwise
     assert not wp.Rotation(2).elementwise
+    # one column out of two is a mixture of both, not either one's own
+    assert not wp.PCA(2, n_components=1).elementwise
 
 
 # --------------------------------------------------------------------------- #
@@ -697,6 +699,9 @@ def test_the_integral_compiled_inside_a_graph_is_the_eager_one(with_jitter):
 def _rough_chain_likelihood():
     """A mixing chain steep enough for the rule to matter: a rotation
     between two exponentials."""
+    # the rotation's FastICA start draws from the package generator, which
+    # the tests before this one leave in any state
+    geoml.set_seed(11)
     rng = np.random.default_rng(11)
     lik = geoml.likelihood.MultivariateGaussian(
         3, wp.ChainedWarping(wp.Softplus(3), wp.Rotation(3), wp.ZScore(3)))

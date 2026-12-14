@@ -28,6 +28,12 @@ today are thrown away. Status: built on 6 December 2026 for 0.11.0 (stages
 and D7 were agreed on 6 December, D4 and D5 were settled by E2, and D6 and
 D8 are recommendations still to confirm.
 
+Generalized on 13-14 December 2026 for 0.12.0 (branch
+`feat/general-censoring`): detection limits reach `CensoredSimplex` on both
+routes, stochastic EM completes rows behind links that drop directions, and
+the censored likelihood's memory on a GPU fell to a quarter. Results under
+*December 2026*.
+
 ## Why
 
 - **Partly missing rows are dropped.** `VectorVariable.get_measurements`
@@ -157,7 +163,9 @@ its chain where the constraints are boxes:
   value a completion could stand for. The M-step trains `Gaussian` with the
   links after the simplex warping. The simplex warping stays fixed during
   stochastic EM, since its power can be read only off the censored
-  likelihood.
+  likelihood. Since December a part held below or above a detection limit
+  shares the remainder with the parts not assayed, its share kept on its
+  side of the limit, and the links may drop directions (*December 2026*).
 
 **The E-step.** Given the current model, for each row:
 1. Draw the latent `f` at the row from `q(f_n)`, the marginal draws
@@ -549,6 +557,167 @@ the mean). Three seeds each: on E5's correlated data the mean scores
 arm 134.5 against 121.0 (five spreads). The draw stays; the over-coverage
 is the exact route's too (0.96-0.97) and belongs to the data.
 
+## December 2026: limits in `CensoredSimplex`, links that drop directions, memory
+
+Two failures of one GeoScape project on a deposit's assays (reported here as
+*one deposit*; its data stay outside the repository) started this work. A
+minibatch fit with `CensoredSimplex` aborted on a 16 GB GPU, and a fit under
+`ScaledSimplex → PCA(9, 8) → ZScore` was refused, because the completion had
+no law along the direction the PCA drops.
+
+### What was wrong
+
+- **`CensoredSimplex` ignored detection limits.** Its exact route read a
+  part below a limit as not assayed, so "below 0.01" said no more than no
+  assay. Under `train_sem` the codes never reached `SimplexCompletion`, so
+  a censored part was completed as an exact value at its limit. And the
+  rest the door made beside a censored part was computed from the limit as
+  though it were a value.
+- **The memory was padding.** The likelihood took the bent chain of links
+  through a matrix as wide as the composition and as tall as its busiest
+  part. Measured by replaying the fit batch by batch
+  (`docs/benchmarks/svi_memory_replay.py`): 0.258 GiB a row hiding three
+  parts, 7.4 GiB at the heaviest batch, the batch that aborted. Each
+  spline value is now read in its own column: 0.071 GiB a row, 2.8 GiB at
+  the heaviest batch, 14% faster. Chunking the heavy rows was measured
+  too and dropped: the same cost a row at 2.8 times the time.
+- **geoML does not cap the GPU** (Q6 of the plan). A library that did
+  would overrule its caller's limit. The models reference says how to cap
+  it, and GeoScape's runner is to cap it at about 85%, so that a shortage
+  raises instead of killing the process.
+
+### What was built
+
+- **The exact route scores limits.** A part below its limit is a hidden
+  part bounded to the shares under it, keeping its zero face; above, the
+  shares over it, with no zero face. Every face rule takes the bounds, and
+  below plus above make up the part not assayed, to rounding. The rest
+  beside a censored part is missing: a composition records whether its
+  last part is a rest the door made (`rest`).
+- **Stochastic EM completes a censored part on its side.** It shares the
+  remainder with the parts not assayed, and the chains start from shares
+  that respect every limit. Rows with nothing left to share are drawn by
+  exact Gibbs where the links are affine.
+- **Links that drop directions.** A link with fewer outputs than inputs
+  declares `dropped_directions()` and `residual_variance()` (`PCA` and
+  `RobustPCA`; the discarded axes are kept in saves). After a simplex
+  warping, a dropped direction with every part on one side, behind affine
+  links, is pinned exactly: each row moves along its shift onto the plane
+  the link maps back to, which no composition can see. Run 2's
+  `PCA(9, 8)` is that case. Any other dropped direction takes the
+  probabilistic PCA residual. A narrowing link that does not declare what
+  it drops is refused, and `completion_coordinates()` reports where each
+  likelihood completes a row.
+
+### E7: Walker under mixing and low-rank chains
+
+`docs/benchmarks/censored_e7.py`: E4's data, Walker's (V, U) with U
+unmeasured at 195 samples and V censored below its 30th, then 50th,
+percentile. Three seeds, 500 iterations. The chains:
+- `elementwise`: `BoxCox → ZScore`, on the exact route;
+- `mixing`: `BoxCox → RobustPCA → ZScore`;
+- `lowrank`: `BoxCox → PCA(2, 1) → ZScore(1)`, a GP of size 1.
+
+CRPS (mean of three seeds, with their spread):
+
+| limit | arm | rows | U unseen | V censored | grid V | grid U |
+|---|---|---|---|---|---|---|
+| 30th pct | exact route (elementwise) | 470 | 284.6 ± 6.5 | **102.0 ± 0.4** | **93.4 ± 0.4** | 282.0 ± 7.3 |
+| | drop, mixing | 236 | 407.7 ± 19.5 | 351.4 ± 8.0 | 231.8 ± 6.5 | 399.9 ± 17.4 |
+| | substitution, mixing | 275 | 290.6 ± 17.7 | 230.0 ± 8.3 | 167.0 ± 5.7 | 289.7 ± 15.1 |
+| | stochastic EM, mixing | 236 | **166.1 ± 1.5** | 129.2 ± 2.0 | 103.2 ± 0.9 | **182.8 ± 1.5** |
+| | drop, low rank | 236 | 242.7 ± 0.0 | 425.6 ± 3.7 | 283.3 ± 3.5 | 257.6 ± 0.0 |
+| | substitution, low rank | 275 | 228.2 ± 0.2 | 283.8 ± 4.3 | 207.1 ± 4.6 | 242.3 ± 0.2 |
+| | stochastic EM, low rank | 236 | 244.8 ± 0.0 | 119.2 ± 1.7 | 99.2 ± 0.3 | 259.9 ± 0.0 |
+| 50th pct | exact route (elementwise) | 470 | 289.7 ± 5.6 | **122.3 ± 1.7** | **112.5 ± 1.5** | 287.0 ± 5.2 |
+| | drop, mixing | 186 | 554.0 ± 18.2 | 386.0 ± 3.2 | 322.9 ± 3.5 | 543.4 ± 18.3 |
+| | substitution, mixing | 275 | 303.3 ± 9.4 | 177.8 ± 2.1 | 169.9 ± 1.1 | 296.8 ± 8.9 |
+| | stochastic EM, mixing | 186 | **207.1 ± 4.6** | 166.1 ± 2.9 | 149.2 ± 3.1 | **215.5 ± 4.7** |
+| | drop, low rank | 186 | 237.4 ± 0.0 | 535.3 ± 2.2 | 452.8 ± 2.7 | 251.9 ± 0.0 |
+| | substitution, low rank | 275 | 1446.5 ± 36.5 | 167.2 ± 0.1 | 256.1 ± 0.2 | 1425.0 ± 35.5 |
+| | stochastic EM, low rank | 186 | 241.5 ± 0.1 | 179.4 ± 6.0 | 146.5 ± 4.2 | 256.4 ± 0.1 |
+
+- **The gate passes.** Under both chains stochastic EM beats dropping and
+  substitution on V, by a third to two thirds of the CRPS. The mixing
+  rows reproduce E4's to the decimal, so the generalized E-step changed
+  nothing there.
+- **The exact route stays ahead on V** wherever an elementwise chain is
+  enough (D8 stands).
+- **One column cannot carry two variables.** Under the low-rank chain
+  every arm predicts U at 5 to 38 against a truth of 249, with coverage
+  under 0.15. A prediction draws nothing along the dropped direction,
+  which here carries most of U, so U comes back with neither its level
+  nor its spread, and its CRPS is about the spread of the truth.
+- **The direction a PCA keeps is fragile.** In the substitution arm at the
+  50th percentile, the PCA kept U's direction rather than V's. V was then
+  predicted at a constant 25 and U at 2116.
+
+### E8: one deposit, held out by hole
+
+`docs/benchmarks/censored_e8.py`, given the GeoScape exchange folder as an
+argument. 807 rows, 709 assayed, 13 holes. Eight oxides and a rest, five of
+them censored below a laboratory's limit, 0.8% to 14.7% of their entries.
+Four folds of whole holes. Treatments:
+- **drop**: the censored entries removed;
+- **substitute**: half the limit, read as a value;
+- **censor**: the limit and its side, scored as such.
+
+Chains:
+- **exact**: `ScaledSimplex(9) → ZScore(9)`, trained by `train_full(600)`;
+- **low rank**: `ScaledSimplex(9) → PCA(9, 8) → ZScore(8)`, by
+  `train_sem` (six cycles of 100).
+
+Scores: the CRPS of a measurement per oxide over the measured held-out
+entries, and the Brier score of falling below the limit for the censored
+oxides. Means over the four folds:
+
+| arm | rows | s a fit | SiO2 | Al2O3 | FeO_total | CaO | Brier Al2O3 | TiO2 | CaO | MgO | MnO |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| drop, exact | 525 | 1554 | 7.21 | 1.62 | 12.04 | 4.66 | 0.126 | 0.194 | 0.153 | 0.201 | 0.044 |
+| substitute, exact | 532 | 164 | 7.11 | 1.64 | 12.50 | 4.93 | 0.147 | 0.212 | 0.148 | 0.194 | 0.045 |
+| censor, exact | 525 | 1545 | 7.23 | 1.61 | 12.49 | 4.74 | 0.147 | 0.236 | 0.170 | 0.207 | 0.050 |
+| drop, low rank | 532 | 21 | 7.21 | 1.62 | 12.47 | 4.76 | 0.135 | 0.194 | 0.144 | 0.176 | 0.044 |
+| substitute, low rank | 532 | 22 | 7.16 | 1.60 | 12.29 | 4.55 | 0.147 | 0.215 | 0.138 | 0.177 | 0.035 |
+| censor, low rank | 532 | 21 | 7.56 | 1.70 | 12.60 | 4.62 | 0.162 | 0.234 | 0.138 | 0.176 | 0.048 |
+
+(The exact route drops the rows hiding more than three parts, `max_hidden`;
+stochastic EM keeps them.)
+
+- **No treatment wins on this deposit.** The CRPS of every oxide lies
+  within a few percent across the six arms. On the Brier score censoring
+  is a little behind dropping.
+- **The low-rank chain by stochastic EM equals the exact route at a
+  seventieth of its time** (21 s a fit against 26 minutes). This is the
+  fit the project had been refused.
+- **Every arm overpredicts falling below the limit**, 22-56% of the held-out
+  entries per fold against 1-23%, and the cause is the measurement
+  noise, not the treatment. The deposit's assays hold no exact zero. The
+  realizations of the ground are zero in at most 1.4% of draws per oxide
+  (fold 1). The measurement samples are exactly zero 13-50% of the time,
+  SiO2 included, which is never censored. Nearly all the predicted share
+  below the limit is those zeros: the noise is added in the warped space,
+  and the simplex's way back sets any part pushed under its threshold to
+  zero. So E8's Brier scores, and part of every oxide's CRPS, measure this
+  rather than the limits. The share is the same under every treatment, so
+  the comparison between them stands. Filed on the roadmap.
+
+### Limits recorded
+
+- **Along a dropped direction, the spread is fixed.** The probabilistic
+  PCA residual is read off the link when it is initialized and does not
+  train, and a prediction draws nothing along the direction. A variable
+  carried by that direction is predicted without it (E7's U).
+- **Limits the assayed parts rule out.** The unseen parts of a closed row
+  share what the assayed ones leave. Parts above their limits need more
+  than the limits' sum, and parts below theirs, with no part not assayed
+  beside them, can hold no more than theirs; a lone censored part is the
+  number held itself. Such rows' censored parts are read as not assayed,
+  with a warning to curate the data. Reading the other parts as measured
+  with error, so the row need not close exactly, is on the roadmap.
+- **A narrowing link must declare what it drops**, and only the linear
+  ones (`PCA`, `RobustPCA`) do; any other is refused under `train_sem`
+  (Q22).
+
 ## Stages
 
 Each stage gets a commit. The branch is `feat/censored-sem` in its own
@@ -567,6 +736,11 @@ worktree, merged into `claude` when done.
 | 8 | `CensoredSimplex` on the protocol (`stats/censored_sem.py`): mixing links allowed when trained by stochastic EM, `max_hidden` lifted there; **E5** | E5 |
 | 9 | Scores, diagnostics, `histogram`, `predict_measurements` below a limit (D6) | tests per figure and score |
 | 10 | Catalogue: the column, `train_sem` under `fit.train`, and "trains only by `train_sem`" as data (GeoScape #57, #66). Docs: manual chapters 4 (likelihoods) and 9 (drillholes), reference pages, `CONTEXT.md`, `CLAUDE.md`, changelog with the gates' numbers, roadmap closed, the skill | `test_catalogue.py`, `test_skill.py`, the docs build |
+
+The December stages, on `feat/general-censoring`: 0 the glossary; 1 the
+memory replay; 2 the memory fixes; 3 the rest hidden beside a censored
+part; 4 limits on the exact route; 5 limits in stochastic EM; 6 links
+that drop directions; 7 E7 and E8; 8 these records.
 
 ## Decisions for the user
 

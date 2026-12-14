@@ -174,6 +174,71 @@ def test_the_rest_part_and_rows_the_door_blanked_are_never_censored():
     assert parts["Cu"].get_censoring().tolist() == [0, 0, -1, 0]
 
 
+@pytest.mark.parametrize("door", ["add_mass_fraction_variable",
+                                  "add_compositional_variable"])
+def test_the_rest_is_not_known_beside_a_censored_part(door):
+    point = _points(4)
+    measurements = np.array([[10.0, 0.5], [20.0, 0.3],
+                             [5.0, 0.01], [1.0, 2.0]])
+    getattr(point, door)(
+        "M", ["Fe", "Cu"], measurements, units=["%", "%"], rest=True,
+        censoring=np.array([[0, 0], [-1, 0], [0, -1], [0, 0]]))
+    variable = point.variables["M"]
+    assert variable.rest is True
+    rest = variable.components["rest"].measurements.values.to_numpy()
+    # what the limits would leave of the whole is no number
+    np.testing.assert_array_equal(np.isnan(rest), [False, True, True, False])
+    np.testing.assert_allclose(rest[[0, 3]], [0.895, 0.97])  # a fraction
+    values, held = variable.get_measurements()
+    assert held[[0, 3]].all()
+    assert not held[[1, 2], 2].any()
+
+
+def test_a_composition_without_a_made_rest_keeps_its_last_part():
+    point = _points(3)
+    point.add_mass_fraction_variable(
+        "M", ["Fe", "rest"], np.array([[40.0, 60.0], [30.0, 70.0],
+                                       [0.01, 99.99]]),
+        units=["%", "%"], censoring=np.array([[0, 0], [0, 0], [-1, 0]]))
+    variable = point.variables["M"]
+    assert variable.rest is False
+    assert variable.get_measurements()[1].all()
+
+
+def test_the_made_rest_is_known_to_a_subset_and_a_store(tmp_path):
+    point = _points(4)
+    point.add_mass_fraction_variable(
+        "M", ["Fe", "Cu"], np.full((4, 2), 1.0), units=["%", "%"],
+        rest=True, censoring=np.array([[0, 0], [0, -1], [0, 0], [0, 0]]))
+    assert point[[0, 1]].variables["M"].rest is True
+    point.to_zarr(tmp_path / "s.zarr")
+    back = geoml.data.PointData.open(tmp_path / "s.zarr")
+    assert back.variables["M"].rest is True
+    assert np.isnan(back.variables["M"].components["rest"]
+                    .measurements.values.to_numpy()[1])
+
+
+def test_a_store_written_before_the_rule_hides_its_rest(tmp_path):
+    point = _points(4)
+    point.add_mass_fraction_variable(
+        "M", ["Fe", "Cu"], np.full((4, 2), 1.0), units=["%", "%"],
+        rest=True, censoring=np.array([[0, 0], [0, -1], [0, 0], [0, 0]]))
+    path = tmp_path / "s.zarr"
+    point.to_zarr(path)
+    # as an older version wrote it: no fact, and the rest computed from
+    # the limit as though it were a value
+    group = zarr.open_group(str(path), mode="r+")
+    meta = dict(group.attrs["geoml"])
+    del meta["variables"]["M"]["node_attrs"]["rest"]
+    group.attrs["geoml"] = meta
+    group["M/rest/measurements"][1] = 98.0
+
+    variable = geoml.data.PointData.open(path).variables["M"]
+    assert variable.rest is None
+    values, held = variable.get_measurements()
+    np.testing.assert_array_equal(held[:, 2], [1, 0, 1, 1])
+
+
 # --------------------------------------------------------------------------- #
 # aggregate
 # --------------------------------------------------------------------------- #

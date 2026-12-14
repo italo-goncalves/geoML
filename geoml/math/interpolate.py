@@ -881,6 +881,56 @@ class _CubicSpline(object):
     #            + d1 * CubicSpline._h3_d1(x, x1, x2) \
     #            + d2 * CubicSpline._h4_d1(x, x1, x2)
 
+    @staticmethod
+    def _padded(x, y, d):
+        """The knots with one linear segment added at each end, `1e6` long,
+        along the end derivatives: `x_left, x_right, y_left, y_right,
+        d_left, d_right`, each `[N + 1, B]`."""
+        x_left = _tf.concat([x[:1] - 1e6, x], axis=0)
+        x_right = _tf.concat([x, x[-1:] + 1e6], axis=0)
+        y_left = _tf.concat([y[:1] - 1e6 * d[:1], y], axis=0)
+        y_right = _tf.concat([y, y[-1:] + 1e6 * d[-1:]], axis=0)
+        d_left = _tf.concat([d[:1], d], axis=0)
+        d_right = _tf.concat([d, d[-1:]], axis=0)
+        return x_left, x_right, y_left, y_right, d_left, d_right
+
+    def _bracket(self, x, y, values, columns=None, among="x"):
+        """The padded knots on either side of each value -- `x_l, x_r,
+        y_l, y_r, d_l, d_r`, shaped as `values` -- found among the `x` or
+        the `y` knots (`among`).
+
+        `values` is `[M, B]`, column `b` read against knots `[:, b]`; or,
+        with `columns`, of any shape, each value read against the knots of
+        its own column, so values of one column need not be laid out
+        beside the others'."""
+        d = self._get_derivative(x, y)
+        padded = self._padded(x, y, d)
+        bins = _tf.transpose(padded[0] if among == "x" else padded[2],
+                             [1, 0])
+        if columns is None:
+            indices = _tf.searchsorted(bins, _tf.transpose(values, [1, 0]),
+                                       side='right')
+            indices = _tf.maximum(1, indices) - 1
+
+            def take(knots):
+                gathered = _tf.gather(_tf.transpose(knots, [1, 0]), indices,
+                                      batch_dims=1)
+                return _tf.transpose(gathered, [1, 0])
+        else:
+            flat = _tf.reshape(values, [-1])
+            cols = _tf.reshape(_tf.cast(columns, _tf.int32), [-1])
+            # a value's own column's knots: `[E, N + 1]`, read once and gone,
+            # where the gathered segments below are each one number a value
+            indices = _tf.searchsorted(_tf.gather(bins, cols), flat[:, None],
+                                       side='right')[:, 0]
+            at = _tf.stack([cols, _tf.maximum(1, indices) - 1], axis=1)
+
+            def take(knots):
+                return _tf.reshape(
+                    _tf.gather_nd(_tf.transpose(knots, [1, 0]), at),
+                    _tf.shape(values))
+        return [take(knots) for knots in padded]
+
     def _get_derivative(self, x, y):
         with _tf.name_scope("cubic_interpolation_find_derivative"):
             w = x[1:, :] - x[:-1, :]
@@ -894,76 +944,32 @@ class _CubicSpline(object):
             return d
 
 class CubicSpline(_CubicSpline):
-    def interpolate(self, x, y, xnew, grad=False):
+    def interpolate(self, x, y, xnew, grad=False, columns=None):
         """
         Optimized cubic spline interpolation.
 
-        Args:
-            x: [N, B] tensor of knot x-coordinates. Must be sorted.
-            y: [N, B] tensor of knot y-coordinates.
-            xnew: [M, B] tensor of new x-coordinates to interpolate at.
-            grad: bool, if True, returns the derivative dy/dx at xnew.
+        Parameters
+        ----------
+        x
+            `[N, B]` knot x-coordinates, sorted.
+        y
+            `[N, B]` knot y-coordinates.
+        xnew
+            `[M, B]` new x-coordinates to interpolate at; or, with
+            `columns`, of any shape, each value read in its own column.
+        grad
+            If True, returns the derivative dy/dx at `xnew`.
+        columns
+            An integer tensor shaped as `xnew`, or None.
         """
         with _tf.name_scope("cubic_interpolation"):
-            # 1. Get derivatives at knots (unchanged)
-            d = self._get_derivative(x, y)
+            # the knots padded with a linear segment at each end, so that
+            # values beyond them extrapolate along the end derivatives, and
+            # the segment holding each value
+            x_l, x_r, y_l, y_r, d_l, d_r = self._bracket(x, y, xnew,
+                                                         columns)
 
-            # 2. Pad data to handle extrapolation
-            # We pad with a large value (1e6) to ensure searchsorted
-            # works correctly, and extrapolate linearly using the end-point
-            # derivatives.
-            x_left = _tf.concat([x[:1] - 1e6, x], axis=0)
-            x_right = _tf.concat([x, x[-1:] + 1e6], axis=0)
-            y_left = _tf.concat([y[:1] - 1e6 * d[:1], y], axis=0)
-            y_right = _tf.concat([y, y[-1:] + 1e6 * d[-1:]], axis=0)
-            d_left = _tf.concat([d[:1], d], axis=0)
-            d_right = _tf.concat([d, d[-1:]], axis=0)
-
-            # 3. Find intervals using tf.searchsorted (THE KEY OPTIMIZATION)
-            # Transpose inputs to be [B, N] for searchsorted
-            # x_bins: [B, N+1], v_search: [B, M]
-            x_bins = _tf.transpose(x_left, [1, 0])
-            v_search = _tf.transpose(xnew, [1, 0])
-
-            # Find the index 'i' such that x_bins[i-1] <= v_search < x_bins[i]
-            # indices: [B, M]
-            indices = _tf.searchsorted(x_bins, v_search, side='right')
-
-            # We want the 'left' index, so subtract 1
-            # Clamp at 0 to avoid -1 index
-            indices = _tf.maximum(1, indices) - 1
-
-            # 4. Gather data for left/right points (THE 2ND OPTIMIZATION)
-            x_left_T = _tf.transpose(x_left, [1, 0])
-            y_left_T = _tf.transpose(y_left, [1, 0])
-            d_left_T = _tf.transpose(d_left, [1, 0])
-
-            x_right_T = _tf.transpose(x_right, [1, 0])
-            y_right_T = _tf.transpose(y_right, [1, 0])
-            d_right_T = _tf.transpose(d_right, [1, 0])
-
-            # Gather using [B, M] indices from [B, N+1] params.
-            # batch_dims=1 is now correct, as shape[0] (B) matches.
-            # Resulting shapes are [B, M]
-            x_l_T = _tf.gather(x_left_T, indices, batch_dims=1)
-            y_l_T = _tf.gather(y_left_T, indices, batch_dims=1)
-            d_l_T = _tf.gather(d_left_T, indices, batch_dims=1)
-
-            x_r_T = _tf.gather(x_right_T, indices, batch_dims=1)
-            y_r_T = _tf.gather(y_right_T, indices, batch_dims=1)
-            d_r_T = _tf.gather(d_right_T, indices, batch_dims=1)
-
-            # Transpose results from [B, M] back to [M, B]
-            x_l = _tf.transpose(x_l_T, [1, 0])
-            y_l = _tf.transpose(y_l_T, [1, 0])
-            d_l = _tf.transpose(d_l_T, [1, 0])
-
-            x_r = _tf.transpose(x_r_T, [1, 0])
-            y_r = _tf.transpose(y_r_T, [1, 0])
-            d_r = _tf.transpose(d_r_T, [1, 0])
-
-            # 5. Compute polynomial (THE 3RD OPTIMIZATION)
-            # Calculate h and t *once*.
+            # the polynomial, h and t taken once
             h = x_r - x_l
             safe_h = _safe_width(h)
             t = (xnew - x_l) / safe_h
@@ -984,10 +990,10 @@ class CubicSpline(_CubicSpline):
         return ynew
 
     # @_tf.function
-    def interpolate_d1(self, x, y, xnew):
-        return self.interpolate(x, y, xnew, grad=True)
+    def interpolate_d1(self, x, y, xnew, columns=None):
+        return self.interpolate(x, y, xnew, grad=True, columns=columns)
 
-    def invert(self, x, y, ynew, steps=12):
+    def invert(self, x, y, ynew, steps=12, columns=None):
         """
         Solves `interpolate(x, y, t) == ynew` for `t`.
 
@@ -1004,7 +1010,8 @@ class CubicSpline(_CubicSpline):
             Knot coordinates, `[N, B]`, with `x` sorted and `y` monotone in
             it.
         ynew
-            Values to invert, `[M, B]`.
+            Values to invert, `[M, B]`; or, with `columns`, of any shape,
+            each value inverted in its own column.
         steps
             Newton iterations. Each is a Horner pass over values already
             gathered -- no search, no gather -- so the default is generous
@@ -1042,30 +1049,10 @@ class CubicSpline(_CubicSpline):
         differentiating the unrolled iteration would produce.
         """
         with _tf.name_scope("cubic_inversion"):
-            d = self._get_derivative(x, y)
-
             # padded exactly as `interpolate` pads, so the inverse agrees
             # with it on the linear extrapolation segments too
-            x_left = _tf.concat([x[:1] - 1e6, x], axis=0)
-            x_right = _tf.concat([x, x[-1:] + 1e6], axis=0)
-            y_left = _tf.concat([y[:1] - 1e6 * d[:1], y], axis=0)
-            y_right = _tf.concat([y, y[-1:] + 1e6 * d[-1:]], axis=0)
-            d_left = _tf.concat([d[:1], d], axis=0)
-            d_right = _tf.concat([d, d[-1:]], axis=0)
-
-            indices = _tf.searchsorted(
-                _tf.transpose(y_left, [1, 0]), _tf.transpose(ynew, [1, 0]),
-                side='right')
-            indices = _tf.maximum(1, indices) - 1
-
-            def take(padded):
-                gathered = _tf.gather(_tf.transpose(padded, [1, 0]), indices,
-                                      batch_dims=1)
-                return _tf.transpose(gathered, [1, 0])
-
-            x_l, x_r = take(x_left), take(x_right)
-            y_l, y_r = take(y_left), take(y_right)
-            d_l, d_r = take(d_left), take(d_right)
+            x_l, x_r, y_l, y_r, d_l, d_r = self._bracket(
+                x, y, ynew, columns, among="y")
             h = _safe_width(x_r - x_l)
 
             # The Hermite form as monomial coefficients in u = (t - x_l)/h,
@@ -1142,49 +1129,27 @@ class MonotonicRationalQuadraticSpline(MonotonicCubicSpline):
     which Steffen's derivatives guarantee.
     """
 
-    @staticmethod
-    def _padded(x, y, d):
-        """The knots with one linear segment added at each end, exactly as
-        the cubic pads, so the two agree on the extrapolation segments."""
-        x_left = _tf.concat([x[:1] - 1e6, x], axis=0)
-        x_right = _tf.concat([x, x[-1:] + 1e6], axis=0)
-        y_left = _tf.concat([y[:1] - 1e6 * d[:1], y], axis=0)
-        y_right = _tf.concat([y, y[-1:] + 1e6 * d[-1:]], axis=0)
-        d_left = _tf.concat([d[:1], d], axis=0)
-        d_right = _tf.concat([d, d[-1:]], axis=0)
-        return x_left, x_right, y_left, y_right, d_left, d_right
-
-    @staticmethod
-    def _locate(bins, values):
-        """The bracket of each value among the padded knots, `[M, B]`."""
-        indices = _tf.searchsorted(
-            _tf.transpose(bins, [1, 0]), _tf.transpose(values, [1, 0]),
-            side='right')
-        return _tf.maximum(1, indices) - 1
-
-    @staticmethod
-    def _take(padded, indices):
-        gathered = _tf.gather(_tf.transpose(padded, [1, 0]), indices,
-                              batch_dims=1)
-        return _tf.transpose(gathered, [1, 0])
-
-    def interpolate(self, x, y, xnew, grad=False):
+    def interpolate(self, x, y, xnew, grad=False, columns=None):
         """
         Rational-quadratic interpolation.
 
-        Args:
-            x: [N, B] tensor of knot x-coordinates. Must be sorted.
-            y: [N, B] tensor of knot y-coordinates.
-            xnew: [M, B] tensor of new x-coordinates to interpolate at.
-            grad: bool, if True, returns the derivative dy/dx at xnew.
+        Parameters
+        ----------
+        x
+            `[N, B]` knot x-coordinates, sorted.
+        y
+            `[N, B]` knot y-coordinates.
+        xnew
+            `[M, B]` new x-coordinates to interpolate at; or, with
+            `columns`, of any shape, each value read in its own column.
+        grad
+            If True, returns the derivative dy/dx at `xnew`.
+        columns
+            An integer tensor shaped as `xnew`, or None.
         """
         with _tf.name_scope("rational_quadratic_interpolation"):
-            d = self._get_derivative(x, y)
-            x_l, x_r, y_l, y_r, d_l, d_r = self._padded(x, y, d)
-            indices = self._locate(x_l, xnew)
-            x_l, x_r = self._take(x_l, indices), self._take(x_r, indices)
-            y_l, y_r = self._take(y_l, indices), self._take(y_r, indices)
-            d_l, d_r = self._take(d_l, indices), self._take(d_r, indices)
+            x_l, x_r, y_l, y_r, d_l, d_r = self._bracket(x, y, xnew,
+                                                         columns)
 
             h = _safe_width(x_r - x_l)
             rise = y_r - y_l
@@ -1200,7 +1165,7 @@ class MonotonicRationalQuadraticSpline(MonotonicCubicSpline):
             numerator = s * xi ** 2 + d_l * cross
             return y_l + rise * numerator / denominator
 
-    def invert(self, x, y, ynew, steps=None):
+    def invert(self, x, y, ynew, steps=None, columns=None):
         """
         Solves `interpolate(x, y, t) == ynew` for `t`, in closed form.
 
@@ -1218,19 +1183,18 @@ class MonotonicRationalQuadraticSpline(MonotonicCubicSpline):
             Knot coordinates, `[N, B]`, with `x` sorted and `y` monotone in
             it.
         ynew
-            Values to invert, `[M, B]`.
+            Values to invert, `[M, B]`; or, with `columns`, of any shape,
+            each value inverted in its own column.
+        columns
+            Integer tensor shaped as `ynew`, or None.
 
         Returns
         -------
         `t`, shaped like `ynew`.
         """
         with _tf.name_scope("rational_quadratic_inversion"):
-            d = self._get_derivative(x, y)
-            x_l, x_r, y_l, y_r, d_l, d_r = self._padded(x, y, d)
-            indices = self._locate(y_l, ynew)
-            x_l, x_r = self._take(x_l, indices), self._take(x_r, indices)
-            y_l, y_r = self._take(y_l, indices), self._take(y_r, indices)
-            d_l, d_r = self._take(d_l, indices), self._take(d_r, indices)
+            x_l, x_r, y_l, y_r, d_l, d_r = self._bracket(
+                x, y, ynew, columns, among="y")
 
             h = _safe_width(x_r - x_l)
             rise = _safe_width(y_r - y_l)

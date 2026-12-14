@@ -59,10 +59,143 @@ def _apply(links, x):
     return x, log_det
 
 
+def _affine_map(forward, u):
+    """`(W, c)` with ``forward(u)[0] = u W + c``, read off the map at the
+    origin and the unit vectors and verified at the rows `u`; None where
+    the map is not affine there.
+
+    Parameters
+    ----------
+    forward
+        A warping's `forward`, returning the values and the log-determinant.
+    u
+        `(n_rows, d)` points to verify the map at.
+    """
+    u = _np.asarray(u, dtype=float)
+    d = u.shape[1]
+    probe = _np.vstack([_np.zeros([1, d]), _np.eye(d)])
+    z = _np.asarray(forward(_tf.constant(probe, _tf.float64))[0])
+    c = z[0]
+    w = z[1:] - c
+    check = _np.asarray(forward(_tf.constant(u, _tf.float64))[0])
+    scale = 1.0 + _np.max(_np.abs(check))
+    if not _np.all(_np.isfinite(check)) \
+            or _np.max(_np.abs(check - (u @ w + c))) > 1e-8 * scale:
+        return None
+    return w, c
+
+
 def _invert(links, x):
     for link in reversed(links):
         x = link.backward(x)
     return x
+
+
+def _narrowing(links):
+    """The positions of the links with fewer outputs than inputs, refusing
+    one that does not say what it drops."""
+    out = []
+    for i, link in enumerate(links):
+        if link.size_in is None or link.size_out >= link.size_in:
+            continue
+        if link.dropped_directions() is None:
+            raise TypeError(
+                "stochastic EM completes a row through links that keep every "
+                "direction of it or say which they drop (PCA and RobustPCA "
+                "with fewer components); %s maps %d columns to %d and does "
+                "not, so a completion would have no law along what it "
+                "leaves out" % (type(link).__name__, link.size_in,
+                                link.size_out))
+        out.append(i)
+    return out
+
+
+class Discarded:
+    """What the narrowing links of a chain leave out, as standardized
+    coordinates a completion's density holds Gaussian.
+
+    At each narrowing link the row's projections on the directions it drops
+    (`dropped_directions`, about the point a latent zero goes back to) are
+    divided by the spread the data left there: probabilistic PCA's, the
+    mean of the link's `residual_variance` over the directions given one.
+    A completion's log-density adds ``-|q|^2 / 2``, which gives the row a
+    proper law along every direction the links do not see. A direction
+    handled exactly by the caller is named in `exclude` and kept out, the
+    spread along it taken out of the mean.
+
+    Parameters
+    ----------
+    links
+        The links a completed row goes through, in order.
+    exclude
+        `{position: unit direction}` at a narrowing link's input.
+
+    Raises
+    ------
+    TypeError
+        Where a narrowing link does not say what it drops.
+    ValueError
+        Where the data held no spread along what a link drops, and nothing
+        handles it exactly.
+    """
+
+    def __init__(self, links, exclude=None):
+        self.links = list(links)
+        self.terms = {}
+        exclude = exclude or {}
+        for i in _narrowing(self.links):
+            link = self.links[i]
+            dirs = _np.asarray(link.dropped_directions(), dtype=float)
+            var = _np.asarray(link.residual_variance(), dtype=float)
+            origin = _np.asarray(link.backward(
+                _tf.zeros([1, link.size_out], _tf.float64)))[0]
+            if i in exclude:
+                e = _np.asarray(exclude[i], dtype=float)
+                coef = dirs @ e
+                along = float(var @ coef ** 2)
+                rest = dirs - _np.outer(coef, e)
+                _, sv, vt = _np.linalg.svd(rest, full_matrices=False)
+                dirs = vt[sv > 1e-8]
+                total = float(var.sum()) - along
+            else:
+                total = float(var.sum())
+            if len(dirs) == 0:
+                continue
+            sigma2 = total / len(dirs)
+            if not sigma2 > 1e-12:
+                raise ValueError(
+                    "%s(%d, %d) drops %d direction(s) the data held no "
+                    "spread along, so a completion has no law there; ask "
+                    "for fewer components only where the data have rank "
+                    "for it" % (type(link).__name__, link.size_in,
+                                link.size_out, len(dirs)))
+            self.terms[i] = (dirs, origin, _np.sqrt(sigma2))
+
+    @property
+    def width(self):
+        return int(sum(len(t[0]) for t in self.terms.values()))
+
+    def forward(self, x):
+        """Forward through the links: the values, the row log-determinant
+        and the standardized projections `q`, `(n, width)`."""
+        x = _tf.constant(x, _tf.float64) if not _tf.is_tensor(x) else x
+        log_det = _tf.zeros([_tf.shape(x)[0]], _tf.float64)
+        q = []
+        for i, link in enumerate(self.links):
+            if i in self.terms:
+                dirs, origin, sd = self.terms[i]
+                q.append(((_np.asarray(x) - origin) @ dirs.T) / sd)
+            x, ld = link.forward(x)
+            log_det = log_det + ld
+        n = int(_tf.shape(x)[0])
+        q = _np.hstack(q) if q else _np.zeros([n, 0])
+        return _np.asarray(x), _np.asarray(log_det), q
+
+    def augmented(self, x):
+        """The values and the projections side by side, for `_affine_map`:
+        both are affine in the row where the links are."""
+        z, log_det, q = self.forward(x)
+        return _np.hstack([z, q]), log_det
 
 
 class ContinuousCompletion:
@@ -130,19 +263,12 @@ class ContinuousCompletion:
         return _np.clip(start, lower, upper)
 
     def _affine(self, rest, u):
-        """`(W, b)` with `rest(u) = u W + b`, read off the rest at the
-        current rows and verified there; None where the rest is not affine.
+        """`(W, b)` with ``[rest(u), q(u)] = u W + b`` -- the values and
+        the standardized projections on what the rest drops -- read off the
+        rest at the current rows and verified there; None where the rest is
+        not affine.
         """
-        d = u.shape[1]
-        probe = _np.vstack([_np.zeros([1, d]), _np.eye(d)])
-        z = _apply(rest, _tf.constant(probe, _tf.float64))[0].numpy()
-        b = z[0]
-        w = z[1:] - b
-        check = _apply(rest, _tf.constant(u, _tf.float64))[0].numpy()
-        scale = 1.0 + _np.max(_np.abs(check))
-        if _np.max(_np.abs(check - (u @ w + b))) > 1e-8 * scale:
-            return None
-        return w, b
+        return _affine_map(rest.augmented, u)
 
     def _gaussian_noise(self):
         lik = self.likelihood
@@ -164,6 +290,7 @@ class ContinuousCompletion:
             as they were.
         """
         prefix, rest = _links(self.likelihood.warping)
+        rest = Discarded(rest)
         u_held, lower, upper = self._bounds(prefix)
         u = self._start(u_held, lower, upper) if self.u is None \
             else _np.where(self.hidden, self.u, u_held)
@@ -174,6 +301,9 @@ class ContinuousCompletion:
         affine = self._affine(rest, u) if noise is not None else None
         if noise is not None and affine is not None:
             w, b = affine
+            # the projections on what the rest drops are standard normal
+            noise = _np.concatenate([noise, _np.ones(rest.width)])
+            f = _np.hstack([f, _np.zeros([len(f), rest.width])])
             precision = (w / noise[None, :]) @ w.T
             rhs = ((f - b[None, :]) / noise[None, :]) @ w.T
             mean = _np.linalg.solve(precision, rhs.T).T
@@ -193,8 +323,9 @@ class ContinuousCompletion:
         loc = _tf.constant(f[:, :, None], _tf.float64)
 
         def log_density(u):
-            z, log_det = _apply(rest, _tf.constant(u, _tf.float64))
-            density = lik._make_distribution(loc).log_prob(z[:, :, None])
-            return (_tf.reduce_sum(density[:, :, 0], axis=1)
-                    + log_det).numpy()
+            z, log_det, q = rest.forward(u)
+            density = lik._make_distribution(loc).log_prob(
+                _tf.constant(z[:, :, None], _tf.float64))
+            return _tf.reduce_sum(density[:, :, 0], axis=1).numpy() \
+                + log_det - 0.5 * _np.sum(q ** 2, axis=1)
         return log_density

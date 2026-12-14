@@ -1,3 +1,62 @@
+## version 0.12.0
+Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
+directions, and the censored likelihood in a quarter of the GPU memory
+(design record `docs/censoring-and-em.md`, *December 2026*).
+* **`CensoredSimplex` scores detection limits.** A part held below (-1) or
+above (+1) a limit was read as not assayed on the exact route, and completed
+as an exact value at the limit by `train_sem`, whose completion never
+received the codes. On the exact route a censored part is now a hidden part
+bounded to its side of the limit: below keeps its zero face, above has
+none, and the two make up the part not assayed, to rounding. Under
+`train_sem` it shares the remainder with the parts not assayed, its share
+held to its side. A censored part counts toward `max_hidden`. Models
+trained on censored compositions will train to other numbers.
+* **The rest beside a censored part is missing.** The rest the door makes
+-- what the parts leave of the whole -- was computed from a limit as though
+it were a value. A composition records whether its last part is such a rest
+(`rest`, kept by Zarr, subsetting and `aggregate`); a store written before
+this is read by the part's name.
+* **Stochastic EM completes rows behind a link that drops directions**:
+`ScaledSimplex → PCA(9, 8) → ZScore`, which was refused. `PCA` and
+`RobustPCA` with fewer components declare `dropped_directions()` and
+`residual_variance()` and keep their discarded axes in saves. After a
+simplex warping, a dropped direction behind affine links with every part
+on one side is pinned exactly; any other takes the probabilistic PCA
+residual, which does not train. A narrowing link that does not declare what
+it drops is refused. `completion_coordinates()` on a likelihood says where
+stochastic EM draws its rows. On one deposit's assays the `PCA(9, 8)`
+chain by `train_sem` scores as the exact route at a seventieth of its time
+(21 s a fit against 26 minutes).
+* **The censored likelihood reads each spline value in its own column.** It
+padded the bent chain of links to the busiest part's height in a matrix as
+wide as the composition; on one deposit's minibatch fit that was 7.4 GB at
+the heaviest batch, enough to abort the run on a 16 GB card. Now 2.8 GB, a
+quarter of the memory per row hiding three parts, 14% faster.
+`Spline.forward_columns` and `backward_columns` take values of any shape
+with their columns.
+* **`_device_bytes` rounds down to a whole GiB.** It rounded to the nearest
+power of two and read a card's 14.35 GB as 17.2. The models reference says
+how to cap a GPU, which geoML leaves to its caller.
+* **A one-column PCA of several columns is not elementwise.** A prediction
+under `PCA(2, n_components=1)` filed its latent column by component and
+failed.
+* **`train_sem`'s refusal names each variable** and why it has nothing to
+complete.
+* **Limits the assayed parts rule out are read as not assayed, with a
+warning.** The unseen parts of a closed row share what the assayed ones
+leave, and limits can make that impossible: a lone censored part is the
+number held itself, and parts below limits that add up to no more than
+what is left cannot hold it. The exact route read a lone part below its
+limit as assayed and scored one above at the likelihood's floor. Such
+rows' censored parts are now read as not assayed -- a lone one is then
+exactly the number held -- and the model says how many rows to curate.
+* Gates (`docs/benchmarks/censored_e7.py`, `censored_e8.py`): on Walker,
+stochastic EM beats dropping and substitution under a mixing chain and a
+low-rank one (CRPS on the censored V 129 and 119 against 230-426 at the
+30th percentile); on one deposit held out by hole, no treatment of the
+limits wins, and every one overpredicts the share below the limit through
+exact zeros in the measurement samples (roadmap).
+
 ## version 0.11.1
 A logged class read as mass fractions, and a category map holding them to
 their contact graph (GeoScape's requirement 66; `docs/category-maps.md`).
