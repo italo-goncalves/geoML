@@ -379,12 +379,13 @@ so a completion has a density there, and a limit is a bound on them.
 _Avoid_: latent (the Gaussian process's side of the likelihood), warped
 values (the end of the chain)
 
-**Discarded direction**:
+**Dropped direction**:
 A direction of a row that a link narrowing the warping leaves out. One the
 closure of a composition has already removed carries nothing; any other is
 given the spread the link left in it, so a completion along it is still
 drawn from a proper law.
-_Avoid_: null space, dropped component (a component is a part)
+_Avoid_: discarded direction, null space, dropped component (a component
+is a part)
 
 **Exact route**:
 Training that scores a censored entry or a partial row as it is, by the
