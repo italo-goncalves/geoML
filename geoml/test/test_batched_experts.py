@@ -182,6 +182,9 @@ def _deep_model(n_experts=4, propagation="independent"):
         options=geoml.models.GPOptions(
             verbose=False, training_batch_size=100,
             expert_weights="variance",
+            # float64 on a card too, whose float32 products round by the
+            # batch's shape
+            quadrature_precision="float64",
             expert_propagation=propagation,
             # the consensus rule is the marginal rule's; the expected
             # kernel takes the independent one
@@ -236,8 +239,11 @@ def test_concatenated_coordinates_predict_in_slots_as_the_model_does(
     m.predict(a, n_sim=5)
     info = m.predict_by_expert(b, n_sim=5, coverage=1.0)
     assert info["slots"] == 4 and len(info["subsets"]) == 1
+    # to rounding, which near a zero prediction is absolute (6.7e-13 on a
+    # card)
     np.testing.assert_allclose(a.values("v/prediction"),
-                               b.values("v/prediction"), rtol=1e-9)
+                               b.values("v/prediction"), rtol=1e-9,
+                               atol=1e-12)
     np.testing.assert_allclose(a.variables["v"].get_simulations(),
                                b.variables["v"].get_simulations(),
                                rtol=1e-8, atol=1e-10)
@@ -306,6 +312,8 @@ def test_on_a_gpu_the_quadrature_counts_the_experts_a_call_computes(
     subset -- as the quadrature itself does; elsewhere every expert, the
     batches there being unmeasured."""
     from geoml.latent import network as _net
+    # the baseline is the every-expert branch, taken where no GPU is seen
+    monkeypatch.setattr(_net, "_gpu_visible", lambda: False)
     m = _model(deep=True)
     leaf = m.leaves[0]
     with m._propagation():
@@ -550,7 +558,8 @@ def test_measurements_by_expert_are_the_measurements_at_full_coverage():
     np.testing.assert_array_equal(a, b)
     c = m.predict_measurements(target, n_sim=5, n_nodes=4, by_expert=True,
                                expert_options=dict(coverage=1.0))["v"]
-    np.testing.assert_allclose(a, c, rtol=1e-10, atol=1e-12)
+    # to rounding, which on a card reached 2e-11
+    np.testing.assert_allclose(a, c, rtol=1e-10, atol=1e-10)
 
     events = []
     with geoml.progress(events.append):
@@ -568,7 +577,7 @@ def test_measurements_by_expert_are_the_measurements_at_full_coverage():
                                                where=where, by_expert=True):
         seen.append(rows)
         np.testing.assert_allclose(samples["v"], d[rows], rtol=1e-10,
-                                   atol=1e-12)
+                                   atol=1e-10)
     seen = np.concatenate(seen)
     assert sorted(seen.tolist()) == np.flatnonzero(where).tolist()
 

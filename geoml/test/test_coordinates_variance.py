@@ -226,7 +226,7 @@ def test_predict_into_gaussian_data_is_batch_invariant():
     assert np.allclose(one, many, atol=1e-8)
 
 
-def test_variance_handed_to_the_model_is_the_batch_variance():
+def test_variance_handed_to_the_model_is_the_batch_variance(monkeypatch):
     """Each batch must receive its own rows of the variance, not the whole array.
 
     (Whether the network then uses them is a separate matter: a network rooted
@@ -244,6 +244,8 @@ def test_variance_handed_to_the_model_is_the_batch_variance():
 
     model.predict_raw = spy
     model.options.prediction_batch_size = 4
+    # batches of the size asked for: on a card they are measured instead
+    monkeypatch.setattr(geoml.latent.network, "_device_limit", lambda: None)
     model.predict(gauss, n_sim=3)
 
     assert len(seen) == 4                        # 15 points in batches of 4
