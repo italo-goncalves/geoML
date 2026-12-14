@@ -31,6 +31,10 @@ half) and `as_classification_input` carried along. Now it makes none there,
 as across a gap, agreeing with `as_point_data(contacts=True)` and
 `contact_graph`; `as_classification_input` works on a log with no contacts
 at all.
+* **geoh5py 0.14 names a kept duplicate with a suffix.** `to_geoh5(...,
+replace=False)` still keeps both objects; geoh5py 0.14.0 calls the newcomer
+`ore(1)` where 0.13 gave both one name. The docstrings say so and the test
+holds either.
 * **The test suite passes on a GPU.** Eleven tests in seven files assumed
 the CPU's batching, branches or float64 quadrature; each now says what it
 means. A per-component `LinearCombination`'s prediction is not compiled by
