@@ -177,7 +177,6 @@ def _add_likelihoods(diagram, model, sources):
             chains = [(c.warping, c.size) for c in likelihood.components]
         else:
             chains = [(getattr(likelihood, "warping", None), size)]
-        variable = model.data.variables.get(name)
         label = "%s\n%s" % (name, type(likelihood).__name__)
         output = diagram.box(("variable", name), label, "output")
         drawn = set()
@@ -201,10 +200,11 @@ def _add_likelihoods(diagram, model, sources):
                     drawn.add((tail, head))
                 tail, width, both = head, wrapping.size_in, True
 
+            # the values arriving, not the variable's columns: a likelihood
+            # may read a vector variable wider than what it is given -- data,
+            # flags and support ids packed beside the observations
             if (tail, output) not in drawn:
-                diagram.arrow(tail, output,
-                              width if variable is None else variable.length,
-                              both=both)
+                diagram.arrow(tail, output, width, both=both)
                 drawn.add((tail, output))
 
 

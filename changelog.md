@@ -1,3 +1,10 @@
+## version 0.10.21
+* **A diagram's arrow into a variable counts the values that arrive**, as
+every other arrow does, not the variable's columns. A likelihood that reads a
+vector variable wider than what the network gives it -- data, flags and
+support ids packed beside the observations -- was drawn with the variable's
+width (19 for a model given 4 latent values).
+
 ## version 0.10.20
 * **Contact graphs and category maps** (experimental; design record
 `docs/category-maps.md`). `data.ContactGraph` says which categories touch:
