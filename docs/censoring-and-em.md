@@ -600,7 +600,7 @@ no law along the direction the PCA drops.
   exact Gibbs where the links are affine.
 - **Links that drop directions.** A link with fewer outputs than inputs
   declares `dropped_directions()` and `residual_variance()` (`PCA` and
-  `RobustPCA`; the discarded axes are kept in saves). After a simplex
+  `RobustPCA`; the dropped axes are kept in saves). After a simplex
   warping, a dropped direction with every part on one side, behind affine
   links, is pinned exactly: each row moves along its shift onto the plane
   the link maps back to, which no composition can see. Run 2's

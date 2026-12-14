@@ -53,7 +53,7 @@ crosses with every part on one side, behind affine links, is pinned -- `w`
 is moved along its shift onto the plane the link goes back to, which no
 composition sees, and a row solving for its shift is held to it by a
 standard normal on how far it is moved; any other is given the spread the
-data left along it (`geoml.stats.completion.Discarded`). A row with
+data left along it (`geoml.stats.completion.Dropped`). A row with
 `R > 0` is sampled by Metropolis-within-Gibbs (`geoml.stats.mcmc`). Design
 record
 `docs/censoring-and-em.md`, stage 8.
@@ -324,7 +324,7 @@ class SimplexCompletion:
             self.state = self._start(power, f)
         lower, upper = self._bounds(power)
         self.state = _np.clip(self.state, lower, upper)
-        discarded, pin = self._discarded(self.rows_of(self.state, power)[0])
+        dropped, pin = self._dropped(self.rows_of(self.state, power)[0])
         hidden = self.hidden
         if pin is not None:
             # the shift of a row with nothing left to share moves neither
@@ -334,23 +334,23 @@ class SimplexCompletion:
         fixed = ~self.free
         if fixed.any():
             affine = _completion._affine_map(
-                lambda w: discarded.augmented(self._pinned(w, pin)[0]),
+                lambda w: dropped.augmented(self._pinned(w, pin)[0]),
                 self.rows_of(self.state, power)[0])
             if affine is not None:
                 self.state[fixed] = self._gibbs(
-                    power, affine, discarded.width, f[fixed], lower[fixed],
+                    power, affine, dropped.width, f[fixed], lower[fixed],
                     upper[fixed], hidden[fixed], fixed, rng, sweeps)
                 hidden = hidden & self.free[:, None]
         if hidden.any():
             self.state, self.step, self.rate = \
                 _mcmc.metropolis_within_gibbs(
-                    self.state, self._log_density(power, f, discarded, pin),
+                    self.state, self._log_density(power, f, dropped, pin),
                     lower, upper, hidden, rng, step=self.step,
                     sweeps=sweeps)
         return self._pinned(self.rows_of(self.state, power)[0], pin)[0]
 
-    def _discarded(self, w):
-        """What the links leave out: their `Discarded` terms and, where the
+    def _dropped(self, w):
+        """What the links leave out: their `Dropped` terms and, where the
         first link narrowing the row drops a direction the shift of the
         latent row crosses, that direction pinned exactly -- `(n, kappa)`,
         the plane ``n . w = kappa`` the row is moved onto along its shift,
@@ -360,7 +360,7 @@ class SimplexCompletion:
         links = list(self.likelihood._links)
         narrowing = _completion._narrowing(links)
         if not narrowing:
-            return _completion.Discarded(links), None
+            return _completion.Dropped(links), None
         i = narrowing[0]
         link = links[i]
         pre = links[:i]
@@ -384,7 +384,7 @@ class SimplexCompletion:
                 origin = _np.asarray(link.backward(
                     _tf.zeros([1, link.size_out], _tf.float64)))[0]
                 kappa = float(e @ (origin - c))
-                return _completion.Discarded(links, exclude={i: e}), \
+                return _completion.Dropped(links, exclude={i: e}), \
                     (n, kappa)
             reason = "the direction it drops nearest a shift of the " \
                      "latent row has components of both signs"
@@ -396,7 +396,7 @@ class SimplexCompletion:
                 "it, not exactly" % (type(link).__name__, link.size_in,
                                      link.size_out, reason))
             self._warned = True
-        return _completion.Discarded(links), None
+        return _completion.Dropped(links), None
 
     @staticmethod
     def _pinned(w, pin):
@@ -444,7 +444,7 @@ class SimplexCompletion:
         s[:, 1:] = _np.where(positive, 0.0, s[:, 1:])
         return s
 
-    def _log_density(self, power, f, discarded, pin):
+    def _log_density(self, power, f, dropped, pin):
         lik = self.likelihood
         noise = _np.asarray(lik.parameters["noise"].get_value().numpy(),
                             dtype=float).ravel()
@@ -456,7 +456,7 @@ class SimplexCompletion:
                               over="ignore"):
                 w, log_jac = self.rows_of(state, power)
                 w, moved = self._pinned(w, pin)
-                z, log_det, q = discarded.forward(w)
+                z, log_det, q = dropped.forward(w)
                 out = -0.5 * (((z - f) ** 2) / noise[None, :]).sum(axis=1) \
                     + log_det + log_jac - 0.5 * (q ** 2).sum(axis=1)
                 # a row solving for its shift moves along it freely, the

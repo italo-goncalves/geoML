@@ -2136,7 +2136,7 @@ so this measures the size of the bias, not performance on real data.
 Recommendation: once zeros are allowed, the censored likelihood replaces
 the current score for this warping, with the noise family chosen inside
 it. Without zeros it reduces to the current Gaussian score with the
-discarded direction removed (see the latent-score item above).
+dropped direction removed (see the latent-score item above).
 
 **S — Prior art for the censored likelihood (novelty check, 2026-11-19).**
 Cite this before any docstring or paper describes the likelihood as new.

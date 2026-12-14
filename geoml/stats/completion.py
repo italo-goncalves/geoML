@@ -110,7 +110,7 @@ def _narrowing(links):
     return out
 
 
-class Discarded:
+class Dropped:
     """What the narrowing links of a chain leave out, as standardized
     coordinates a completion's density holds Gaussian.
 
@@ -290,7 +290,7 @@ class ContinuousCompletion:
             as they were.
         """
         prefix, rest = _links(self.likelihood.warping)
-        rest = Discarded(rest)
+        rest = Dropped(rest)
         u_held, lower, upper = self._bounds(prefix)
         u = self._start(u_held, lower, upper) if self.u is None \
             else _np.where(self.hidden, self.u, u_held)

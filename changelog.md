@@ -19,7 +19,7 @@ this is read by the part's name.
 * **Stochastic EM completes rows behind a link that drops directions**:
 `ScaledSimplex → PCA(9, 8) → ZScore`, which was refused. `PCA` and
 `RobustPCA` with fewer components declare `dropped_directions()` and
-`residual_variance()` and keep their discarded axes in saves. After a
+`residual_variance()` and keep their dropped axes in saves. After a
 simplex warping, a dropped direction behind affine links with every part
 on one side is pinned exactly; any other takes the probabilistic PCA
 residual, which does not train. A narrowing link that does not declare what

@@ -2087,7 +2087,7 @@ class PCA(_Warping):
     # set by `initialize` and kept by a save: a robust estimate is a random
     # search, and either estimate on other data is another basis than the
     # one the links after it were trained on
-    # the discarded axes since 0.12.0, for stochastic EM; an older save
+    # the dropped axes since 0.12.0, for stochastic EM; an older save
     # takes them from the fit the rebuild makes, `dropped_directions`
     # keeping them orthogonal to the restored axes
     _SAVED_STATE = ("mean", "eigvals", "eigvecs", "dropped_eigvals",

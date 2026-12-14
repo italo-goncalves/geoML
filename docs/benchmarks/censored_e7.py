@@ -23,7 +23,7 @@ percentile (E4's data at E1's limits). Three chains:
 - `elementwise`: `BoxCox -> ZScore`, scored exactly (the reference);
 - `mixing`: `BoxCox -> RobustPCA -> ZScore`;
 - `lowrank`: `BoxCox -> PCA(2, 1) -> ZScore(1)`, one latent column, the
-  discarded direction completed from the variance the data left there.
+  dropped direction completed from the variance the data left there.
 
 Under the last two the arms are `drop` (the rows a mixing link cannot
 score are left out), `substitution` (the censored V at half its limit,

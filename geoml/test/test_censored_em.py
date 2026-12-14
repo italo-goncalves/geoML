@@ -164,7 +164,7 @@ def test_a_missing_component_behind_a_narrowing_pca_is_the_ppca_conditional():
 
 
 def test_a_narrowing_link_that_says_nothing_of_what_it_drops_is_refused():
-    from geoml.stats.completion import Discarded
+    from geoml.stats.completion import Dropped
 
     class Narrowing(wp.Identity):
         def __init__(self):
@@ -172,7 +172,7 @@ def test_a_narrowing_link_that_says_nothing_of_what_it_drops_is_refused():
             self._size_out = 2
 
     with pytest.raises(TypeError, match="does not"):
-        Discarded([Narrowing()])
+        Dropped([Narrowing()])
 
 
 # --------------------------------------------------------------------------- #
