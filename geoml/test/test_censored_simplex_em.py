@@ -389,7 +389,12 @@ def test_forced_stochastic_em_completes_a_limit_on_its_side():
     model = _model([wp.ZScore(D)])
     variable = model.data.variables["m"]
     held = variable.components["c"].measurements.values
-    rows = np.flatnonzero(np.nan_to_num(held) > 0.01)[:10]
+    # rows missing another part: in a closed row with nothing else unseen
+    # the part is what the others leave, its own value, and a limit below
+    # it cannot be met
+    other = variable.components["b"].measurements.values
+    rows = np.flatnonzero((np.nan_to_num(held) > 0.01) & np.isnan(other))
+    assert len(rows) >= 3
     codes = np.zeros(len(held))
     codes[rows] = -1
     variable.components["c"].set_censoring(codes)
