@@ -31,6 +31,15 @@ half) and `as_classification_input` carried along. Now it makes none there,
 as across a gap, agreeing with `as_point_data(contacts=True)` and
 `contact_graph`; `as_classification_input` works on a log with no contacts
 at all.
+* **The test suite passes on a GPU.** Eleven tests in seven files assumed
+the CPU's batching, branches or float64 quadrature; each now says what it
+means. A per-component `LinearCombination`'s prediction is not compiled by
+XLA on a card in finite time, which is on the roadmap.
+* **Roadmap.** Closed entries moved to `docs/roadmap-archive.md` under a
+Done section; a reader's whitened prior and the quadrature under a mixing
+`Linear` measured (`docs/benchmarks/whitened_prior.py`,
+`wide_linear_kernel.py`) and resized to M; the XLA walk refusal not
+reproduced on 0.12.0.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
