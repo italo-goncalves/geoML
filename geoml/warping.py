@@ -241,11 +241,45 @@ class _Warping(_gpr.Parametric):
     def elementwise(self):
         """Whether this warping acts on each component on its own.
 
-        With a single component there is nothing to mix, so a rotation is a
-        sign and a one-component PCA is a scale.
+        With a single component on both sides there is nothing to mix, so a
+        rotation is a sign and a one-component PCA is a scale. A projection
+        to one column still reads several.
         """
-        return not self._mixes or self.size_out == 1
+        return not self._mixes or (self.size_in == 1 and self.size_out == 1)
 
+    def dropped_directions(self):
+        """
+        The directions of its input a narrowing warping leaves out.
+
+        None for a warping that keeps every direction. A warping with
+        fewer outputs than inputs that is linear declares them, so that
+        stochastic EM can give a row a proper law along them; a narrowing
+        warping that does not is refused there.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            `(size_in - size_out, size_in)`, one unit direction a row, at
+            the point `backward` puts a latent zero at.
+
+        See Also
+        --------
+        residual_variance : the spread the data left along each.
+        """
+        return None
+
+    def residual_variance(self):
+        """
+        The variance the data it was initialized on held along each of its
+        `dropped_directions`, or None for a warping that keeps every
+        direction.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            `(size_in - size_out,)`.
+        """
+        return None
 
     def refresh(self):
         """
@@ -443,57 +477,93 @@ class Spline(_Warping):
         warped_coordinates = 10 * warped_coordinates - 5
         return warped_coordinates
     
-    def _limits(self):
-        """The data's smallest and largest values, or None."""
+    def _limits(self, columns=None):
+        """The data's smallest and largest values, or None: `[1, size]`,
+        or with `columns`, each value's own column's, shaped as
+        `columns`."""
         if not self.linear_tails or self.upper is None:
             return None
-        return (_tf.cast(_tf.reshape(self.lower, [1, -1]), _tf.float64),
-                _tf.cast(_tf.reshape(self.upper, [1, -1]), _tf.float64))
+        lower = _tf.cast(_tf.reshape(self.lower, [1, -1]), _tf.float64)
+        upper = _tf.cast(_tf.reshape(self.upper, [1, -1]), _tf.float64)
+        if columns is not None:
+            lower = _tf.gather(lower[0], columns)
+            upper = _tf.gather(upper[0], columns)
+        return lower, upper
 
-    def forward(self, x):
+    def _knots(self):
         warped_coordinates = _tf.stack(
             [self._get_warped_coordinates(i) for i in range(self.size_in)],
             axis=1
         )
-        limits = self._limits()
-        # beyond the data the spline is read at the limit and continued
-        # along its tangent there: value and derivative both continuous
-        x_in = x if limits is None \
-            else _tf.clip_by_value(x, limits[0], limits[1])
-        x_warp = self.spline.interpolate(self.x_original, warped_coordinates,
-                                         x_in)
-        xd = self.spline.interpolate_d1(self.x_original, warped_coordinates,
-                                        x_in)
-        if limits is not None:
-            x_warp = x_warp + xd * (x - x_in)
+        return self.x_original, warped_coordinates
+
+    def forward(self, x):
+        x_warp, xd = self._forward_on(x)
         log_det = _tf.reduce_sum(_tf.math.log(xd), axis=1)
 
         return x_warp, log_det
 
+    def forward_columns(self, x, columns):
+        """Each value of `x` through its own column's map: the value and
+        the slope there, shaped as `x`, of any shape, `columns` naming
+        each value's column. Each column of the warping is a map of its
+        own, so the values of one need not be laid out beside the
+        others'."""
+        return self._forward_on(x, columns)
+
+    def backward_columns(self, x, columns):
+        """`backward` for each value of `x` in its own column, as
+        `forward_columns` reads it."""
+        return self._backward_on(x, columns)
+
+    def _forward_on(self, x, columns=None):
+        """The value and the slope, `x` as `forward` takes it or, with
+        `columns`, as `forward_columns` does."""
+        x_original, warped_coordinates = self._knots()
+        limits = self._limits(columns)
+        # beyond the data the spline is read at the limit and continued
+        # along its tangent there: value and derivative both continuous
+        x_in = x if limits is None \
+            else _tf.clip_by_value(x, limits[0], limits[1])
+        x_warp = self.spline.interpolate(x_original, warped_coordinates,
+                                         x_in, columns=columns)
+        xd = self.spline.interpolate_d1(x_original, warped_coordinates,
+                                        x_in, columns=columns)
+        if limits is not None:
+            x_warp = x_warp + xd * (x - x_in)
+        return x_warp, xd
+
     def backward(self, x):
-        warped_coordinates = _tf.stack(
-            [self._get_warped_coordinates(i) for i in range(self.size_in)],
-            axis=1
-        )
-        limits = self._limits()
+        return self._backward_on(x)
+
+    def _backward_on(self, x, columns=None):
+        x_original, warped_coordinates = self._knots()
+        limits = self._limits(columns)
         if limits is not None:
             # the limits' images, between which the spline is inverted and
             # beyond which the tangent is
-            ends = self.spline.interpolate(
-                self.x_original, warped_coordinates,
-                _tf.concat(limits, axis=0))
-            x_in = _tf.clip_by_value(x, ends[:1], ends[1:])
+            if columns is None:
+                ends = self.spline.interpolate(
+                    x_original, warped_coordinates,
+                    _tf.concat(limits, axis=0))
+                ends = ends[:1], ends[1:]
+            else:
+                ends = [self.spline.interpolate(
+                    x_original, warped_coordinates, limit, columns=columns)
+                    for limit in limits]
+            x_in = _tf.clip_by_value(x, ends[0], ends[1])
         else:
             x_in = x
         # solved rather than approximated: interpolating the knots the
         # other way round meets `forward` at the knots and parts between
         # them, which used to leave `forward(backward(y))` a tenth of a
         # standard deviation from `y`
-        x_back = self.spline.invert(self.x_original, warped_coordinates, x_in)
+        x_back = self.spline.invert(x_original, warped_coordinates, x_in,
+                                    columns=columns)
         if limits is not None:
             x_back = _tf.clip_by_value(x_back, limits[0], limits[1])
             slope = self.spline.interpolate_d1(
-                self.x_original, warped_coordinates, x_back)
+                x_original, warped_coordinates, x_back, columns=columns)
             x_back = x_back + (x - x_in) / slope
         return x_back
 
@@ -2017,7 +2087,11 @@ class PCA(_Warping):
     # set by `initialize` and kept by a save: a robust estimate is a random
     # search, and either estimate on other data is another basis than the
     # one the links after it were trained on
-    _SAVED_STATE = ("mean", "eigvals", "eigvecs")
+    # the dropped axes since 0.12.0, for stochastic EM; an older save
+    # takes them from the fit the rebuild makes, `dropped_directions`
+    # keeping them orthogonal to the restored axes
+    _SAVED_STATE = ("mean", "eigvals", "eigvecs", "dropped_eigvals",
+                    "dropped_eigvecs")
 
     def __init__(self, n_dim, n_components=None):
         super().__init__()
@@ -2029,6 +2103,8 @@ class PCA(_Warping):
         self.mean = None
         self.eigvals = None
         self.eigvecs = None
+        self.dropped_eigvals = None
+        self.dropped_eigvecs = None
 
     def forward(self, x):
         x = x - self.mean
@@ -2077,6 +2153,29 @@ class PCA(_Warping):
                    rank))
         self.eigvals = _tf.constant(vals[None, :self.size_out], _tf.float64)
         self.eigvecs = _tf.constant(vecs[:, :self.size_out], _tf.float64)
+        # what a projection leaves out; a rank-deficient direction's
+        # rounding-level eigenvalue is read as none at all. Nothing for a
+        # square one, which a save could not hold as an empty array
+        if self.size_out < self.size_in:
+            self.dropped_eigvals = _np.maximum(vals[self.size_out:], 0.0)
+            self.dropped_eigvecs = vecs[:, self.size_out:].copy()
+
+    def dropped_directions(self):
+        if self.size_out == self.size_in:
+            return None
+        vecs = _np.asarray(self.dropped_eigvecs, dtype=float)
+        kept = _np.asarray(self.eigvecs, dtype=float)
+        # a save made before they were kept took them from the rebuilt fit,
+        # which a robust estimate does not repeat: held orthogonal to the
+        # axes restored
+        vecs = vecs - kept @ (kept.T @ vecs)
+        vecs, _ = _np.linalg.qr(vecs)
+        return vecs.T
+
+    def residual_variance(self):
+        if self.size_out == self.size_in:
+            return None
+        return _np.asarray(self.dropped_eigvals, dtype=float).ravel()
 
     def initialize(self, x, weights=None):
         _check_domain(self, x)

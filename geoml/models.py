@@ -301,7 +301,7 @@ class GPOptions(_ModelOptions):
             backward pass, which keeps one chunk alive at a time. `None`
             (the default for a new model) takes a fifth of the device's
             memory -- the GPU's where TensorFlow sees one, else the host's,
-            rounded to a power of two -- divided among the GP nodes that
+            rounded down to a whole GiB -- divided among the GP nodes that
             take the quadrature, and never more than 2e9; a model saved
             before 0.9.7 keeps 2e9. The capacity rather than the memory
             free at the time, so that a model chunks, and so rounds, the
@@ -2014,7 +2014,7 @@ class VGPNetwork(_GPModel):
                     f"leaves them out{_completed_by_sem(lik)}")
                 h_v = _np.where(c_v != 0, 0.0, h_v)
                 c_v = _np.zeros_like(c_v)
-            y_v, h_v = _whole_rows(v, lik, y_v, h_v)
+            y_v, h_v, c_v = _whole_rows(v, lik, y_v, h_v, c_v)
             held = h_v == 1.0
             partial = _np.any(held, axis=1) & ~_np.all(held, axis=1)
             columns = lik._scores_censoring() \
@@ -2214,7 +2214,7 @@ class VGPNetwork(_GPModel):
         targets = state.targets
         if not targets:
             self._sem = None
-            raise ValueError("no variable has entries to complete")
+            raise ValueError(self._nothing_to_complete(force))
         if state.last is not None:
             # the previous call left the average in place; the chain goes on
             # from the last cycle
@@ -2317,6 +2317,23 @@ class VGPNetwork(_GPModel):
                 targets.append((i, slice(offsets[i], offsets[i + 1]),
                                 states))
         return targets
+
+    def _nothing_to_complete(self, force):
+        """Why `train_sem` found no entry to complete, variable by
+        variable."""
+        reasons = []
+        for v, lik in zip(self.variables, self.likelihoods):
+            name = type(lik).__name__
+            if not lik._EM_COMPLETES:
+                reasons.append("%r: %s does not complete rows" % (v, name))
+            elif lik.em_exact() and not force:
+                reasons.append(
+                    "%r: %s already scores its censored entries and partial "
+                    "rows exactly, so train_full or train_svi trains it "
+                    "(force=True completes them anyway)" % (v, name))
+            else:
+                reasons.append("%r holds no censored or missing entry" % v)
+        return "train_sem has nothing to complete -- " + "; ".join(reasons)
 
     def _sem_e_step(self, targets, positions, n_imp, sweeps, rng):
         """One E-step: latent draws at the completed rows, then their
@@ -5496,9 +5513,9 @@ def _completed_by_sem(likelihood):
     return " -- train_sem completes them instead"
 
 
-def _whole_rows(name, likelihood, y, has_value):
-    """`y` and `has_value` with every row `likelihood` cannot score left
-    out.
+def _whole_rows(name, likelihood, y, has_value, censoring):
+    """`y`, `has_value` and `censoring` with every row `likelihood` cannot
+    score left out.
 
     A vector variable and a `MassFractionVariable` hand over rows holding
     some of their components and not others. A likelihood that weighs a row
@@ -5509,16 +5526,32 @@ def _whole_rows(name, likelihood, y, has_value):
     count is reported.
     """
     held = _np.asarray(has_value) == 1.0
-    left = _np.any(held, axis=1) & ~likelihood._scored_rows(has_value)
+    contradicted = likelihood._contradicted_rows(y, has_value, censoring)
+    if contradicted is not None and contradicted.any():
+        warnings.warn(
+            f"Variable {name!r}: {int(contradicted.sum())} row(s) hold "
+            f"censored parts whose limits the assayed parts rule out: the "
+            f"unseen parts of a closed row share what the others leave, and "
+            f"no shares on the limits' sides add up to it (a lone censored "
+            f"part is the number held itself). Their censored parts are "
+            f"read as not assayed. Curate these rows before modelling: check "
+            f"the codes and limits, or give the composition a rest the "
+            f"limits can share with (rest=True)")
+        entries = contradicted[:, None] & (_np.asarray(censoring) != 0)
+        y = _np.where(entries, 1.0, y)
+        has_value = _np.where(entries, 0.0, has_value)
+        censoring = _np.where(entries, 0.0, censoring)
+    left = _np.any(held, axis=1) \
+        & ~likelihood._scored_rows(has_value, censoring)
     if not left.any():
-        return y, has_value
+        return y, has_value, censoring
     warnings.warn(
         f"Variable {name!r}: {int(left.sum())} row(s) cannot be scored by "
         f"{type(likelihood).__name__}, as {likelihood._unscored()}; the "
         f"model leaves them out{_completed_by_sem(likelihood)}")
     y = _np.where(left[:, None], 1.0, y)
     has_value = _np.where(left[:, None], 0.0, has_value)
-    return y, has_value
+    return y, has_value, _np.where(left[:, None], 0.0, censoring)
 
 
 def _data_column(likelihood, error, variable):

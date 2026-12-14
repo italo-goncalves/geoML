@@ -55,14 +55,16 @@ def _links(kind, size=D):
         wp.SinhArcsinh(size, skewness=0.4, tailweight=1.3), wp.ZScore(size))
 
 
-def _ours(rows, observed, f, alpha, kind, rule=None, sd=SD, scale=SCALE):
+def _ours(rows, observed, f, alpha, kind, rule=None, sd=SD, scale=SCALE,
+          censoring=None):
     simplex = _simplex(alpha, len(scale), scale)
     links = _links(kind, len(scale))
     out, _ = cs.log_likelihood(
         tf.constant(rows, tf.float64), tf.constant(observed),
         tf.constant(f, tf.float64), tf.constant(sd, tf.float64),
         cs.Simplex(simplex), cs.Links(links, len(scale)),
-        rule or cs.Rule())
+        rule or cs.Rule(), censoring=None if censoring is None
+        else tf.constant(censoring, tf.float64))
     return out.numpy()
 
 
@@ -321,6 +323,149 @@ def test_four_hidden_parts_are_the_completions_integrated():
     assert ours == pytest.approx(reference, abs=2e-2)
 
 
+# --------------------------------------------------------------------------- #
+# detection limits: a censored part hidden, on its side of its limit
+# --------------------------------------------------------------------------- #
+def _interval(a, b, n=400):
+    """`_segment` on (a, b); no nodes where the interval is empty."""
+    if b <= a:
+        return np.zeros(0), np.zeros(0)
+    x, w = _segment(b - a, n)
+    return a + x, w
+
+
+def _reference_limits(row, codes, f, alpha, kind, sd=SD, scale=SCALE):
+    """The density of a row's measured parts: every completion of the
+    hidden ones -- missing, or censored at the limit `row` holds -- that
+    keeps each censored part on its side, integrated face by face; at most
+    three hidden parts."""
+    hidden = np.isnan(row) | (codes != 0)
+    cols = list(np.where(hidden)[0])
+    m = len(cols)
+    lower = np.where(codes > 0, row, 0.0)[cols]
+    upper = np.where(codes < 0, row, np.inf)[cols]
+    base = np.where(hidden, 0.0, row)
+    R = 1 - base.sum()
+
+    def completed(values):
+        rows = np.tile(base, (len(values), 1))
+        rows[:, cols] = values
+        return np.exp(_reference_many(rows, f, alpha, kind, sd, scale))
+
+    def pair(face, left):
+        """Nodes and weights of two positive parts sharing `left`."""
+        i, j = face
+        a = max(lower[i], left - upper[j])
+        b = min(upper[i], left - lower[j])
+        x, w = _interval(a, b)
+        values = np.zeros((len(x), m))
+        values[:, i], values[:, j] = x, left - x
+        return values, w
+
+    total = 0.0
+    for q in range(1, m + 1):
+        for face in itertools.combinations(range(m), q):
+            zero = [p for p in range(m) if p not in face]
+            if any(lower[p] > 0 for p in zero):
+                continue
+            if q == 1:
+                p = face[0]
+                if lower[p] < R < upper[p]:
+                    values = np.zeros((1, m))
+                    values[0, p] = R
+                    total += completed(values)[0]
+                continue
+            if q == 2:
+                values, w = pair(face, R)
+                total += np.sum(w * completed(values)) if len(w) else 0.0
+                continue
+            first, rest = face[0], face[1:]
+            u, wu = _interval(lower[first], min(upper[first], R), 120)
+            for ui, wi in zip(u, wu):
+                values, w = pair(rest, R - ui)
+                if len(w):
+                    values[:, first] = ui
+                    total += wi * np.sum(w * completed(values))
+    return np.log(total)
+
+
+LIMITS = [
+    # one part below its limit beside one not assayed
+    (np.array([0.3, 0.05, np.nan]), np.array([0, -1, 0])),
+    # one above it
+    (np.array([0.3, 0.1, np.nan]), np.array([0, 1, 0])),
+    # two below, the limits cutting into one another's room
+    (np.array([0.5, 0.2, 0.4]), np.array([0, -1, -1])),
+    # one above, one below, nothing missing
+    (np.array([0.4, 0.15, 0.2]), np.array([0, 1, -1])),
+]
+
+
+@pytest.mark.parametrize("kind", ["affine", "sinh"])
+@pytest.mark.parametrize("alpha", [0.5, 1.0])
+@pytest.mark.parametrize("case", range(len(LIMITS)))
+def test_censored_parts_are_their_side_of_the_limit_integrated(case, alpha,
+                                                                kind):
+    row, codes = LIMITS[case]
+    held = ~np.isnan(row)
+    ours = _ours(np.where(held, row, 1.0)[None, :], held[None, :],
+                 LATENT[None, :, None], alpha, kind,
+                 censoring=codes[None, :].astype(float))[0, 0]
+    reference = _reference_limits(row, codes, LATENT, alpha, kind)
+    assert ours == pytest.approx(reference, abs=1e-3)
+
+
+@pytest.mark.parametrize("alpha", [0.5, 1.0])
+def test_three_hidden_parts_keep_their_limits(alpha):
+    row = np.array([0.3, 0.05, 0.1, np.nan])
+    codes = np.array([0, -1, 1, 0])
+    held = ~np.isnan(row)
+    ours = _ours(np.where(held, row, 1.0)[None, :], held[None, :],
+                 LATENT4[None, :, None], alpha, "affine", None, SD4, SCALE4,
+                 censoring=codes[None, :].astype(float))[0, 0]
+    reference = _reference_limits(row, codes, LATENT4, alpha, "affine",
+                                  SD4, SCALE4)
+    assert ours == pytest.approx(reference, abs=1e-3)
+
+
+def test_a_part_below_its_limit_is_less_likely_than_one_missing():
+    # its values are a share of the missing part's
+    row = np.array([0.3, 0.05, np.nan])
+    f = LATENT[None, :, None]
+    held = ~np.isnan(row)
+    below = _ours(np.where(held, row, 1.0)[None], held[None], f, 0.5,
+                  "affine", censoring=np.array([[0.0, -1.0, 0.0]]))[0, 0]
+    missing = _ours(np.array([[0.3, 1.0, 1.0]]),
+                    np.array([[True, False, False]]), f, 0.5, "affine")[0, 0]
+    assert below < missing
+
+
+@pytest.mark.parametrize("kind", ["affine", "sinh"])
+@pytest.mark.parametrize("limit", [0.01, 0.12, 0.45])
+def test_below_and_above_a_limit_make_up_the_part_not_assayed(limit, kind):
+    # the two sides partition the part's values, zero included, so their
+    # probabilities add up to its integral over all of them
+    f = LATENT[None, :, None]
+    side = {c: _ours(np.array([[0.3, limit, 1.0]]),
+                     np.array([[True, True, False]]), f, 0.5, kind,
+                     censoring=np.array([[0.0, c, 0.0]]))[0, 0]
+            for c in (-1.0, 1.0)}
+    missing = _ours(np.array([[0.3, 1.0, 1.0]]),
+                    np.array([[True, False, False]]), f, 0.5, kind)[0, 0]
+    assert np.logaddexp(side[-1.0], side[1.0]) == pytest.approx(
+        missing, abs=1e-9)
+
+
+def test_no_codes_and_zero_codes_are_the_same_row():
+    rows = np.stack([ROWS[0], ROWS[2]])
+    observed = np.ones_like(rows, dtype=bool)
+    f = np.tile(LATENT[None, :, None], [2, 1, 2])
+    plain = _ours(rows, observed, f, 0.5, "sinh")
+    coded = _ours(rows, observed, f, 0.5, "sinh",
+                  censoring=np.zeros_like(rows))
+    np.testing.assert_array_equal(plain, coded)
+
+
 @pytest.mark.parametrize("kind", ["affine", "sinh"])
 @pytest.mark.parametrize("case", range(len(HIDDEN)))
 def test_realizations_sharing_nodes_each_get_their_own_value(case, kind):
@@ -407,6 +552,46 @@ def test_each_value_is_read_through_its_own_column_alone(kind):
     assert links.backward(empty, tf.zeros((0, 3), tf.int32)).shape == (0, 3)
 
 
+@pytest.mark.parametrize("backbone", ["rq", "cubic"])
+@pytest.mark.parametrize("tails", [True, False])
+def test_a_chain_read_column_by_column_is_the_padded_one(backbone, tails):
+    """Splines read one column at a time: the padded matrix's values and
+    gradients, the spline's own parameters included, with the columns
+    unevenly filled and one of them empty. To rounding, not to the bit:
+    TensorFlow takes an elementwise power on a vector path and a scalar one
+    that differ in the last bit, and a tensor's shape decides which of its
+    elements take which."""
+    size = 5
+    rng = np.random.default_rng(4)
+    chain = wp.ChainedWarping(wp.Spline(size, backbone=backbone,
+                                        linear_tails=tails),
+                              wp.Spline(size, backbone=backbone,
+                                        linear_tails=tails))
+    chain.initialize(rng.normal(0.0, 1.0, (200, size)) ** 3)
+    links = cs.Links(chain, size)
+    assert links.by_column and not links.affine
+    v = tf.constant(rng.normal(0.0, 2.5, (7, 3, 4)))
+    columns = tf.constant(rng.choice([0, 1, 3, 4], (7, 3, 4),
+                                     p=[0.6, 0.2, 0.1, 0.1]))
+    variables = [p.variable for p in chain._all_parameters]
+    with tf.GradientTape(persistent=True) as tape:
+        tape.watch(v)
+        new = [*links.forward(v, columns), links.backward(v, columns)]
+        links.by_column = False
+        old = [*links.forward(v, columns), links.backward(v, columns)]
+        links.by_column = True
+    for a, b in zip(new, old):
+        np.testing.assert_allclose(a.numpy(), b.numpy(), rtol=1e-13,
+                                   atol=1e-14)
+    for a, b in zip(new, old):
+        for x, y in zip(tape.gradient(a, [v] + variables),
+                        tape.gradient(b, [v] + variables)):
+            np.testing.assert_allclose(x.numpy(), y.numpy(), rtol=1e-11,
+                                       atol=1e-13)
+    empty = tf.zeros((0, 3), tf.float64)
+    assert links.backward(empty, tf.zeros((0, 3), tf.int32)).shape == (0, 3)
+
+
 def _slope(links, x):
     with tf.GradientTape() as tape:
         tape.watch(x)
@@ -437,3 +622,15 @@ def test_a_noise_per_row_scores_each_row_as_alone(kind):
         _ours(rows, observed, f, 0.5, kind, sd=np.tile(SD, [len(rows), 1])),
         _ours(rows, observed, f, 0.5, kind), rtol=1e-12, atol=1e-12)
 
+
+
+@pytest.mark.parametrize("kind", ["affine", "sinh"])
+@pytest.mark.parametrize("alpha", [0.5, 1.0])
+def test_a_lone_part_not_assayed_is_the_number_the_others_leave(alpha, kind):
+    # what the model reads a lone censored part of a closed row as
+    row = np.array([[0.5, 0.3, 0.2]])
+    f = LATENT[None, :, None]
+    seen = _ours(row, np.ones((1, 3), bool), f, alpha, kind)[0, 0]
+    lone = _ours(np.array([[0.5, 0.3, 1.0]]),
+                 np.array([[True, True, False]]), f, alpha, kind)[0, 0]
+    assert lone == pytest.approx(seen, abs=1e-12)

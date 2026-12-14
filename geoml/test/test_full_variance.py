@@ -225,12 +225,12 @@ def test_the_quadrature_compiles_with_xla_on_the_cpu_only(monkeypatch):
 
 def test_the_default_budget_comes_from_the_device_s_memory(monkeypatch):
     # a new model's budget: a fifth of the device's memory, read as a
-    # power of two, shared among the GP nodes taking the quadrature, never
+    # whole GiB, shared among the GP nodes taking the quadrature, never
     # more than the fixed 2e9; a number in the options wins, and an older
     # save, whose options lack the attribute, keeps 2e9
     assert geoml.models.GPOptions().quadrature_memory is None
     device = _net._device_bytes()
-    assert device is None or float(np.log2(device)).is_integer()
+    assert device is None or device % 2 ** 30 == 0
 
     model = _deep_model(True)
     model.options.quadrature_memory = None

@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.11.1.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.0.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -464,15 +464,20 @@ The papers and the code name the same things differently.
   conversion), not a composition: the zeros are kept, and a row missing
   parts keeps the ones it has. Give it `likelihood.CensoredSimplex`
   (experimental) over a `PowerSimplex` and a `ZScore`: a zero is scored as
-  a probability, a missing part is integrated out, the measurement samples
-  then hold zeros as often as the data, and the power can be trained under
-  it, which it cannot under `Gaussian`. Any other likelihood trains on the
+  a probability, a missing part is integrated out, and the power can be
+  trained under it, which it cannot under `Gaussian`. On synthetic data
+  its measurement samples hold zeros as often as the data; on one real
+  deposit whose assays held none they were zero a third of the time, so
+  compare the share of zeros in `predict_measurements` with the data's
+  before reading a probability below a cut-off off them. Any other likelihood trains on the
   complete rows and says how many it left out. Compare such models by
   held-out scores: the censored bound is on a different measure. To look at such
   data, `pairs(power=...)` and `pca(power=...)` open it up by the same map
   at a power above zero. Links after the simplex warping that mix the parts
-  (`RobustPCA`) are allowed, but then the model trains only by
-  `train_sem`.
+  (`RobustPCA`), or that drop one direction (`PCA(D, n_components=D - 1)`,
+  which loses nothing a composition holds), are allowed, but then the model
+  trains only by `train_sem`; on a real deposit that was as good as the
+  elementwise chain at a seventieth of its time.
 - **A sample is the interval it was taken over.** Cut drillhole
   intervals into pieces with `DrillholeData.as_point_data(piece=)`
   (`"auto"`, or a length shorter than the reader's range) rather than
@@ -494,6 +499,13 @@ The papers and the code name the same things differently.
   the columns the usual trainers leave censored entries and partial rows
   out, and `model.train_sem` completes them by stochastic EM instead; the
   catalogue's `train_sem` field on each likelihood says when it applies.
+  A part of a mass fraction takes the codes too, and `CensoredSimplex`
+  scores them on both routes. Curate closed rows before modelling: where
+  the assayed parts leave nothing the limits can hold (a lone censored part
+  is the number held itself), the model warns and reads those parts as not
+  assayed. Held out by hole on one deposit, censoring
+  the parts earned nothing over leaving those entries out, so measure it on
+  your own data before relying on it.
 - **A held-out score measured at sampled locations cannot speak for the
   ground between them.** A regular backbone of inducing points is there for
   the map, and a validation set from the same campaign cannot notice it.

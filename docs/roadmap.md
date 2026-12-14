@@ -2152,7 +2152,7 @@ so this measures the size of the bias, not performance on real data.
 Recommendation: once zeros are allowed, the censored likelihood replaces
 the current score for this warping, with the noise family chosen inside
 it. Without zeros it reduces to the current Gaussian score with the
-discarded direction removed (see the latent-score item above).
+dropped direction removed (see the latent-score item above).
 
 **S — Prior art for the censored likelihood (novelty check, 2026-11-19).**
 Cite this before any docstring or paper describes the likelihood as new.
@@ -2278,6 +2278,86 @@ are enough.
 - Then a case `CensoredSimplex` cannot fit: `PowerSimplex` followed by a
   mixing normalization, against the same data without zeros.
 
+**Done — `CensoredSimplex` under a link that drops one dimension** (raised
+2026-12-12, in conversation; reasoning only, nothing measured).
+*Built 2026-12-13 for 0.12.0, under `train_sem` (`docs/censoring-and-em.md`,
+December 2026).* Links declare `dropped_directions()` and
+`residual_variance()`. A one-signed dropped direction behind affine links
+is pinned exactly: each row moves along its shift onto the plane the link
+maps back to. That covers every row, so none is left out. Any other
+dropped direction takes the probabilistic PCA residual, with a warning
+where its sign is mixed. The completions were checked against brute force.
+On one deposit, `PCA(9, 8)` by `train_sem` scores as the exact route at a
+seventieth of its time (E8). The gate against the square `PCA` on E5's
+data was not run. The exact route still refuses the link.
+`_simplex_and_links` lets a mixing link after the simplex warping through
+only when it maps D parts onto D (`size_in == size_out`, "needs it only to
+be invertible"), so a `PCA` from D to D − 1 -- decorrelating the parts and
+nothing more -- is refused. The rule is stronger than the E-step needs:
+
+- **A composition carries D − 1 numbers at every α.** The way back ignores
+  a shift of `w` along `1`, and the forward values lie on the surface
+  `F(w) = Σ m_k (1 + α w_k)_+^(1/α) = 1` (`Σ m_k e^{w_k} = 1` at α = 0), a
+  plane only at α = 1 (`Σ m_k w_k = 0`). `F` increases in every positive
+  part, so a line along a direction `v` with non-negative components
+  crosses the surface at most once, and a projection dropping such a `v`
+  (`1` or `m`) is one-to-one on the data for every α. A zero's flat stretch
+  below the threshold is its censoring, hidden anyway.
+- **The E-step needs a proper density only along the coordinates it
+  samples** (`stats/censored_sem.py`): the shift `tau` along `1`, plus one
+  axis per zero or missing part. The projection's log-determinant is a
+  constant there. The density is improper only where the dropped direction
+  lies in a row's free span: for a complete row, only if it is `1`, where
+  `tau` then moves neither the composition nor the latent and can be fixed
+  rather than sampled; otherwise only with about D − 1 hidden parts, rows
+  to leave out with a count, as rows past `max_hidden` are on the exact
+  route.
+- **A PCA fitted by variance** drops `m` exactly at α = 1 and, for other α,
+  a direction near the surface's normal at the data (positive, but not
+  guaranteed so). The safe reduction drops `1` explicitly -- centre each
+  row, then rotate within `1'v = 0`, the clr's choice -- lossless at every α.
+
+*To do.* Accept a link from D to D − 1 after the simplex warping (a fitted
+`PCA` checked for a dropped direction of one sign, or the centred form);
+fix `tau` where the dropped direction is `1`; leave out the rows whose free
+span holds it. *Gates*: against the square `PCA` on E5's data
+(`docs/censoring-and-em.md`), CRPS and the share of rows with a zero; the
+completions against brute-force rejection sampling for a few patterns of
+zeros and missing parts, as the square links were checked.
+
+**M — `CensoredSimplex`'s measurement samples are zero far more often than
+the data** (found 2026-12-14 by E8, `docs/censoring-and-em.md`). On one
+deposit, the assays hold no exact zero. The realizations of the ground are
+zero in at most 1.4% of draws per oxide, but the measurement samples of
+`predict_measurements` are exactly zero 13-50% of the time, SiO2 included,
+which is never censored. The noise is added in the warped space, and the
+simplex's way back sets any part pushed under its threshold to zero. That
+zero mass is nearly all of the share predicted below a limit, 22-56% per
+fold against 1-23% observed, under every treatment of the limits, and it
+enters every oxide's CRPS.
+*To check first:* whether the likelihood prices the zeros it predicts --
+a row with no zero should score the probability that the noise makes none
+-- and why the trained noise is this wide. Then compare with a noise added
+before the way back, or one bounded so that a positive part stays
+positive. *Gate:* E8's held-out share below the limit and each oxide's
+CRPS, against the share of zeros in the measurement samples and in the
+data.
+
+**M — An assayed part measured with error, so a closed row's limits can
+hold** (filed 2026-12-14, from the contradicted rows of 0.12.0).
+`CensoredSimplex` takes every assayed part as exact, so the unseen parts of
+a closed row must share exactly what the others leave. A detection limit
+can rule that out -- a lone censored part is the number held itself, and
+parts below limits summing to no more than what is left cannot hold it --
+and since 0.12.0 such rows' censored parts are read as not assayed, with a
+warning to curate the data. The principled reading lets the assayed parts
+carry their own error, so the remainder is uncertain and every limit can
+be on its side. That changes the likelihood: the row's closure becomes a
+soft constraint, and the shift integral gains the assayed parts' error.
+*Gate:* on rows built to contradict their limits, the limits' information
+recovered against reading them as not assayed, and nothing moved on rows
+that do not.
+
 *Bridges to the grain-count law* (2026-11-14). These compare the items above
 with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
 there; Section 9 of `scaled_simplex_entmax.tex` here). Checks:
@@ -2328,7 +2408,8 @@ would separate the two.
 - *Detection limits inside the censored likelihood:* with the rest of the
   composition unassayed, an assay below detection is the two-missing-parts
   case, with the hidden part bounded by `t_k`. An exact zero is `t_k → 0`.
-  It is the compositional form of the Tobit item below.
+  It is the compositional form of the Tobit item below. *Built for 0.12.0
+  on both routes; on one deposit it earned nothing held out (E8).*
 - *Blocks larger than the range:* one latent mean and one variance per
   sample leave systematic error (here 0.008–0.015; the grain report's
   25 m blocks lose 0.02–0.04 g/t to point averaging). Averaged point

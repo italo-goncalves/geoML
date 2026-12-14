@@ -53,10 +53,12 @@ def _fractions(n, seed):
     return coords, x
 
 
-def _model(x, coords, likelihood, variable="mass_fraction"):
+def _model(x, coords, likelihood, variable="mass_fraction",
+           censoring=None):
     point = geoml.data.PointData.from_array(coords, ["x", "y"])
     if variable == "mass_fraction":
-        point.add_mass_fraction_variable("m", list("abcd"), x)
+        point.add_mass_fraction_variable("m", list("abcd"), x,
+                                         censoring=censoring)
     else:
         point.add_compositional_variable("m", list("abcd"), x)
     inducing = geoml.data.PointData.from_array(
@@ -86,13 +88,27 @@ def test_the_warping_starts_with_a_simplex_warping():
         lk.CensoredSimplex(wp.ZScore(D))
 
 
+class _Narrowing(wp.Identity):
+    """A link from D columns to fewer that does not say what it drops."""
+
+    def __init__(self):
+        super().__init__(D)
+        self._size_out = D - 1
+        self._mixes = True
+
+
 @pytest.mark.parametrize("link", [lambda: wp.BoxCox(D), lambda: wp.Log(D),
-                                  lambda: wp.Softplus(D),
-                                  lambda: wp.PCA(D, 2)])
-def test_a_link_off_the_whole_line_or_projecting_is_refused(link):
+                                  lambda: wp.Softplus(D), _Narrowing])
+def test_a_link_off_the_whole_line_or_projecting_blindly_is_refused(link):
     made = link()
     with pytest.raises(TypeError, match=type(made).__name__):
         lk.CensoredSimplex(wp.ChainedWarping(wp.PowerSimplex(D), made))
+
+
+def test_a_pca_dropping_directions_is_taken():
+    likelihood = lk.CensoredSimplex(wp.ChainedWarping(
+        wp.PowerSimplex(D), wp.PCA(D, D - 1)))
+    assert not likelihood.em_exact()
 
 
 def test_a_power_of_zero_takes_no_zero():
@@ -180,6 +196,77 @@ def test_the_likelihood_does_not_depend_on_the_batch(trained):
                              samples=tf.gather(samples, i))
                  for i in (np.arange(0, 37), np.arange(37, len(y))))
     assert float(whole) == pytest.approx(float(halves), rel=1e-12)
+
+
+LIMIT = 0.03
+
+
+def _below_limit(x):
+    """`x` with every positive share under `LIMIT` reported as below it."""
+    codes = np.where((x > 0) & (x < LIMIT), -1.0, 0.0)
+    return np.where(codes < 0, LIMIT, x), codes
+
+
+def test_detection_limits_are_scored_by_the_exact_route():
+    coords, x = _fractions(80, 2)
+    reported, codes = _below_limit(x)
+    assert 5 < (codes != 0).sum()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        point, model = _model(reported, coords, _censored(),
+                              censoring=codes)
+    # every entry held, the limits with their side, nothing left out
+    assert not [w for w in caught if "leaves them out" in str(w.message)]
+    np.testing.assert_array_equal(model.censoring, codes)
+    assert (model.has_value == 1.0).all()
+    assert model.likelihoods[0].em_exact()
+    model.train_full(max_iter=20)
+    log = np.asarray(model.training_log)
+    assert np.isfinite(log).all() and log[-1] > log[0]
+
+
+def test_a_limit_says_more_than_a_part_not_assayed():
+    coords, x = _fractions(60, 7)
+    reported, codes = _below_limit(x)
+    _, limits = _model(reported, coords, _censored(), censoring=codes)
+    _, missing = _model(np.where(codes != 0, np.nan, x), coords, _censored())
+    lik = limits.likelihoods[0]
+    samples = tf.constant(np.random.default_rng(4).normal(
+        0.0, 1.0, (len(x), D, 3)), tf.float64)
+    with_limits = float(lik.log_lik(
+        None, None, tf.constant(limits.y), tf.constant(limits.has_value),
+        samples=samples, censoring=tf.constant(limits.censoring)))
+    without = float(lik.log_lik(
+        None, None, tf.constant(missing.y), tf.constant(missing.has_value),
+        samples=samples))
+    # the same rows, each censored part now confined to its side
+    assert with_limits < without
+
+
+def test_a_row_hiding_too_many_parts_counts_its_limits():
+    coords, x = _fractions(40, 9)
+    codes = np.zeros_like(x)
+    x[0, 0] = np.nan
+    codes[0, 1:3] = -1.0
+    x[0, 1:3] = LIMIT
+    with pytest.warns(UserWarning, match="hold censored, more than 2"):
+        _, model = _model(x, coords, _censored(max_hidden=2),
+                          censoring=codes)
+    assert (model.has_value[0] == 0).all()
+    assert (model.censoring[0] == 0).all()
+
+
+def test_a_censored_row_is_not_closed_with_its_limit():
+    coords, x = _fractions(10, 3)
+    x[0] = [0.5, 0.48, LIMIT, 0.0]
+    codes = np.zeros_like(x)
+    codes[0, 2] = -1.0
+    point = geoml.data.PointData.from_array(coords, ["x", "y"])
+    point.add_mass_fraction_variable("m", list("abcd"), x, censoring=codes)
+    stored = np.stack([point.variables["m"].components[k].measurements
+                       .values.to_numpy() for k in "abcd"], axis=1)
+    np.testing.assert_array_equal(stored[0], x[0])
+    assert point.variables["m"].get_measurements()[1][0].all()
 
 
 def test_a_composition_trains_too():
