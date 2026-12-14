@@ -533,6 +533,34 @@ def test_the_leaves_refit_frees_only_the_terminal_gp_nodes():
         else all(p.fixed for p in leaf.parameters.values())
 
 
+def test_the_leaves_refit_frees_a_gradient_constrained_root():
+    """A `GradientConstrainedInput` is a root conditioned on directions of
+    its own: read straight by a likelihood it is the terminal node, and the
+    leaves refit forgets its state rather than keeping what it learned from
+    the held-out rows."""
+    geoml.set_seed(1234)
+    point, dirs, _ = geoml.datasets.example_fold()
+    ip = geoml.data.Grid2D(start=[10, 10], n=[5, 5], step=[18, 18])
+    covariance = geoml.kernels.Covariance(
+        geoml.kernels.Gaussian(), geoml.transform.Isotropic(30))
+    root = geoml.latent.GradientConstrainedInput(ip, dirs, covariance, size=1)
+    model = geoml.models.VGPNetwork(
+        point, "rock_num", geoml.likelihood.Gaussian(), root,
+        options=geoml.models.GPOptions(verbose=False, training_samples=4))
+    model.train_full(max_iter=5)
+
+    terminal = geoml.models._terminal_gp_nodes(model)
+    assert len(terminal) == 1 and terminal[0] is root
+
+    trained = np.asarray(root.parameters["alpha_white_0"].get_value()).copy()
+    geoml.models._fresh_variational_state(model, nodes=terminal)
+    fresh = np.asarray(root.parameters["alpha_white_0"].get_value())
+
+    assert not np.array_equal(fresh, trained)
+    assert np.abs(fresh).max() < 0.1
+    assert not root.parameters["alpha_white_0"].fixed
+
+
 def test_the_leaves_refit_runs_and_the_bad_spelling_is_refused(walker_cv):
     model, walker, _, _ = walker_cv
     oof, scores = geoml.models.cross_validate(

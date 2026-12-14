@@ -2151,12 +2151,6 @@ the method's crux and is not obvious for spatial inputs. Attribution of the
 *uncertainty* is a separate and possibly more interesting question for
 drillhole planning.
 
-**S — `refit="leaves"` leaves a `GradientConstrainedInput` as it was**
-(found by reading, 2026-09-15). `models._terminal_gp_nodes` treats it as a
-stateless root, although it carries `alpha_white`, `delta` and `bias` of
-its own, so a leaves refit over a gradient-constrained model keeps what
-that node learned from the held-out rows. Count it among the GP nodes.
-
 ---
 
 ## 4. Data, I/O and interchange

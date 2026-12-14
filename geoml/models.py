@@ -5827,7 +5827,9 @@ def _terminal_gp_nodes(model):
     -- `Linear(cat, size=2)` over a rock GP, `LinearCombination(trend,
     metal_gp)` -- so the state that conditions on a likelihood's data is
     found below it. A node can be terminal for one likelihood and interior
-    for another; it counts once.
+    for another; it counts once. A root that carries variational state of
+    its own -- a `GradientConstrainedInput` -- is reached the same way and
+    counts as one of them.
     """
     found = []
 
@@ -5840,7 +5842,13 @@ def _terminal_gp_nodes(model):
                 visit(parent)
         elif isinstance(node, _latent.network._FunctionalLatentVariable):
             visit(node.parent)
-        # a root has no state to free
+        elif any(name.startswith(tuple(_VARIATIONAL_STATE))
+                 for name in node.parameters):
+            # a root conditioned on data of its own, as a
+            # `GradientConstrainedInput` is on its directions
+            if not any(node is seen for seen in found):
+                found.append(node)
+        # any other root has no state to free
 
     for leaf in model.leaves:
         visit(leaf)

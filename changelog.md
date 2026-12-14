@@ -4,6 +4,12 @@ every other arrow does, not the variable's columns. A likelihood that reads a
 vector variable wider than what the network gives it -- data, flags and
 support ids packed beside the observations -- was drawn with the variable's
 width (19 for a model given 4 latent values).
+* **`cross_validate(refit="leaves")` forgets a `GradientConstrainedInput`.**
+The terminal nodes it re-initializes were found by walking down from each
+leaf to the first GP node, and every root counted as stateless; a
+gradient-constrained root carries `alpha_white`, `delta` and `bias` of its
+own, conditioned on its directions, and kept what it had learned from the
+held-out rows. A root with variational state now counts.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
