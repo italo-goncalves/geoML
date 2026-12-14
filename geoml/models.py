@@ -4801,12 +4801,15 @@ class VGPNetwork(_GPModel):
                     jitter_shifts, _lk._MEASUREMENT_NODES)
             return output, samples
 
+        whole = _WholeCheck(self, newdata)
         for batch, (output, samples) in self._over_batches(
                 newdata, batch_pred, where, with_rows=True,
                 grouped=grouped):
             if check is not None:
                 check.add(batch, samples)
-            for v, lik, upd in zip(self.variables, self.likelihoods, output):
+            for i, (v, lik, upd) in enumerate(
+                    zip(self.variables, self.likelihoods, output)):
+                whole.add(i, upd)
                 # A vector variable hands the latent moments to its
                 # components only when column i is component i's own, which
                 # an elementwise warping guarantees; under a rotation or a
@@ -4817,6 +4820,7 @@ class VGPNetwork(_GPModel):
                     and lik.warping.elementwise
                 newdata.variables[v].update(batch, elementwise=elementwise,
                                             **upd)
+        whole.warn()
 
     def _measurement_check(self, newdata, where):
         """What writes `pit_*` and `warped_*` where `newdata` holds
@@ -6363,6 +6367,69 @@ def _pit(draws, truth):
     share -- mid-rank, so ties split evenly."""
     return (draws < truth[:, None]).mean(axis=1) \
         + 0.5 * (draws == truth[:, None]).mean(axis=1)
+
+
+class _WholeCheck:
+    """Counts, batch by batch, the predicted values a prediction puts past
+    the whole their unit measures -- above 100 for a `"%"`, 1e6 for a
+    `"ppm"` -- and warns once it is over (`VGPNetwork._predict`).
+
+    Only a continuous variable, or a component of a vector one, whose unit
+    is a key of `data.variables.UNITS`: a free-text unit says nothing about
+    a whole, and a composition's parts are closed by construction. The
+    values are read off the batch in hand, before they are stored, so
+    nothing is read back.
+    """
+
+    def __init__(self, model, newdata):
+        units = _data.variables.UNITS
+        self.columns = {}
+        for i, name in enumerate(model.variables):
+            variable = newdata.variables[name]
+            if isinstance(variable, _data.CompositionalVariable):
+                continue
+            if isinstance(variable, _data.VectorVariable):
+                parts = [(label, variable.components[label].unit)
+                         for label in variable.labels]
+            elif isinstance(variable, _data.ContinuousVariable):
+                parts = [(name, variable.unit)]
+            else:
+                continue
+            for k, (label, unit) in enumerate(parts):
+                if isinstance(unit, str) and unit in units:
+                    self.columns[(i, k)] = (label, unit, units[unit])
+        self.counts = {key: [0, 0, -_np.inf] for key in self.columns}
+
+    def add(self, i, output):
+        """Count variable `i`'s batch, `output` as the likelihood gave it."""
+        for (j, k), (_, _, whole) in self.columns.items():
+            if j != i:
+                continue
+            count = self.counts[(j, k)]
+            for key in ("average_sim", "simulations"):
+                if key not in output:
+                    continue
+                values = _np.asarray(output[key])
+                values = values[:, k] if values.ndim > 1 else values
+                values = values[_np.isfinite(values)]
+                count[0] += int(_np.sum(values > whole))
+                count[1] += values.size
+                if values.size:
+                    count[2] = max(count[2], float(values.max()))
+
+    def warn(self):
+        for key, (label, unit, whole) in self.columns.items():
+            over, seen, largest = self.counts[key]
+            if over:
+                warnings.warn(
+                    f"{label!r} ({unit}): {over} of {seen} predicted values "
+                    f"exceed the whole the unit measures ({whole:g} {unit}), "
+                    f"up to {largest:.3g} {unit}. The warping's way back "
+                    f"overshoots past the data: give its links "
+                    f"`linear_tails=True` (`BoxCox`, `Log`, `Spline`), or "
+                    f"model the grades as a `MassFractionVariable`, which "
+                    f"bounds every realization by the whole.",
+                    stacklevel=3)
 
 
 class _MeasurementCheck:

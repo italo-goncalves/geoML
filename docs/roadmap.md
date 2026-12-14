@@ -2374,8 +2374,8 @@ closing `ZScore`; diagnosed and fixed in 0.10.13 by `linear_tails=True` on
 keeping what it was built with through `_CHANGED_DEFAULTS`. Left for
 GeoScape, outside geoML: offer an
 assay vector as a `MassFractionVariable`, which bounds every realization by
-the whole. Left in geoML, not built: a check at prediction that no
-realization exceeds its unit's whole (100 %, 1e6 ppm), *S*.
+the whole. In geoML, since 0.12.1: a prediction warns where its values
+pass their unit's whole (100 %, 1e6 ppm).
 
 ## 7. Geometallurgy
 

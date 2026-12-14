@@ -10,6 +10,14 @@ leaf to the first GP node, and every root counted as stateless; a
 gradient-constrained root carries `alpha_white`, `delta` and `bias` of its
 own, conditioned on its directions, and kept what it had learned from the
 held-out rows. A root with variational state now counts.
+* **A prediction warns where its values pass the whole their unit
+measures.** A continuous variable, or a component of a vector one, whose
+unit is in `UNITS` (`"%"`, `"ppm"`, `"g/t"`, ...) is checked batch by batch
+as it is predicted: values above 100 %, 1e6 ppm and so on are counted, and
+one warning at the end gives the count, the largest and the remedies
+(`linear_tails=True`, a `MassFractionVariable`). Corta Atalaya's Run 4 had
+blocks at 4e7 % Cu with nothing said. A free-text unit, or none, is not
+checked, compositions are closed already, and no value changes.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
