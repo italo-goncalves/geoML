@@ -2262,8 +2262,18 @@ are enough.
 - Then a case `CensoredSimplex` cannot fit: `PowerSimplex` followed by a
   mixing normalization, against the same data without zeros.
 
-**M — `CensoredSimplex` under a link that drops one dimension** (raised
+**Done — `CensoredSimplex` under a link that drops one dimension** (raised
 2026-12-12, in conversation; reasoning only, nothing measured).
+*Built 2026-12-13 for 0.12.0, under `train_sem` (`docs/censoring-and-em.md`,
+December 2026).* Links declare `dropped_directions()` and
+`residual_variance()`. A one-signed dropped direction behind affine links
+is pinned exactly: each row moves along its shift onto the plane the link
+maps back to. That covers every row, so none is left out. Any other
+dropped direction takes the probabilistic PCA residual, with a warning
+where its sign is mixed. The completions were checked against brute force.
+On one deposit, `PCA(9, 8)` by `train_sem` scores as the exact route at a
+seventieth of its time (E8). The gate against the square `PCA` on E5's
+data was not run. The exact route still refuses the link.
 `_simplex_and_links` lets a mixing link after the simplex warping through
 only when it maps D parts onto D (`size_in == size_out`, "needs it only to
 be invertible"), so a `PCA` from D to D − 1 -- decorrelating the parts and
@@ -2298,6 +2308,24 @@ span holds it. *Gates*: against the square `PCA` on E5's data
 (`docs/censoring-and-em.md`), CRPS and the share of rows with a zero; the
 completions against brute-force rejection sampling for a few patterns of
 zeros and missing parts, as the square links were checked.
+
+**M — `CensoredSimplex`'s measurement samples are zero far more often than
+the data** (found 2026-12-14 by E8, `docs/censoring-and-em.md`). On one
+deposit, the assays hold no exact zero. The realizations of the ground are
+zero in at most 1.4% of draws per oxide, but the measurement samples of
+`predict_measurements` are exactly zero 13-50% of the time, SiO2 included,
+which is never censored. The noise is added in the warped space, and the
+simplex's way back sets any part pushed under its threshold to zero. That
+zero mass is nearly all of the share predicted below a limit, 22-56% per
+fold against 1-23% observed, under every treatment of the limits, and it
+enters every oxide's CRPS.
+*To check first:* whether the likelihood prices the zeros it predicts --
+a row with no zero should score the probability that the noise makes none
+-- and why the trained noise is this wide. Then compare with a noise added
+before the way back, or one bounded so that a positive part stays
+positive. *Gate:* E8's held-out share below the limit and each oxide's
+CRPS, against the share of zeros in the measurement samples and in the
+data.
 
 *Bridges to the grain-count law* (2026-11-14). These compare the items above
 with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
@@ -2349,7 +2377,8 @@ would separate the two.
 - *Detection limits inside the censored likelihood:* with the rest of the
   composition unassayed, an assay below detection is the two-missing-parts
   case, with the hidden part bounded by `t_k`. An exact zero is `t_k → 0`.
-  It is the compositional form of the Tobit item below.
+  It is the compositional form of the Tobit item below. *Built for 0.12.0
+  on both routes; on one deposit it earned nothing held out (E8).*
 - *Blocks larger than the range:* one latent mean and one variance per
   sample leave systematic error (here 0.008–0.015; the grain report's
   25 m blocks lose 0.02–0.04 g/t to point averaging). Averaged point

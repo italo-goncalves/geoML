@@ -948,14 +948,19 @@ class CubicSpline(_CubicSpline):
         """
         Optimized cubic spline interpolation.
 
-        Args:
-            x: [N, B] tensor of knot x-coordinates. Must be sorted.
-            y: [N, B] tensor of knot y-coordinates.
-            xnew: [M, B] tensor of new x-coordinates to interpolate at; or,
-                with `columns`, of any shape, each value read in its own
-                column.
-            grad: bool, if True, returns the derivative dy/dx at xnew.
-            columns: integer tensor shaped as `xnew`, or None.
+        Parameters
+        ----------
+        x
+            `[N, B]` knot x-coordinates, sorted.
+        y
+            `[N, B]` knot y-coordinates.
+        xnew
+            `[M, B]` new x-coordinates to interpolate at; or, with
+            `columns`, of any shape, each value read in its own column.
+        grad
+            If True, returns the derivative dy/dx at `xnew`.
+        columns
+            An integer tensor shaped as `xnew`, or None.
         """
         with _tf.name_scope("cubic_interpolation"):
             # the knots padded with a linear segment at each end, so that
@@ -1128,14 +1133,19 @@ class MonotonicRationalQuadraticSpline(MonotonicCubicSpline):
         """
         Rational-quadratic interpolation.
 
-        Args:
-            x: [N, B] tensor of knot x-coordinates. Must be sorted.
-            y: [N, B] tensor of knot y-coordinates.
-            xnew: [M, B] tensor of new x-coordinates to interpolate at; or,
-                with `columns`, of any shape, each value read in its own
-                column.
-            grad: bool, if True, returns the derivative dy/dx at xnew.
-            columns: integer tensor shaped as `xnew`, or None.
+        Parameters
+        ----------
+        x
+            `[N, B]` knot x-coordinates, sorted.
+        y
+            `[N, B]` knot y-coordinates.
+        xnew
+            `[M, B]` new x-coordinates to interpolate at; or, with
+            `columns`, of any shape, each value read in its own column.
+        grad
+            If True, returns the derivative dy/dx at `xnew`.
+        columns
+            An integer tensor shaped as `xnew`, or None.
         """
         with _tf.name_scope("rational_quadratic_interpolation"):
             x_l, x_r, y_l, y_r, d_l, d_r = self._bracket(x, y, xnew,
