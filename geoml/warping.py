@@ -241,10 +241,11 @@ class _Warping(_gpr.Parametric):
     def elementwise(self):
         """Whether this warping acts on each component on its own.
 
-        With a single component there is nothing to mix, so a rotation is a
-        sign and a one-component PCA is a scale.
+        With a single component on both sides there is nothing to mix, so a
+        rotation is a sign and a one-component PCA is a scale. A projection
+        to one column still reads several.
         """
-        return not self._mixes or self.size_out == 1
+        return not self._mixes or (self.size_in == 1 and self.size_out == 1)
 
     def dropped_directions(self):
         """
