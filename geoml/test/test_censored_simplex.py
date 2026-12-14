@@ -622,3 +622,15 @@ def test_a_noise_per_row_scores_each_row_as_alone(kind):
         _ours(rows, observed, f, 0.5, kind, sd=np.tile(SD, [len(rows), 1])),
         _ours(rows, observed, f, 0.5, kind), rtol=1e-12, atol=1e-12)
 
+
+
+@pytest.mark.parametrize("kind", ["affine", "sinh"])
+@pytest.mark.parametrize("alpha", [0.5, 1.0])
+def test_a_lone_part_not_assayed_is_the_number_the_others_leave(alpha, kind):
+    # what the model reads a lone censored part of a closed row as
+    row = np.array([[0.5, 0.3, 0.2]])
+    f = LATENT[None, :, None]
+    seen = _ours(row, np.ones((1, 3), bool), f, alpha, kind)[0, 0]
+    lone = _ours(np.array([[0.5, 0.3, 1.0]]),
+                 np.array([[True, True, False]]), f, alpha, kind)[0, 0]
+    assert lone == pytest.approx(seen, abs=1e-12)

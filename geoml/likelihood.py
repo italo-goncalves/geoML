@@ -489,8 +489,8 @@ class _Likelihood(_gpr.Parametric):
         """Why the rows `_scored_rows` leaves out are left out."""
         return "they hold some of their components and not others"
 
-    def _contradicted_rows(self, has_value, censoring):
-        """Which rows hold a limit their other entries rule out, or None
+    def _contradicted_rows(self, y, has_value, censoring):
+        """Which rows hold limits their other entries rule out, or None
         where no row can."""
         return None
 
@@ -4348,16 +4348,28 @@ class CensoredSimplex(Gaussian):
         return ("they miss, or hold censored, more than %d parts"
                 % self.max_hidden)
 
-    def _contradicted_rows(self, has_value, censoring):
-        # a closed row whose only unseen part is censored: the part is what
-        # the others leave, the very number held, which lies on neither
-        # side of itself
+    def _contradicted_rows(self, y, has_value, censoring):
+        # the unseen parts of a row share what its assayed ones leave, `R`;
+        # parts above their limits need more than the limits' sum, and parts
+        # below theirs, with no part not assayed to take the rest, can hold
+        # no more than theirs. A lone censored part is what the others
+        # leave, the number held itself, on neither side of it
         if censoring is None:
             return None
+        codes = _np.asarray(censoring)
         held = _np.asarray(has_value) == 1.0
-        censored = held & (_np.asarray(censoring) != 0)
-        unseen = ~held | censored
-        return censored.any(axis=1) & (unseen.sum(axis=1) == 1)
+        below, above = held & (codes < 0), held & (codes > 0)
+        if not (below.any() or above.any()):
+            return None
+        y = _np.asarray(y, dtype=float)
+        left = 1.0 - _np.sum(_np.where(held & (codes == 0), y, 0.0), axis=1)
+        lower = _np.sum(_np.where(above, y, 0.0), axis=1)
+        upper = _np.where(_np.any(~held, axis=1), _np.inf,
+                          _np.sum(_np.where(below, y, 0.0), axis=1))
+        tolerance = 1e-9
+        return (below | above).any(axis=1) \
+            & ((above.any(axis=1) & (lower >= left - tolerance))
+               | (upper <= left + tolerance))
 
     def initialize(self, y, weights=None):
         y = _np.asarray(y, dtype=float)

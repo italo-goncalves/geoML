@@ -707,6 +707,13 @@ stochastic EM keeps them.)
   PCA residual is read off the link when it is initialized and does not
   train, and a prediction draws nothing along the direction. A variable
   carried by that direction is predicted without it (E7's U).
+- **Limits the assayed parts rule out.** The unseen parts of a closed row
+  share what the assayed ones leave. Parts above their limits need more
+  than the limits' sum, and parts below theirs, with no part not assayed
+  beside them, can hold no more than theirs; a lone censored part is the
+  number held itself. Such rows' censored parts are read as not assayed,
+  with a warning to curate the data. Reading the other parts as measured
+  with error, so the row need not close exactly, is on the roadmap.
 - **A narrowing link must declare what it drops**, and only the linear
   ones (`PCA`, `RobustPCA`) do; any other is refused under `train_sem`
   (Q22).

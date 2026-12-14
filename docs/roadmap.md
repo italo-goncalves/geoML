@@ -2327,6 +2327,21 @@ positive. *Gate:* E8's held-out share below the limit and each oxide's
 CRPS, against the share of zeros in the measurement samples and in the
 data.
 
+**M — An assayed part measured with error, so a closed row's limits can
+hold** (filed 2026-12-14, from the contradicted rows of 0.12.0).
+`CensoredSimplex` takes every assayed part as exact, so the unseen parts of
+a closed row must share exactly what the others leave. A detection limit
+can rule that out -- a lone censored part is the number held itself, and
+parts below limits summing to no more than what is left cannot hold it --
+and since 0.12.0 such rows' censored parts are read as not assayed, with a
+warning to curate the data. The principled reading lets the assayed parts
+carry their own error, so the remainder is uncertain and every limit can
+be on its side. That changes the likelihood: the row's closure becomes a
+soft constraint, and the shift integral gains the assayed parts' error.
+*Gate:* on rows built to contradict their limits, the limits' information
+recovered against reading them as not assayed, and nothing moved on rows
+that do not.
+
 *Bridges to the grain-count law* (2026-11-14). These compare the items above
 with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
 there; Section 9 of `scaled_simplex_entmax.tex` here). Checks:

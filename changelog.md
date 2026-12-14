@@ -42,11 +42,14 @@ under `PCA(2, n_components=1)` filed its latent column by component and
 failed.
 * **`train_sem`'s refusal names each variable** and why it has nothing to
 complete.
-* **A limit the other parts rule out is warned about.** In a closed row
-whose only unseen part is censored, the part is what the others leave, the
-number held itself, so it lies on neither side of it: the exact route read
-such a part below its limit as assayed, and one above at the likelihood's
-floor. The model now says how many rows do so.
+* **Limits the assayed parts rule out are read as not assayed, with a
+warning.** The unseen parts of a closed row share what the assayed ones
+leave, and limits can make that impossible: a lone censored part is the
+number held itself, and parts below limits that add up to no more than
+what is left cannot hold it. The exact route read a lone part below its
+limit as assayed and scored one above at the likelihood's floor. Such
+rows' censored parts are now read as not assayed -- a lone one is then
+exactly the number held -- and the model says how many rows to curate.
 * Gates (`docs/benchmarks/censored_e7.py`, `censored_e8.py`): on Walker,
 stochastic EM beats dropping and substitution under a mixing chain and a
 low-rank one (CRPS on the censored V 129 and 119 against 230-426 at the

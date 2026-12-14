@@ -385,14 +385,16 @@ def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():
     assert np.isfinite(model.training_log).all()
 
 
-def _censored_model(rows):
-    """`_model`'s data with part c held below its own value at `rows`."""
+def _censored_model(rows, parts="c"):
+    """`_model`'s data with `parts` held below their own values at `rows`."""
     coords, x = _fractions(60, 2)
     point = geoml.data.PointData.from_array(coords, ["x", "y"])
     point.add_mass_fraction_variable("m", list("abc"), x)
-    codes = np.zeros(60)
-    codes[rows] = -1
-    point.variables["m"].components["c"].set_censoring(codes)
+    for part in parts:
+        # a censored entry holds its limit: only where the part is assayed
+        codes = np.zeros(60)
+        codes[[r for r in rows if np.isfinite(x[r, "abc".index(part)])]] = -1
+        point.variables["m"].components[part].set_censoring(codes)
     inducing = geoml.data.PointData.from_array(
         np.random.default_rng(1).uniform(0.0, 100.0, (10, 2)), ["x", "y"])
     gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
@@ -403,18 +405,35 @@ def _censored_model(rows):
         options=geoml.models.GPOptions(verbose=False))
 
 
-def test_a_limit_the_other_parts_rule_out_is_warned_about():
+def _rows():
     # rows 0-4 miss part b, so c shares what a and b leave; from row 8 on
-    # every part is assayed and c is what a leaves, its own value
+    # every part is assayed and the unseen parts are what a leaves
     x = _fractions(60, 2)[1]
     shared = [r for r in range(5) if x[r, 2] > 0.01]
-    closed = [r for r in range(8, 60) if x[r, 2] > 0.01][:3]
+    closed = [r for r in range(8, 60) if x[r, 1] > 0.01 and x[r, 2] > 0.01]
+    return shared, closed[:3]
+
+
+def test_a_limit_the_assayed_parts_allow_is_kept():
+    shared, _ = _rows()
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        warnings.filterwarnings("ignore", message="(?!.*every other part)")
-        _censored_model(shared)
-    with pytest.warns(UserWarning, match="3 row.* every other part assayed"):
-        _censored_model(shared + closed)
+        warnings.filterwarnings("ignore", message="(?!.*rule out)")
+        model = _censored_model(shared)
+    assert (model.has_value[shared, 2] == 1).all()
+
+
+@pytest.mark.parametrize("parts", ["c", "bc"])
+def test_limits_the_assayed_parts_rule_out_are_read_as_not_assayed(parts):
+    # one part below its own value, or two below theirs: the limits hold
+    # exactly what a leaves, and parts below them cannot
+    shared, closed = _rows()
+    with pytest.warns(UserWarning, match="3 row.* rule out"):
+        model = _censored_model(shared + closed, parts)
+    columns = ["abc".index(p) for p in parts]
+    assert (model.has_value[np.ix_(closed, columns)] == 0).all()
+    assert (model.has_value[closed, 0] == 1).all()
+    assert (model.has_value[shared, 2] == 1).all()
 
 
 def test_forced_stochastic_em_completes_a_limit_on_its_side():
