@@ -489,6 +489,11 @@ class _Likelihood(_gpr.Parametric):
         """Why the rows `_scored_rows` leaves out are left out."""
         return "they hold some of their components and not others"
 
+    def _contradicted_rows(self, has_value, censoring):
+        """Which rows hold a limit their other entries rule out, or None
+        where no row can."""
+        return None
+
     def _scores_censoring(self):
         """Whether `log_lik` scores a measurement known only to lie below
         or above a limit (`censoring=`). Where it does not, the model
@@ -4342,6 +4347,17 @@ class CensoredSimplex(Gaussian):
     def _unscored(self):
         return ("they miss, or hold censored, more than %d parts"
                 % self.max_hidden)
+
+    def _contradicted_rows(self, has_value, censoring):
+        # a closed row whose only unseen part is censored: the part is what
+        # the others leave, the very number held, which lies on neither
+        # side of itself
+        if censoring is None:
+            return None
+        held = _np.asarray(has_value) == 1.0
+        censored = held & (_np.asarray(censoring) != 0)
+        unseen = ~held | censored
+        return censored.any(axis=1) & (unseen.sum(axis=1) == 1)
 
     def initialize(self, y, weights=None):
         y = _np.asarray(y, dtype=float)

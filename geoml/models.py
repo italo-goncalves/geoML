@@ -5526,6 +5526,15 @@ def _whole_rows(name, likelihood, y, has_value, censoring):
     count is reported.
     """
     held = _np.asarray(has_value) == 1.0
+    contradicted = likelihood._contradicted_rows(has_value, censoring)
+    if contradicted is not None and contradicted.any():
+        warnings.warn(
+            f"Variable {name!r}: {int(contradicted.sum())} row(s) hold a "
+            f"part censored with every other part assayed; in a closed row "
+            f"that part is what the others leave, the number held itself, "
+            f"so it cannot lie below or above it, and no score or "
+            f"completion honours the limit. Check those codes, or give the "
+            f"composition a rest it can share the limit with (rest=True)")
     left = _np.any(held, axis=1) \
         & ~likelihood._scored_rows(has_value, censoring)
     if not left.any():

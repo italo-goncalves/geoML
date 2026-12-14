@@ -385,6 +385,38 @@ def test_an_elementwise_chain_is_left_to_the_exact_route_unless_forced():
     assert np.isfinite(model.training_log).all()
 
 
+def _censored_model(rows):
+    """`_model`'s data with part c held below its own value at `rows`."""
+    coords, x = _fractions(60, 2)
+    point = geoml.data.PointData.from_array(coords, ["x", "y"])
+    point.add_mass_fraction_variable("m", list("abc"), x)
+    codes = np.zeros(60)
+    codes[rows] = -1
+    point.variables["m"].components["c"].set_censoring(codes)
+    inducing = geoml.data.PointData.from_array(
+        np.random.default_rng(1).uniform(0.0, 100.0, (10, 2)), ["x", "y"])
+    gp = geoml.latent.BasicGP(geoml.latent.BasicInput(
+        inducing, transform=geoml.transform.Isotropic(30.0)), size=D)
+    return geoml.models.VGPNetwork(
+        point, "m", lk.CensoredSimplex(wp.ChainedWarping(
+            wp.PowerSimplex(D, alpha=0.5), wp.ZScore(D))), gp,
+        options=geoml.models.GPOptions(verbose=False))
+
+
+def test_a_limit_the_other_parts_rule_out_is_warned_about():
+    # rows 0-4 miss part b, so c shares what a and b leave; from row 8 on
+    # every part is assayed and c is what a leaves, its own value
+    x = _fractions(60, 2)[1]
+    shared = [r for r in range(5) if x[r, 2] > 0.01]
+    closed = [r for r in range(8, 60) if x[r, 2] > 0.01][:3]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message="(?!.*every other part)")
+        _censored_model(shared)
+    with pytest.warns(UserWarning, match="3 row.* every other part assayed"):
+        _censored_model(shared + closed)
+
+
 def test_forced_stochastic_em_completes_a_limit_on_its_side():
     model = _model([wp.ZScore(D)])
     variable = model.data.variables["m"]
