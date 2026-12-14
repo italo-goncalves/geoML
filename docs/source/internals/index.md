@@ -8,6 +8,7 @@ author six months later — rather than for its users.
 :maxdepth: 1
 
 roadmap
+roadmap-archive
 variable-block-models
 mesh-sets
 category-maps
