@@ -55,14 +55,6 @@ latent mean has not returned to zero there -- the categorical's `bias`
 being one candidate -- and whether `docs/expert-weights.md`'s wins on Tom
 East and the folded vein hold where a map extends past the data.
 
-**S — XLA refuses a walk network's prediction on the CPU** (found
-2026-11-07): `Invalid TensorList shape: (f64[5,5,2,6,1021]) expected
-(f64[5,25,2,6,1021])`, a realization count of 5 against 25 in a list the
-walk builds, on the Assen GeoScape network at `n_sim=25`. geoML warns and
-predicts without XLA, so it costs speed, not answers. *Possibly fixed by
-0.11.0, which gathers realization chunks at a fixed size so XLA compiles
-them; not yet rechecked on that network.*
-
 **M — The walk's memory beyond 0.9.2** (measured 2026-10-16 on a GeoScape
 network: a size-3 field, a five-step walk, three readers, 32 experts of
 ~200 inducing points, 17 active on a batch, a 16 GB card). 0.9.2 took one
@@ -2532,6 +2524,10 @@ Closed entries, each kept whole in `docs/roadmap-archive.md` with its
 measurements; the changelog and the design record named hold the rest.
 
 - **Supports of any size, one row each** — 0.11.0; `docs/support.md`.
+- **XLA refuses a walk network's prediction on the CPU** — not reproduced on
+  0.12.0 (2026-12-14): an Assen walk run's saved network and a synthetic
+  walk network with one expert and four all compile at `n_sim=25`, with
+  no fallback warning; 0.11.0's fixed-size realization chunks took it.
 - **Average realizations through nonlinear operations on a support** —
   resolved by the support build, 0.11.0 (D13).
 - **A block's dispersion reads the nugget at half** — stage 9 of the support
