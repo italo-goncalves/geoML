@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.11.1.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.0.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -500,7 +500,10 @@ The papers and the code name the same things differently.
   out, and `model.train_sem` completes them by stochastic EM instead; the
   catalogue's `train_sem` field on each likelihood says when it applies.
   A part of a mass fraction takes the codes too, and `CensoredSimplex`
-  scores them on both routes. Held out by hole on one deposit, censoring
+  scores them on both routes. Curate closed rows before modelling: where
+  the assayed parts leave nothing the limits can hold (a lone censored part
+  is the number held itself), the model warns and reads those parts as not
+  assayed. Held out by hole on one deposit, censoring
   the parts earned nothing over leaving those entries out, so measure it on
   your own data before relying on it.
 - **A held-out score measured at sampled locations cannot speak for the
