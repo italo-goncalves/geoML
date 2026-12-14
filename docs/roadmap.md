@@ -1660,23 +1660,32 @@ remain, largest first:
   in a training step, where XLA as a whole was slower and went NaN before,
   and on the GPU it bought nothing in the step.
 
-**S — A reader's whitened prior is not standard** (found 2026-11-06,
-profiling the realizations). `BasicGP._whitened_prior` promises that `G^-1
-Phi(Z) w` is "exactly standard whatever the features", `G` the Cholesky of
-the features' Gram `Phi(Z) Phi(Z)^T + 1e-9 I`. At the folded section
-reader's 357 walked inducing points the Gram of its 1025 Matern32 features
-has 55 eigenvalues under the 1e-9 jitter (the exact kernel's smallest is
-1.2e-3, no two points closer than 0.15 ranges), so the whitened rows'
-variances fall to 0.33 and 212 of 357 rows are off by more than 1e-3; the
-draw's comment in `_pathwise_simulate` that the rows are orthonormal says
-the same thing. The rescale to the moments' variance restores every
-location's marginal, so what is wrong is the realizations' covariance
-between locations, by an amount not measured. Measure first: the
-realizations' empirical covariance between locations against the one the
-posterior implies, at the folded section's grid; then, if it matters, draw
-the null
-space of the Gram with normals of its own or take more features where the
-Gram is short of rank.
+**M — A reader's whitened prior is not standard** (found 2026-11-06,
+measured 2026-12-14). `BasicGP._whitened_prior` promises that `G^-1 Phi(Z)
+w` is standard, `G` the Cholesky of the features' Gram `Phi Phi^T + 1e-9
+I`; where the random features cannot resolve the kernel's small
+eigenvalues the Gram falls under the jitter and the draw at the inducing
+points has covariance `L W L^T`, `W = G^-1 Phi Phi^T G^-T`, where `K` is
+promised. Measured exactly (no sampling) with the node's own features,
+Matern32 at range 1, points none closer than a gap:
+
+| points | gap | Gram eigenvalues < 1e-9 | `|LWL^T - K| / |K|` | worst variance | worst covariance |
+|---|---|---|---|---|---|
+| 357 | 0.30 | 0 | 0.000 | 0.000 | 0.000 |
+| 357 | 0.15 | 10 | 0.012 | 0.18 | 0.033 |
+| 600 | 0.15 | 114 | 0.043 | 0.30 | 0.147 |
+
+The rescale to the moments' variance restores each marginal; the
+covariance between locations stays off by those amounts, the folded
+section's 357 points at 0.15 ranges sitting on the second row. **The fix
+is exact and known**: `G G^T = Phi Phi^T + 1e-9 I`, so `W = I - 1e-9 G^-1
+G^-T`, and drawing `G^-1 (Phi w + sqrt(1e-9) e)` with `m` normals `e` of
+the draw's own makes it standard to the bit (the residual's features take
+`m` zero columns beside them). It reaches `_shared_normals`, the coefficients
+in `_shared_prior_simulate`, `prior_parts` in the pathwise draw, the slots'
+padded masks (a padded point's `e` row zero) and every draw's shape, and
+changes every realization a reader draws -- hence M. The table is
+`docs/benchmarks/whitened_prior.py`, the gate for the fix.
 
 **M — Categorical sharpness inversely proportional to class abundance**
 (requested 2026-11-14; nothing built or measured). `sharpness` is one
