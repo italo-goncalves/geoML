@@ -79,6 +79,9 @@ FUNCTIONS = {
     "geoml.data.neighbours.SearchEllipsoid": "workflow",
     "geoml.site_models.SiteVGP": "workflow",
     "geoml.site_models.SiteVGP.train_full": "workflow",
+    "geoml.site_models.SiteVGP.train_sites": "workflow",
+    "geoml.site_models.SiteVGP.refit_sites": "workflow",
+    "geoml.site_models.SiteVGP.sites": "workflow",
     "geoml.site_models.SiteVGP.predict": "workflow",
     "geoml.site_models.SiteVGP.neighbour_radius": "workflow",
     "geoml.site_models.SiteVGP.save": "workflow",
@@ -162,7 +165,7 @@ WORKFLOW = {
         "load": "geoml.models.NearestGP.open",
     },
     # `VGPNetwork`'s construction with no inducing points: nodes of
-    # `geoml.latent.sites`, a Gaussian likelihood (the only one yet), every
+    # `geoml.latent.sites`, a likelihood of one latent, every
     # location conditioned on its nearest data (`docs/subset-conditioning.md`)
     "sites": {
         "model": "geoml.site_models.SiteVGP",

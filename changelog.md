@@ -196,6 +196,32 @@ unchanged, into the mixin `models._NearestConditioning` that both models use;
 `NearestGP` and `GP` give the same results as before to the last bit. The
 catalogue lists the model under the workflow `sites`; `CONTEXT.md` defines
 the site.
+* **`site_models.SiteVGP` with sites, step V2**: `Bernoulli` (probit, on a
+binary variable), `Laplace`, `Huber`, `EpsilonInsensitive` and `StudentT` (on
+a continuous one) are accepted, each datum with a site, a precision and a
+natural mean saved with the model (`SiteVGP.sites()`; they are not
+parameters, so the registration order of the parameters is as it was).
+`train_sites` makes damped Jacobi sweeps of conditional-variational inference
+over each datum's `n_near` nearest sites (a batched Cholesky, about 45
+microseconds a datum at 64), full or in minibatches (`batch_size=256`); the
+kinked likelihoods use closed-form derivatives in the variance (autodiff of
+the quadrature is wrong at the kink), the Student-t may have negative
+precisions where its neighbourhood stays factorizable (else they are held at
+1e-8 and counted in `site_clips`). `train_full` fits the kernel's, the
+transform's and the Bernoulli's `shift` and `slope` (the sill is the square
+of `slope`) by cycles of 8 sweeps and an L-BFGS-B M-step on the
+nearest-neighbour density of the sites' values, plus the local terms (rule S
+of the design record); `train_svi` is not offered. `predict` conditions each
+row on its `n_near_predict` nearest sites as Gaussian pseudo-observations and
+writes the fields of the likelihood's own `predict`, with realizations by
+Matheron's rule. Against a dense iteration at `n_near = N` the sites agree to
+2e-9; probit at 64/128 on twelve problems of N = 1024 has RMS z up to 0.028
+and variance ratios down to 0.90; from 0.5x and 2x the truth the fit is
+within 3% of the dense optimum. A Gaussian `SiteVGP`, `NearestGP` and `GP`
+are identical to the last bit to what they were. Any other likelihood,
+several variables or latents still raise `NotImplementedError`, now naming
+step V4. The model has no `open(path, data=...)` (the site root holds its
+data). Three methods join the catalogue.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

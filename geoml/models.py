@@ -1470,6 +1470,100 @@ class _NearestConditioning:
         if self.options.verbose:
             print("\n")
 
+    def _prediction_inputs(self):
+        """What `predict` reads of the model once per call: the data's
+        values on the latent scale `[n]`, the noise variance and the field's
+        variance (scalars). `_tile_answers` is what reads them."""
+        self.warping.refresh()
+        return (self.warping.forward(self._y)[0][:, 0], self._noise(),
+                self._field_variance())
+
+    def _tile_answers(self, x_data, safe, present, x_rows, n_here, n_rows,
+                      n_sub, valid, n_sim, dim, y_data, noise, variance,
+                      jitter, prior):
+        """The fields `predict` writes for a block of tiles, as a mapping
+        for `update`: the neighbourhoods `safe` and `present`
+        (`[tiles, n]`), the rows `x_rows` (`[tiles, rows, d]`, in ranges),
+        `valid` the rows that lie inside the grid, and `prior` the prior
+        draw's weights (None without realizations)."""
+        y_near = _tf.gather(y_data, safe)
+        noise_near = _tf.fill(safe.shape, noise)
+        mean, var, weights = _nearest.tile_moments(
+            self._kernel, _tf.constant(x_data[safe]), y_near,
+            noise_near, _tf.constant(present), x_rows, variance, jitter)
+        total = var + noise
+        mean_flat = _tf.reshape(mean, [-1])
+        total_flat = _tf.reshape(total, [-1])
+
+        # the prediction is E[g(z)], z ~ N(mean, field variance + noise)
+        average = _integrate_back(
+            self.warping, mean_flat[:, None],
+            _tf.sqrt(total_flat)[:, None],
+            _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]
+        if n_sim == 0:
+            spread = _noise_variance(
+                self.warping, mean_flat,
+                _tf.sqrt(_tf.reshape(var, [-1])), _tf.sqrt(noise))
+        else:
+            draws = self._tile_realizations(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sim, dim,
+                variance, prior, weights, y_near, noise_near)
+            # with the noise integrated out, as `VGPNetwork` stores
+            # them: E[g(f + eps)] over eps ~ N(0, noise)
+            draws, spread = _integrate_back(
+                self.warping, _tf.reshape(draws, [-1, n_sim]),
+                _tf.sqrt(noise), _lk._ROOTS_8, _lk._WEIGHTS_8)
+            spread = _tf.reduce_mean(spread, axis=1)
+
+        # a location's answer is that of its sub-points, averaged
+        def by_location(x):
+            x = _tf.reshape(x, [n_here * n_rows // n_sub, n_sub, -1])
+            return _tf.boolean_mask(x, valid.ravel())
+
+        output = {
+            "mean": _tf.reduce_mean(by_location(mean_flat), axis=1)[:, 0],
+            "variance": _tf.reduce_mean(by_location(total_flat),
+                                        axis=1)[:, 0],
+            "average_sim": _tf.reduce_mean(by_location(average),
+                                           axis=1)[:, 0],
+            "noise_variance": _tf.reduce_mean(by_location(spread),
+                                              axis=1)[:, 0]}
+        if n_sim > 0:
+            within = by_location(draws)                 # [loc, sub, s]
+            output["simulations"] = _tf.reduce_mean(within, axis=1)
+        if n_sub > 1:
+            # a block's own spread, over the realizations; missing
+            # without them, as `VGPNetwork` leaves a point's
+            output["dispersion"] = _tf.reduce_mean(
+                _tf.math.reduce_variance(within, axis=1), axis=1) \
+                if n_sim > 0 else _tf.fill(
+                    [int(_np.sum(valid))],
+                    _tf.constant(_np.nan, _tf.float64))
+        return output
+
+    def _tile_realizations(self, x_data, safe, present, x_rows, n_here,
+                           n_rows, n_sim, dim, variance, prior, weights,
+                           y_near, noise_near):
+        """The latent realizations `[tiles, rows, n_sim]` of a block of
+        tiles by Matheron's rule (`geoml.latent.nearest.tile_draws`), with
+        one prior draw and one noise draw per datum, shared by every row
+        that uses it."""
+        # the data the block's neighbourhoods use, once each
+        used, back = _np.unique(safe, return_inverse=True)
+        back = back.reshape(safe.shape)
+        prior_used = _prior_at(_tf.constant(x_data[used]), prior, variance)
+        # one noise draw per datum, a function of its number
+        normals_used = _latent.network._location_normals(
+            _tf.constant(used[:, None], _tf.float64), n_sim,
+            [self.options.seed, 3], _NOISE_KEY)
+        return _nearest.tile_draws(
+            weights, y_near, noise_near, _tf.constant(present),
+            _tf.reshape(_prior_at(
+                _tf.reshape(x_rows, [-1, dim]), prior, variance),
+                [n_here, n_rows, n_sim]),
+            _tf.gather(prior_used, back),
+            _tf.gather(normals_used, back))
+
     def _tile_cells(self, grid, tree, k):
         """The cells per tile along each axis of a regular grid: boxes of
         `_TILE_SIDE` ranges in the transformed coordinates, measured by
@@ -1671,13 +1765,11 @@ class _NearestConditioning:
             self.data.variables[self.variable].copy_to(newdata)
         newdata.variables[self.variable].allocate_simulations(n_sim)
 
-        self.warping.refresh()
         x_data = self._transform(self._x).numpy()
         tree = _spatial.cKDTree(x_data)
-        y_data = self.warping.forward(self._y)[0][:, 0]
-        noise = self._noise()
-        variance = self._field_variance()
+        y_data, noise, variance = self._prediction_inputs()
         jitter = self.options.jitter
+        prior = None
         if n_sim > 0:
             # the prior draw's weights, once for every row of the call
             prior = _prior_draw(mixture, x_data.shape[1], n_sim,
@@ -1752,61 +1844,9 @@ class _NearestConditioning:
                     None if cap is None else cap * max(1, n_tile // k))
             present = found < self._n_data
             safe = _np.where(present, found, 0)
-            y_near = _tf.gather(y_data, safe)
-            noise_near = _tf.fill(safe.shape, noise)
-            mean, var, weights = _nearest.tile_moments(
-                self._kernel, _tf.constant(x_data[safe]), y_near,
-                noise_near, _tf.constant(present), x_rows, variance, jitter)
-            total = var + noise
-            mean_flat = _tf.reshape(mean, [-1])
-            total_flat = _tf.reshape(total, [-1])
-
-            # the prediction is E[g(z)], z ~ N(mean, field variance + noise)
-            average = _integrate_back(
-                self.warping, mean_flat[:, None],
-                _tf.sqrt(total_flat)[:, None],
-                _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]
-            if n_sim == 0:
-                spread = _noise_variance(
-                    self.warping, mean_flat,
-                    _tf.sqrt(_tf.reshape(var, [-1])), _tf.sqrt(noise))
-            else:
-                # the data the block's neighbourhoods use, once each
-                used, back = _np.unique(safe, return_inverse=True)
-                back = back.reshape(safe.shape)
-                prior_used = _prior_at(_tf.constant(x_data[used]), prior,
-                                       variance)
-                # one noise draw per datum, a function of its number
-                normals_used = _latent.network._location_normals(
-                    _tf.constant(used[:, None], _tf.float64), n_sim,
-                    [self.options.seed, 3], _NOISE_KEY)
-                draws = _nearest.tile_draws(
-                    weights, y_near, noise_near, _tf.constant(present),
-                    _tf.reshape(_prior_at(
-                        _tf.reshape(x_rows, [-1, dim]), prior, variance),
-                        [n_here, n_rows, n_sim]),
-                    _tf.gather(prior_used, back),
-                    _tf.gather(normals_used, back))
-                # with the noise integrated out, as `VGPNetwork` stores
-                # them: E[g(f + eps)] over eps ~ N(0, noise)
-                draws, spread = _integrate_back(
-                    self.warping, _tf.reshape(draws, [-1, n_sim]),
-                    _tf.sqrt(noise), _lk._ROOTS_8, _lk._WEIGHTS_8)
-                spread = _tf.reduce_mean(spread, axis=1)
-
-            # a location's answer is that of its sub-points, averaged
-            def by_location(x):
-                x = _tf.reshape(x, [n_here * n_rows // n_sub, n_sub, -1])
-                return _tf.boolean_mask(x, valid.ravel())
-
-            output = {
-                "mean": _tf.reduce_mean(by_location(mean_flat), axis=1)[:, 0],
-                "variance": _tf.reduce_mean(by_location(total_flat),
-                                            axis=1)[:, 0],
-                "average_sim": _tf.reduce_mean(by_location(average),
-                                               axis=1)[:, 0],
-                "noise_variance": _tf.reduce_mean(by_location(spread),
-                                                  axis=1)[:, 0]}
+            output = self._tile_answers(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sub, valid,
+                n_sim, dim, y_data, noise, variance, jitter, prior)
             if self.search is not None:
                 # a tile with no data leaves every one of its locations at
                 # the prior
@@ -1819,17 +1859,6 @@ class _NearestConditioning:
                 output["unconditioned"] = _tf.fill(
                     [int(_np.sum(valid))],
                     _tf.constant(_np.nan, _tf.float64))
-            if n_sim > 0:
-                within = by_location(draws)                 # [loc, sub, s]
-                output["simulations"] = _tf.reduce_mean(within, axis=1)
-            if n_sub > 1:
-                # a block's own spread, over the realizations; missing
-                # without them, as `VGPNetwork` leaves a point's
-                output["dispersion"] = _tf.reduce_mean(
-                    _tf.math.reduce_variance(within, axis=1), axis=1) \
-                    if n_sim > 0 else _tf.fill(
-                        [int(_np.sum(valid))],
-                        _tf.constant(_np.nan, _tf.float64))
             newdata.variables[self.variable].update(flat[valid], **output)
 
         if self.options.verbose:

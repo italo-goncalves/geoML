@@ -1008,11 +1008,16 @@ approximation in blocks. The assessment:
   `latent.sites.SiteInput` and `SiteGP`, a likelihood from `geoml.likelihood`),
   equal to `NearestGP` to the last bit and the seam on which per-datum sites
   (step V2) and a second layer (V3) are to grow.
+  Step V2 built on 2026-12-15, same branch: per-datum sites on `SiteVGP`
+  for the probit, Laplace, Huber, epsilon-insensitive and Student-t
+  likelihoods of one component, with their sweeps, the hyperparameters by
+  cycles of sweeps and an M-step (rule S) and prediction from the nearest
+  sites (`docs/subset-conditioning.md`).
   Not done, so the entry stays open: block support and tiles
-  in `GP`; `dispersion` without realizations; non-Gaussian likelihoods and
-  several variables (the entry's "model change" for `VGPNetwork`, option B of the
-  record; steps V2 to V4 of the plan, on `SiteVGP`, which does not touch
-  `VGPNetwork`); deep networks; sample support; the Gaussian kernel, which a
+  in `GP`; `dispersion` without realizations; several variables and latents
+  and the categorical and joint-draw likelihoods (the entry's "model change"
+  for `VGPNetwork`, option B of the record; steps V3 and V4 of the plan, on
+  `SiteVGP`, which does not touch `VGPNetwork`); deep networks; sample support; the Gaussian kernel, which a
   neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
   one-block-at-a-time conditioning proposed above, which the nearest-data
   rule replaces and which was not built.

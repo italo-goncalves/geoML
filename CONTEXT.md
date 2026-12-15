@@ -285,8 +285,14 @@ the pair of a precision and a natural mean, one pair for each datum and each
 latent variable it feeds. A site is state, saved with the model and tied to
 the rows of its data, not a trained parameter, and it belongs to its datum;
 nothing is chosen or placed. With a Gaussian likelihood the datum is its own
-site (its value and noise variance) and the model keeps none; sites appear
-with the other likelihoods, step V2 of `docs/subset-conditioning.md`.
+site (its value and noise variance) and the model keeps none; with the
+probit, Laplace, Huber, epsilon-insensitive and Student-t likelihoods each
+datum has a precision (at least 1e-8, except for the Student-t, which may be
+negative) and a natural mean, found by damped sweeps of conditional-variational
+inference over the datum's nearest sites (`train_sites`), and a prediction row
+conditions on its nearest sites as Gaussian data of value natural mean over
+precision and noise variance one over precision (a pseudo-observation, a word
+for this one use). Step V2 of `docs/subset-conditioning.md`.
 _Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
 master site and dense site (research terms the package does not use)
 

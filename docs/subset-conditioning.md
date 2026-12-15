@@ -1,7 +1,9 @@
 # Nearest-data conditioning
 
 Design record, opened 2026-12-14. Status: built as option A of section 4,
-`models.NearestGP`, one variable with a Gaussian likelihood, beside the
+`models.NearestGP`, one variable with a Gaussian likelihood (and, since
+2026-12-15, step V2, `site_models.SiteVGP` with per-datum sites for the
+probit, Laplace, Huber, epsilon-insensitive and Student-t likelihoods), beside the
 legacy `GP` and with nothing of `VGPNetwork` or `BasicGP` touched. Measured
 on Walker Lake (section 3). Not released. Since 2026-12-14 `GP` itself
 follows `NearestGP`'s conventions (section 3, "GP as the reference"), and
@@ -644,22 +646,197 @@ arrays (log likelihoods, gradients, twelve training steps, every field of
 `predict` in all the modes above, a saved model's likelihood) are identical
 bit for bit to those of the commit before (2fd02a1).
 
+### Sites for non-Gaussian likelihoods (2026-12-15, step V2)
+
+`SiteVGP` takes, besides the Gaussian, a likelihood of one component with a
+site per datum: `Bernoulli` (probit; the package has no logit) on a binary
+variable, and `Laplace`, `Huber`, `EpsilonInsensitive` and `StudentT` on a
+continuous one. Anything else (several components, categories, joint draws,
+several variables or latents) raises `NotImplementedError` naming step V4.
+The Gaussian path is untouched: its 69-array snapshot (training logs and
+every field `predict` writes, for `NearestGP`, `GP` and a Gaussian `SiteVGP`,
+at points, tiles and blocks, `n_sim` 0 and 3 to 7) is identical bit for bit
+to that of the commit before (64e94fa).
+
+**State.** A site is `(lambda, eta)` per datum, two `float64` vectors of
+length `N` held in non-trainable variables (`SiteVGP.sites()` returns
+them). They are saved through `_SAVED_STATE` (`_saved_lam`, `_saved_eta`,
+properties with setters that `persistence` writes and puts back after the
+model is rebuilt), not as parameters: the registration order of the model's
+parameters is what it was (the tree's, then the likelihood's), and `open`
+reproduces the sites and every prediction to the last bit (test
+`test_sites_are_saved_and_opened`). **Replacing the data is not served**: the
+site root holds its data, so `open(path, data=...)` fails in `persistence`
+with its "cyclic" error for every `SiteVGP` (V1 too), and `cross_validate`
+is `VGPNetwork`'s. `refit_sites()` zeroes the sites and sweeps again, for a
+model whose parameters were set by hand.
+
+**The site step** (`latent.sites.site_step`, `SiteVGP.train_sites`). In a
+sweep every datum's local marginal `(m_i, v_i)` is the Gaussian posterior at
+its location from its `n_near` nearest sites, itself included (the datum's
+own is first in the table; the table is rebuilt in the coordinates the
+kernel reads, and reused while only the scale moved). With `g = d ell / d m`
+and `h = -2 d ell / d v` of the expected log-likelihood `ell`, the damped
+Jacobi step is `lambda <- (1-b) lambda + b h`, `eta <- (1-b) eta + b (g + h
+m)`, `b = 0.5`, with `lambda` held at 1e-8 or above for the log-concave
+likelihoods (`Bernoulli`, `Laplace`, `Huber`, `EpsilonInsensitive`). A call
+stops when the largest change of a site in a sweep is below 1e-6 and returns
+whether it did; no bound is evaluated and no step is accepted or rejected by
+one. All rows of a sweep are one batched Cholesky of `n_near x n_near`
+systems in chunks of `_site_rows()` rows (about 45 microseconds a datum at
+`n_near = 64`; memory `O(chunk n_near^2)`, the sites `O(N)`), with no Python
+loop over rows. `batch_size=256` makes Gauss-Seidel sweeps over random
+permutations (a function of the seed and the sweep number).
+
+*`ell` and its derivatives.* The package's own 64-node Gauss-Hermite
+expectation (`likelihood._ROOTS_64`; the plan says 48), differentiated by
+autodiff, for `Bernoulli` and `StudentT`. For the kinked likelihoods the
+derivative in `v` of a quadrature rule is wrong near the kink (an error of
+the order of the derivative itself, test
+`test_the_quadrature_derivative_in_v_is_wrong_where_the_density_has_a_kink`),
+so `site_targets` uses the closed forms of Bonnet's and Price's identities,
+in the package's own parameterisation: `Laplace(scale b)`: `g = -(2 Phi(delta
+/ sigma) - 1) / b`, `d ell / dv = -N(y; m, v) / b`; `Huber(std s, threshold
+t)`: `d ell / dv = -(Phi(beta) - Phi(alpha)) / (2 s^2)` and `g` from the
+inside and outside masses; `EpsilonInsensitive(c_rate c, epsilon e)`: `g = -c
+(mass outside)`, `d ell / dv = -c (phi(alpha) + phi(beta)) / (2 sigma)`
+(`alpha`, `beta` the standardized ends of the insensitive tube). The value of
+`ell` in a training objective is the quadrature's, with these gradients
+attached, so the parameters of those likelihoods get no gradient from it and
+are not trained. Against the integral of the log density against the
+normal's score by adaptive quadrature, on the grid of the design record's
+V0d (sd 0.1, 0.4 and 1.6, mean -5 to 5, the kinks included), the worst
+absolute error is 7e-14 in `d/dm` and 8e-13 in `d/dv` for Laplace, 1e-13 and
+6e-13 for Huber, 1e-13 and 1e-12 for epsilon-insensitive (script `d`); a
+fourth-order finite difference of the expectation itself agrees to 1e-6 at
+four points per likelihood (the test). The Student-t sites may be negative: the signed
+algebra (`site_moments(signed=True)`: `K = L L'`, `C = I + L' diag(lambda)
+L`) factors the neighbourhood; where it fails the negative precisions of
+that neighbourhood are held at 1e-8 and counted in `site_clips`, with a
+warning.
+
+**Hyperparameters, rule S** (`train_full`). A cycle is 8 sweeps, then an
+M-step that maximizes, by SciPy's L-BFGS-B (the repository has only Adam; at
+most 10 iterations, the automatic gradient, the parameters' own bounds), the
+objective of plan 14.2 over the transform's, kernel's and ranges' parameters
+and the Bernoulli's `shift` and `slope`: the nearest-neighbour (Vecchia,
+max-min order, `n_near` earlier data) log density of `z = eta / lambda` with
+noise `1 / lambda`, plus `ell_i(m_i, v_i) + log(2 pi / lambda_i) / 2 +
+lambda_i ((z_i - m_i)^2 + v_i) / 2`, the marginals taken again at each
+parameter value; 10 cycles by default, then sweeps until the sites settle
+(at most 150). `train_svi` is not offered: the evidence covers minibatch
+*site* sweeps only (test V0f), not a minibatch M-step. *The field's variance
+is one, so the sill is the square of the Bernoulli's `slope`* (the plan's
+sill; `Scale` is step V4). With the sites frozen at the slope they were
+fitted at, an M-step that moved `slope` would find its optimum at that slope
+(the sites carry it): the sites are held in the link's units `u = slope (f +
+shift)`, which do not move with the parameters, and read in the field's from
+the parameters' values (`_frozen_sites`: `lambda r^2` and `r (eta + lambda
+c0) - lambda r^2 c`, `r = slope / slope0`). Without that the fit crawled
+(range 2.0 to 1.81 in 8 cycles); with it, the fixed point is reached in two
+cycles.
+
+**Measured.** All on the CPU, 32 logical cores, TensorFlow's default threads,
+other work possibly running; N = 1024 problems are those of V0 (side 4
+ranges, 64 data per squared range, 800 test points).
+
+- *Gate (a).* With `n_near = N = 60` the sites equal a dense NumPy
+  conditional-variational iteration (48 nodes; the model's 64 explain the
+  difference) to 2e-9, and the latent mean and variance at 25 points to 9e-16
+  and 2e-16 (test `test_all_the_sites_are_dense_inference`). Against a
+  single-latent `VGPNetwork` with inducing points at all 50 data (the same
+  Bernoulli, ranges fixed, 1500 Adam steps): the bound differs by 5e-8 nats
+  (limit 0.05), and the latent mean, variance and probability at 30 points by
+  6e-10, 1.3e-9 and 2e-10 (test limit 1e-6).
+- *Gate (b).* Probit at fit 64 / predict 128 on the twelve problems of V0c
+  (three kernels, sill 1 and 9, truths 0 and 1; N = 1024): RMS z 0.004 to
+  0.028 (worst: Matern-5/2, sill 9, truth 0; limit 0.03), smallest variance
+  ratio 0.900 (worst: the same; limit 0.88). V0e (16 problems, clustered and
+  hole layouts) was **not rerun** here.
+- *Gate (c).* The V0b protocol, Matern-3/2, N = 1024, sills 1 and 9, truths 0
+  and 1, starts 0.5x and 2x (range and sill both): from either start the
+  fit ends within 3% of the dense optimum in range and in sill in all 8
+  trajectories (worst: sill 3.0% at sill 9, truth 1), and the two starts end
+  at the same point to 1e-3 (script `c`). The autodiff gradient of the
+  M-step objective equals a central finite difference to 1e-6 (test).
+  *The new gate, larger N:* against the dense optimum at N = 2048 (sill 1,
+  truth 0 and sill 9, truth 1; both starts; the dense optimum took 96 and 184
+  s): range and sill within 0.7% in all four trajectories, the two starts at
+  the same point to 1e-4. *At N = 4096* (the same two problems, a dense
+  optimum in 382 s and 834 s; script `c4096`): range and sill within 0.8% in
+  all four trajectories (the model's 70 to 105 s), the two starts at the same
+  point to 1e-4. The gate that blocked theta learning passes, so `train_full`
+  offers it (Student-t apart).
+- *Gate (d).* Above. *Gate (f).* Minibatch (256) and full sweeps reach the
+  same fixed point to 1e-8 (test, `n_near = 32`, tolerance 1e-12).
+- *Gate (e).* Student-t with `n_near = N = 40`: the sites equal a dense
+  signed iteration to 1e-6 (the precisions down to -0.4, so the signed
+  algebra is exercised; the dense reference is the posterior covariance
+  without an inverse of `K`, which at this conditioning is the limit of
+  accuracy). At N = 1024 and `n_near = 64`, predicting from the 64 nearest
+  sites against the dense signed fixed point (160 sweeps of the dense
+  iteration, precisions down to -1.6, 400 test points; script `e`; the
+  `n_near = N` model is the unit test's, N = 1024 with every datum a
+  neighbour costing `N` factorizations of order `N`): truth 0, RMS z 0.003,
+  variance ratio 0.990, 145 sweeps to 1e-9, 7 703 clip events (one
+  neighbourhood's negative precision held at the floor, in 28 s); truth 1,
+  RMS z 0.019, ratio 0.900, no convergence to 1e-9 in 2 000 sweeps (232 s),
+  7 193 clips. Both within the 0.05 of the gate, with a slow, clipped
+  iteration: the Student-t is usable at `n_near < N` but its sweeps neither
+  settle quickly nor stay in the region where the neighbourhoods factor.
+- *Gate (h).* As above.
+- *Timings* (script `time`; the 78 000 cells of the Walker grid; medians of
+  repeats; one process, 32 logical cores and TensorFlow's default threads;
+  the first call of each traces and is not counted). Walker, 470 data, binary
+  at the median, `n_near = 64`: a full sweep 0.020 s (five repeats 0.015 to
+  0.032); an M-step (10 L-BFGS-B iterations at most, stopping when the
+  objective settles) 0.48 s (0.48, 0.48 after a 2.2 s first call), a
+  prediction of the grid 5.0 s with no realizations and 6.1 s with 20.
+  Synthetic 4096 data on the same square: 0.185 s a sweep (0.178 to 0.193; 45
+  microseconds a datum), an M-step 13.3 s (13.2, 13.3 after 22 s), prediction
+  4.9 s and, with 20 realizations, 6.3 s. The fit is `O(N n_near^3)` a sweep;
+  the prediction is `O(cells n_near_predict^3 / tile)` and does not grow with
+  N. **Contention:** the predictions were measured first, in a quiet minute;
+  an hour later the same call took 28 s, and so did the Gaussian
+  `SiteVGP`'s, and that of pristine `64e94fa` (24.4 s, where this record
+  gave 1.0 s for it at one CPU), with the machine's load at 6%: the figure
+  moves with something other than the code, probably the thread pool, and
+  the prediction times above are the quiet ones; the sweeps, in a TensorFlow
+  `tf.function`, did not move (0.185 s in both). The M-step figures are from
+  after the last change of the objective.
+
+**Deviations and limits.** 64 Gauss-Hermite nodes, not 48. L-BFGS-B from
+SciPy. The sill is the Bernoulli's squared slope. Likelihood parameters of
+Laplace, Huber and epsilon-insensitive (scale, threshold, epsilon...) and of
+Student-t are not trained: `train_full` moves the kernel's, and the
+Bernoulli's own; with `StudentT` it raises `NotImplementedError`. A
+continuous site likelihood predicts from its realizations: `predict(n_sim=0)`
+raises `ValueError`. The cutoff shares of `BinaryVariable` are not written.
+Laplace and Huber (and, in the same way, a sharp enough epsilon-insensitive
+likelihood) can leave the damped sweeps oscillating when their scale is small
+against the field's posterior uncertainty (a scale of 0.1 to 0.3 on data
+that scatter by 0.1 with a few outliers did not settle in 400 sweeps; a scale
+of 1.0 did, in 42): `train_sites` returns `False` and `train_full` warns. No
+guard is added, by the plan's rule that none may trust the bound.
+Rule S has its dense-optimum gate (c) for the probit only: `train_full` with
+Laplace or Huber is offered on the evidence that, in a review probe (N = 300,
+range free, two starts), both ended at one range and the objective rose
+monotonically, with no dense reference to compare it with. A Student-t
+prediction whose neighbourhood cannot be factorized holds the negative
+precisions of that neighbourhood at the floor, with a warning, as the fit
+does; `train_sites` warns once per call with the number of clips. A review
+check of the objective at `n_near = N` against the dense identity gave a
+difference of 8e-8 (the test holds it to 1e-6), and of the Matern-5/2
+trajectories at N = 1024 one ended 2.8% from the dense range (limit 5%).
+
 **Seams for the next steps** (nothing of them is built):
 
-- *Sites (V2).* A site is the pair (precision `lambda`, natural mean `eta`) of
-  a datum and a latent variable; it is state, not a parameter. A model with
-  sites reads, in the two places where the Gaussian case reads the datum's
-  warped value and the noise variance -- the `y_warped` and `noise` of
-  `_NearestConditioning._log_likelihood` and of `predict` -- the
-  pseudo-observation `eta / lambda` with noise `1 / lambda` instead, which
-  `latent.nearest` already takes per neighbour (`y_near`, `noise_near`): the
-  local marginal of plan 13.1 is its `tile_moments`. The arrays `[n_data, L]`
-  would be listed in `_SAVED_STATE`, which `persistence` writes beside the
-  model's arguments and puts back once the model is rebuilt, and are indexed
-  by the rows the model kept, as `_x` is; replacing the data invalidates
-  them. `variables`, `likelihoods` and `leaves` are lists
-  of one already, so that several of each is a longer list; `size` of
-  `SiteGP` is the argument that stays 1 until then.
+- *Several latents and variables (V4).* The sites of V2 are `[n_data]`, one
+  latent variable; several would be `[n_data, L]` in `_SAVED_STATE`.
+  `variables`, `likelihoods` and `leaves` are lists of one already, so that
+  several of each is a longer list; `size` of `SiteGP` is the argument that
+  stays 1 until then. `_NearestConditioning` has two hooks, `_prediction_inputs`
+  and `_tile_answers`, which `SiteVGP` overrides with sites.
 - *A second layer (V3).* `SiteGP` takes only a `SiteInput` as parent; a
   `SiteGP` child would read `(x, P(x))`, so `in_ranges` and the mixin's
   `_transform` are where the input of a node is decided, and the neighbours
@@ -707,12 +884,15 @@ scores or memory at equal time), then B's site machinery if it pays.
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
   `_support_weights`.
 - `_TILE_REACH` is one value from one 3-D case.
-- Non-Gaussian likelihoods (the sites of B), several variables, deep
-  networks, sample support, and a trend or directional data in
-  `NearestGP` (`GP` has them). `SiteVGP` (step V1) has the Gaussian
-  likelihood only: sites, several variables or latents and a second layer
-  are steps V2 and V3 of the plan, and a trained sill, a range prior,
-  `cross_validate` and `open(path, data=...)` are not there either.
+- Several variables, deep networks, sample support, and a trend or
+  directional data in `NearestGP` (`GP` has them). `SiteVGP` has, since step
+  V2, the probit, Laplace, Huber, epsilon-insensitive and Student-t
+  likelihoods of one component; several variables or latents, categories,
+  joint draws and a second layer are steps V3 and V4 of the plan, and a
+  trained sill beyond the Bernoulli's slope, a range prior, `train_svi`,
+  the likelihood parameters of the kinked likelihoods, the Student-t's
+  parameters, `cross_validate` and `open(path, data=...)` are not there
+  either. V0e was not rerun in V2.
 - Random features for `Spherical` and `Cubic` (none exist today either).
 - A data container edited after construction: the data are read once.
 - The change to `BasicGP`'s whitened prior that section 2 describes.

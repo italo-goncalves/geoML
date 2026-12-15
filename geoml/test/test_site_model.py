@@ -364,11 +364,16 @@ def _build(data=None, likelihood="gaussian", variables="V", leaf=None,
     return sm.SiteVGP(data, variables, likelihood, leaf, **kwargs)
 
 
-def test_a_likelihood_that_is_not_gaussian_names_the_step_that_serves_it():
-    for likelihood in (lk.Laplace(), lk.StudentT(), lk.Bernoulli(),
-                       lk.MultivariateGaussian(2)):
+def test_a_likelihood_that_has_no_sites_names_the_step_that_serves_it():
+    # one component and continuous (or binary) variables have sites since
+    # step V2; the others are the later steps
+    for likelihood in (lk.MultivariateGaussian(2), lk.Gamma()):
         _raises(NotImplementedError,
-                lambda: _build(likelihood=likelihood), "step V2")
+                lambda: _build(likelihood=likelihood), "step V4")
+    # a likelihood that has sites needs the variable it is for
+    _raises(ValueError, lambda: _build(likelihood=lk.Bernoulli()), "binary")
+    for likelihood in (lk.Laplace(), lk.StudentT()):
+        assert _build(likelihood=likelihood)._has_sites
 
 
 def test_what_the_site_model_refuses():
@@ -386,7 +391,7 @@ def test_what_the_site_model_refuses():
     _raises(NotImplementedError,
             lambda: _build(variables=["V", "V"],
                            likelihood=[lk.Gaussian(), lk.Gaussian()]),
-            "step V2")
+            "step V4")
     _raises(ValueError, lambda: sm.SiteVGP(_points(20, 1), "V",
                                            lk.Gaussian(), None),
             "SiteGP")
@@ -400,7 +405,7 @@ def test_what_the_site_model_refuses():
     _raises(ValueError, lambda: _build(data=data, leaf=leaf), "Constant")
     _raises(NotImplementedError,
             lambda: sites.SiteGP(sites.SiteInput(data), size=2),
-            "step V2")
+            "step V4")
     _raises(ValueError, lambda: sites.SiteGP(object()), "SiteInput")
     # a search wants more data than a neighbourhood holds
     _raises(ValueError, lambda: _build(

@@ -28,9 +28,12 @@ from collections.abc import Sequence
 import warnings as _warnings
 
 import numpy as _np
+import scipy.optimize as _optimize
+import scipy.spatial as _spatial
 import tensorflow as _tf
 
 import geoml.data as _data
+import geoml.latent.nearest as _nearest
 import geoml.latent.sites as _sites
 import geoml.likelihood as _lk
 import geoml.models as _models
@@ -48,12 +51,24 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     conditioned on its `n_near` nearest data, its *neighbourhood*. Design
     record: `docs/subset-conditioning.md`.
 
-    Only the Gaussian likelihood is accepted, and then there are no sites:
-    the model is `NearestGP` in the form `VGPNetwork` is built, with the
-    likelihood's warping and noise, and its training objective, `predict`,
-    tiles, blocks, search ellipsoid and realizations are `NearestGP`'s
-    (`NearestGP.predict` describes them). The field has variance one; the
-    scale of the data is the warping's and the noise's.
+    With a Gaussian likelihood there are no sites: the model is `NearestGP`
+    in the form `VGPNetwork` is built, with the likelihood's warping and
+    noise, and its training objective, `predict`, tiles, blocks, search
+    ellipsoid and realizations are `NearestGP`'s (`NearestGP.predict`
+    describes them). The field has variance one; the scale of the data is
+    the warping's and the noise's.
+
+    With a `Bernoulli` (probit; on a binary variable), `Laplace`, `Huber`,
+    `EpsilonInsensitive` or `StudentT` likelihood (on a continuous one) each
+    datum has a *site*, a precision and a natural mean, found by
+    `train_sites` and saved with the model. A location is then conditioned
+    on its nearest sites, taken as Gaussian data of value natural mean over
+    precision and noise variance one over precision, and the variable's
+    fields are written by the likelihood's own `predict`. `train_full` fits
+    the kernel's and the Bernoulli's parameters by cycles of `train_sites`
+    and a maximization of the nearest-neighbour density of the sites' values
+    ("rule S" of the design record); the other likelihoods' parameters are
+    held at the values they were given.
 
     Parameters
     ----------
@@ -64,9 +79,11 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         The name of the variable to model, or a mapping from it to its
         likelihood, in which case `likelihoods` is left out. One variable.
     likelihoods
-        The variable's `geoml.likelihood.Gaussian` (with its warping), alone
-        or in a list of one; a `ZScore` warping if the likelihood was made
-        with none.
+        The variable's `geoml.likelihood.Gaussian` (with its warping), or
+        a `Bernoulli`, `Laplace`, `Huber`, `EpsilonInsensitive` or
+        `StudentT` (the last four with the warping they were given, which
+        scales the data), alone or in a list of one; a `ZScore` warping if
+        the likelihood was made with none.
     latent_network
         The tree's leaf, a `geoml.latent.sites.SiteGP`, of a kernel that is
         a function of the distance alone: `Exponential`, `Matern32`,
@@ -95,16 +112,26 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     latent_network
         The single leaf.
     training_log : list of float
-        The nearest-neighbour log likelihood at each training step.
+        With a Gaussian likelihood, the nearest-neighbour log likelihood at
+        each training step; with sites, the objective of rule S at the end of
+        each cycle of `train_full`.
+    site_log : list of float
+        With sites, the largest change of a site in each sweep of
+        `train_sites`.
+    site_clips : int
+        With a Student-t likelihood, how many times negative site precisions
+        were held at the floor so that a neighbourhood could be factorized.
 
     Raises
     ------
     NotImplementedError
-        At construction, for a likelihood other than `Gaussian`, a likelihood
-        of more than one component, several variables, or a node of more
-        than one latent variable: the later steps of the design record.
+        At construction, for a likelihood of more than one component or
+        other than those above (categories, joint draws), several variables,
+        or a node of more than one latent variable: the later steps of the
+        design record.
     ValueError
-        For a variable that is not continuous or fewer than two data with a
+        For a variable of the other kind than the likelihood's (binary for
+        `Bernoulli`, continuous for the rest) or fewer than two data with a
         value, data with a support or uncertain locations, directional data,
         a kernel that is not supported, a likelihood with a `nugget` or a
         `sharpness`, `n_near` or `n_near_predict` below 1, or a `search` that
@@ -115,9 +142,11 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     -----
     Costs are `NearestGP`'s: a step of `train_full` is `O(N n_near^3)`, and a
     prediction row `O(n_near_predict^3)` and `O(log N)` to find its
-    neighbourhood. The data are read when the model is built, so the model
-    cannot be cross-validated or refitted on other data (`cross_validate`
-    and `open(path, data=...)` are for `VGPNetwork`).
+    neighbourhood; with sites, a sweep is `O(N n_near^3)` and a step of
+    `train_full` is `train_sites` and an M-step of as many such passes as
+    L-BFGS-B evaluates. The data are read when the model is built, so the
+    model cannot be cross-validated or refitted on other data
+    (`cross_validate` and `open(path, data=...)` are for `VGPNetwork`).
 
     Examples
     --------
@@ -132,6 +161,25 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     >>> model.train_full(max_iter=100)
     >>> model.predict(grid, n_sim=20)
     """
+
+    # the likelihoods of one component the model takes: the Gaussian has no
+    # sites, the others have one per datum
+    _LIKELIHOODS = (_lk.Gaussian, _lk.Bernoulli, _lk.Laplace, _lk.Huber,
+                    _lk.EpsilonInsensitive, _lk.StudentT)
+    # a site's precision and natural mean are state, saved with the model
+    # (`persistence` writes these, and puts them back through the setters)
+    _SAVED_STATE = ("_saved_lam", "_saved_eta")
+    # the damping `b` of a site step (the design record)
+    _DAMPING = 0.5
+    # a sweep has converged when no site moves more than this
+    _SITE_TOLERANCE = 1e-6
+    # a site cycle of `train_full`: sweeps, then one M-step of at most
+    # these iterations, as many cycles as it is not told otherwise
+    _SWEEPS = 8
+    _M_STEP_ITERATIONS = 10
+    _CYCLES = 10
+    # the rows of a batch for the minibatch sweeps
+    _SWEEP_BATCH = 256
 
     def __init__(self, data: "_data.PointData",
                  variables: "str | Sequence[str] | dict",
@@ -174,17 +222,21 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "exactly one" % (len(names), len(likelihoods)))
         if len(names) != 1:
             raise NotImplementedError(
-                "SiteVGP models one variable until step V2 of "
+                "SiteVGP models one variable until step V4 of "
                 "docs/subset-conditioning.md, got %d" % len(names))
         variable, likelihood = names[0], likelihoods[0]
-        if type(likelihood) is not _lk.Gaussian or likelihood.size != 1:
+        if type(likelihood) not in self._LIKELIHOODS \
+                or likelihood.size != 1:
             raise NotImplementedError(
-                "SiteVGP takes a Gaussian likelihood of one component, got "
-                "%s of size %d: sites for the others are step V2 of "
-                "docs/subset-conditioning.md"
-                % (type(likelihood).__name__, likelihood.size))
-        if likelihood.sharpness != 1 or likelihood.nugget_range is not None:
-            raise ValueError("SiteVGP reads a Gaussian likelihood without a "
+                "SiteVGP takes a likelihood of one component, one of %s, "
+                "got %s of size %d: sites for the others (several latent "
+                "variables, categories, draws that are joint) are step V4 of "
+                "docs/subset-conditioning.md, not built" % (
+                    ", ".join(c.__name__ for c in self._LIKELIHOODS),
+                    type(likelihood).__name__, likelihood.size))
+        if likelihood.sharpness != 1 \
+                or getattr(likelihood, "nugget_range", None) is not None:
+            raise ValueError("SiteVGP reads a likelihood without a "
                              "`sharpness` or a `nugget`")
 
         if not isinstance(latent_network, _sites.SiteGP):
@@ -201,10 +253,16 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
 
         if variable not in data.variables:
             raise ValueError("%r is not a variable of the data" % variable)
-        if not isinstance(data.variables[variable], _data.ContinuousVariable):
-            raise ValueError("SiteVGP models a continuous variable, %r is "
-                             "a %s" % (variable,
-                                       type(data.variables[variable]).__name__))
+        kind = _data.BinaryVariable if type(likelihood) is _lk.Bernoulli \
+            else _data.ContinuousVariable
+        if not isinstance(data.variables[variable], kind):
+            raise ValueError("SiteVGP with a %s likelihood models a %s, %r "
+                             "is a %s" % (
+                                 type(likelihood).__name__,
+                                 "binary variable" if kind is
+                                 _data.BinaryVariable
+                                 else "continuous variable", variable,
+                                 type(data.variables[variable]).__name__))
         if isinstance(data, _data.GaussianData):
             raise ValueError("SiteVGP reads the coordinates alone, and the "
                              "data's locations are uncertain")
@@ -235,7 +293,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         # the likelihoods are registered after the tree, as in `VGPNetwork`:
         # a save stores the parameters by position
         self._register(likelihood)
-        self.warping = likelihood.warping
+        # a Bernoulli likelihood has no warping
+        if likelihood.warped:
+            self.warping = likelihood.warping
 
         likelihood._bind(data.variables[variable])
         stored = data.metadata.get("declustering")
@@ -254,6 +314,445 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
         self._y = _tf.constant(y[keep], _tf.float64)
         self._build_neighbourhoods(search)
+        self._build_sites()
+
+    # ------------------------------------------------------------------ #
+    # sites
+    # ------------------------------------------------------------------ #
+    @property
+    def _has_sites(self):
+        return type(self.likelihoods[0]) is not _lk.Gaussian
+
+    @property
+    def _signed(self):
+        """Whether a site's precision may be negative: a likelihood that is
+        not log-concave (the Student-t)."""
+        return not isinstance(self.likelihoods[0], _sites.LOG_CONCAVE) \
+            and self._has_sites
+
+    def _build_sites(self):
+        """The state a likelihood that is not Gaussian adds: the sites, at
+        zero (no information), the table of each datum's neighbouring sites,
+        and the record of sweeps."""
+        self.site_log = []
+        self.site_clips = 0
+        self._near_built = None
+        if not self._has_sites:
+            self._lam = self._eta = self._near_sites = None
+            self._fitted_at = None
+            return
+        self._lam = _tf.Variable(_tf.zeros([self._n_data], _tf.float64),
+                                 trainable=False)
+        self._eta = _tf.Variable(_tf.zeros([self._n_data], _tf.float64),
+                                 trainable=False)
+        # the Bernoulli's slope and shift the sites were last fitted at, read
+        # by the M-step (`_frozen_sites`)
+        self._fitted_at = _tf.Variable(
+            [1.0, 0.0], trainable=False, dtype=_tf.float64) \
+            if type(self.likelihoods[0]) is _lk.Bernoulli else None
+        self._near_sites = _tf.Variable(
+            _tf.zeros([self._n_data, min(self.n_near, self._n_data)],
+                      _tf.int64), trainable=False)
+
+    # the saved state: None for a model with no sites, which `persistence`
+    # leaves out
+    @property
+    def _saved_lam(self):
+        return None if self._lam is None else self._lam.numpy()
+
+    @_saved_lam.setter
+    def _saved_lam(self, value):
+        self._lam.assign(_np.asarray(value, dtype=float))
+
+    @property
+    def _saved_eta(self):
+        return None if self._eta is None else self._eta.numpy()
+
+    @_saved_eta.setter
+    def _saved_eta(self, value):
+        self._eta.assign(_np.asarray(value, dtype=float))
+
+    def sites(self):
+        """
+        The sites of a likelihood that is not Gaussian.
+
+        A site stands for a datum's likelihood in the posterior of the
+        latent variable; `train_sites` fits them, `refit_sites` starts them
+        again, and they are saved with the model.
+
+        Returns
+        -------
+        precision, natural_mean
+            Two `[n_data]` arrays, the precision `lambda` and the natural
+            mean `eta` of each datum's site, in the order of the data that
+            have a value; the pseudo-observation of a datum is
+            `eta / lambda`, of noise `1 / lambda`.
+
+        Raises
+        ------
+        ValueError
+            For a Gaussian likelihood, which has none.
+        """
+        if not self._has_sites:
+            raise ValueError("a Gaussian likelihood has no sites")
+        return self._lam.numpy(), self._eta.numpy()
+
+    def _refresh_site_neighbours(self):
+        """Find each datum's `n_near` nearest data, itself first, in the
+        transform's current coordinates, unless the table already stands for
+        them (a change of scale moves no neighbour)."""
+        x_now = self._transform(self._x).numpy()
+        if self._near_built is not None:
+            with _np.errstate(all="ignore"):
+                scale = _np.sum(x_now * self._near_built) \
+                    / _np.sum(self._near_built ** 2)
+                if _np.abs(x_now - scale * self._near_built).max() \
+                        <= 1e-9 * _np.abs(x_now).max():
+                    return
+        n = int(self._near_sites.shape[1])
+        own = _np.arange(self._n_data)[:, None]
+        if self.search is None:
+            found = _neighbours.nearest(x_now, x_now, n,
+                                        _spatial.cKDTree(x_now))
+        else:
+            found = _neighbours.nearest(
+                self._x.numpy(), self._x.numpy(), n, self._search_tree,
+                self.search)
+        # the datum's own site first: where it is among the others it moves
+        # to the front, and where the search or a duplicate left it out it
+        # takes the last place's
+        is_own = found == own
+        found = _np.where(is_own.any(axis=1)[:, None],
+                          found[_np.arange(len(found))[:, None],
+                                _np.argsort(~is_own, axis=1, kind="stable")],
+                          _np.concatenate([own, found[:, :-1]], axis=1))
+        self._near_sites.assign(found)
+        self._near_built = x_now
+
+    def _site_rows(self):
+        """How many rows a batch of site solves holds, to bound the
+        `[rows, n, n]` arrays."""
+        return max(1, self._BLOCK // int(self._near_sites.shape[1]) ** 2)
+
+    def _marginals(self, rows, lam=None, eta=None):
+        """The local marginals `(m, v)` `[b]` of the data `rows`, each from
+        its neighbours' sites (itself included); the model's sites, or
+        `lam` and `eta` `[n_data]` if given."""
+        lam = self._lam if lam is None else lam
+        eta = self._eta if eta is None else eta
+        near = _tf.gather(self._near_sites, rows)
+        present = near < self._n_data
+        safe = _tf.where(present, near, 0)
+        width = int(self._near_sites.shape[1])
+        x_near = _tf.reshape(
+            self._transform(_tf.reshape(
+                _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
+            [_tf.size(rows), width, -1])
+        x_rows = self._transform(_tf.gather(self._x, rows))[:, None, :]
+        mean, var, _ = _sites.site_moments(
+            self._kernel, x_near, _tf.gather(lam, safe),
+            _tf.gather(eta, safe), present, x_rows, 1.0,
+            self.options.jitter, self._signed)
+        return mean[:, 0], _tf.maximum(var[:, 0], 1e-12)
+
+    @_tf.function
+    def _site_proposal(self, rows):
+        """The sites of the data `rows` after one damped step, from the
+        current sites of all."""
+        mean, var = self._marginals(rows)
+        g, dv = _sites.site_targets(
+            self.likelihoods[0], _tf.gather(self._y, rows), mean, var)
+        return _sites.site_step(
+            _tf.gather(self._lam, rows), _tf.gather(self._eta, rows), mean,
+            g, dv, self._DAMPING, self._signed)
+
+    def _proposals(self, rows):
+        """`_site_proposal` of `rows` in batches that fit the memory, as
+        NumPy arrays. Where a neighbourhood's factorization fails (a
+        Student-t's negative precisions), the negative precisions of its
+        sites are held at the floor, as many times as it takes, and counted
+        in `site_clips`."""
+        out_lam, out_eta = [], []
+        step = self._site_rows()
+        for first in range(0, len(rows), step):
+            batch = _tf.constant(rows[first:first + step], _tf.int64)
+            while True:
+                lam, eta = self._site_proposal(batch)
+                # a factorization that fails leaves NaN
+                if not self._signed or _tf.reduce_all(_tf.math.is_finite(
+                        lam)) and _tf.reduce_all(_tf.math.is_finite(eta)):
+                    break
+                self._clip_failures(batch.numpy())
+            out_lam.append(lam.numpy())
+            out_eta.append(eta.numpy())
+        return _np.concatenate(out_lam), _np.concatenate(out_eta)
+
+    def _clip_failures(self, rows):
+        """Hold at `SITE_FLOOR` the negative precisions of the sites of every
+        neighbourhood among `rows` that cannot be factorized (the factor of
+        one that cannot is NaN)."""
+        lam = self._lam.numpy()
+        near = self._near_sites.numpy()
+        mean, _ = self._marginals(_tf.constant(rows, _tf.int64))
+        failed = rows[~_np.isfinite(mean.numpy())]
+        members = _np.unique(near[failed][near[failed] < self._n_data])
+        negative = members[lam[members] < _sites.SITE_FLOOR]
+        lam[negative] = _sites.SITE_FLOOR
+        clipped = len(negative)
+        if not clipped:
+            raise ValueError("a neighbourhood of the sites cannot be "
+                             "factorized with every precision positive")
+        self.site_clips += clipped
+        self._lam.assign(lam)
+
+    def train_sites(self, max_sweeps: int = 200,
+                    batch_size: "int | None" = None,
+                    tolerance: float = 1e-6):
+        """
+        Fit the sites at the current kernel and likelihood parameters.
+
+        Damped Jacobi sweeps of the conditional-variational-inference
+        update (`geoml.latent.sites.site_step`, damping one half): in each
+        sweep every datum's local marginal is taken from its `n_near`
+        nearest sites, itself included, the expected log-likelihood's
+        derivatives at it give the site's target, and all the sites move
+        towards theirs together. It stops when no site, precision or
+        natural mean, moves more than `tolerance`. No bound is evaluated
+        and no step is accepted or rejected by one. A call continues from
+        the sites as they are and appends the largest change of each sweep
+        to `site_log`.
+
+        Parameters
+        ----------
+        max_sweeps
+            The most sweeps (epochs, with `batch_size`) to make.
+        batch_size
+            Update the sites a batch of data at a time, the batch's marginals
+            taken from the sites as the batches before it left them, over
+            random permutations of the data (a function of the seed and the
+            number of the sweep); a sweep is then one pass over all the
+            data. `None` is a full sweep, all the sites from one set of
+            marginals. The fixed point is the same.
+        tolerance
+            The largest change of a site, in precision or natural mean,
+            that counts as no change.
+
+        Raises
+        ------
+        ValueError
+            For a Gaussian likelihood, which has no sites; for a
+            `batch_size` below 1.
+
+        Returns
+        -------
+        bool
+            Whether the last sweep moved no site by `tolerance`. A
+            likelihood with a kink (Laplace, Huber) whose scale is small
+            against the latent field's uncertainty can leave the damped
+            iteration oscillating.
+        """
+        if not self._has_sites:
+            raise ValueError("a Gaussian likelihood has no sites: the model "
+                             "is trained by `train_full`")
+        if batch_size is not None and int(batch_size) < 1:
+            raise ValueError("batch_size must be at least 1, got %r"
+                             % (batch_size,))
+        self._refresh_site_neighbours()
+        n_data = self._n_data
+        clips = self.site_clips
+        for sweep in range(int(max_sweeps)):
+            lam0, eta0 = self._lam.numpy(), self._eta.numpy()
+            if batch_size is None or batch_size >= n_data:
+                lam, eta = self._proposals(_np.arange(n_data))
+                self._lam.assign(lam)
+                self._eta.assign(eta)
+            else:
+                rng = _np.random.Generator(_np.random.Philox(
+                    [self.options.seed, 5, len(self.site_log)]))
+                order = rng.permutation(n_data)
+                for first in range(0, n_data, int(batch_size)):
+                    rows = order[first:first + int(batch_size)]
+                    lam, eta = self._proposals(rows)
+                    index = _tf.constant(rows, _tf.int64)
+                    self._lam.scatter_update(_tf.IndexedSlices(lam, index))
+                    self._eta.scatter_update(_tf.IndexedSlices(eta, index))
+            change = float(max(
+                _np.abs(self._lam.numpy() - lam0).max(),
+                _np.abs(self._eta.numpy() - eta0).max()))
+            self.site_log.append(change)
+            if self.options.verbose:
+                print("\rSweep %s | Largest change: %s"
+                      % (str(sweep + 1), str(change)), end="")
+            if change < tolerance:
+                break
+        if self.options.verbose:
+            print("\n")
+        if self.site_clips > clips:
+            _warnings.warn(
+                "%d site precision(s) held at %g in this call, as the "
+                "design record's Student-t rule has it: a site went "
+                "negative past what its neighbourhood's factor allows"
+                % (self.site_clips - clips, _sites.SITE_FLOOR))
+        return bool(self.site_log and self.site_log[-1] < tolerance)
+
+    def refit_sites(self, max_sweeps: int = 200,
+                    batch_size: "int | None" = None,
+                    tolerance: float = 1e-6):
+        """
+        Fit the sites again from nothing, at the current parameters.
+
+        What to call after the likelihood's parameters or the kernel's
+        have been set by hand to something far from where the sites were
+        fitted, or to start over. A model does not take another data
+        container (`open(path, data=...)` and `cross_validate` are for
+        `VGPNetwork`; the site root holds its data), so the sites are always
+        those of the data the model was built on.
+
+        Parameters
+        ----------
+        max_sweeps
+            As in `train_sites`.
+        batch_size
+            As in `train_sites`.
+        tolerance
+            As in `train_sites`.
+
+        Returns
+        -------
+        bool
+            As `train_sites`.
+        """
+        if not self._has_sites:
+            raise ValueError("a Gaussian likelihood has no sites")
+        self._lam.assign(_tf.zeros([self._n_data], _tf.float64))
+        self._eta.assign(_tf.zeros([self._n_data], _tf.float64))
+        return self.train_sites(max_sweeps, batch_size, tolerance)
+
+    # ------------------------------------------------------------------ #
+    # the hyperparameters of a model with sites: rule S
+    # ------------------------------------------------------------------ #
+    def _site_parameters(self):
+        """The parameters the M-step moves: those of the tree, and a
+        Bernoulli likelihood's, whose expectation is smooth in them."""
+        own = {id(p) for p in self.leaves[0].all_parameters}
+        if type(self.likelihoods[0]) is _lk.Bernoulli:
+            own |= {id(p) for p in self.likelihoods[0].all_parameters}
+        return [p for p in self._all_parameters
+                if id(p) in own and not p.fixed]
+
+    def _frozen_sites(self):
+        """The sites as the M-step holds them. A Bernoulli likelihood's
+        `slope` and `shift` are the field's scale and location in the
+        link's own units, `u = slope (f + shift)`: the sites are held in
+        those units, which do not depend on the parameters the M-step
+        moves, and are read in the field's from the parameters' values now.
+        With `r` the slope over the slope the sites were fitted at and `c`
+        the shift: `lambda r^2` and `r (eta + lambda c0) - lambda r^2 c`.
+        Any other likelihood has the sites as they are."""
+        if self._fitted_at is None:
+            return self._lam, self._eta
+        slope0, shift0 = self._fitted_at[0], self._fitted_at[1]
+        slope = self.likelihoods[0].parameters["slope"].get_value()
+        shift = self.likelihoods[0].parameters["shift"].get_value()
+        ratio = slope / slope0
+        lam = self._lam * ratio ** 2
+        return lam, ratio * (self._eta + self._lam * shift0) - lam * shift
+
+    def _objective_function(self, variables):
+        """A traced function of a batch of rows that returns rule S's terms
+        for them and their gradient in `variables`: the Vecchia terms of
+        the pseudo-observations `z = eta / lam` of noise `1 / lam`, and the
+        local ones, `ell_i(m_i, v_i) + log(2 pi / lam_i) / 2 + lam_i
+        ((z_i - m_i)^2 + v_i) / 2`, the marginals taken at the parameters
+        now. Kept by the variables it differentiates."""
+        key = tuple(id(v) for v in variables)
+        cached = self.__dict__.setdefault("_objectives", {})
+        if key in cached:
+            return cached[key]
+
+        @_tf.function
+        def terms(rows):
+            with _tf.GradientTape() as tape:
+                lam, eta = self._frozen_sites()
+                lam = _tf.maximum(lam, _sites.SITE_FLOOR)
+                z = eta / lam
+                noise = 1.0 / lam
+                earlier = _tf.gather(self._earlier, rows)
+                present = earlier < self._n_data
+                safe = _tf.where(present, earlier, 0)
+                width = int(self._earlier.shape[1])
+                x_near = _tf.reshape(
+                    self._transform(_tf.reshape(
+                        _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
+                    [_tf.size(rows), width, -1])
+                x_rows = self._transform(_tf.gather(self._x, rows))
+                vecchia = _tf.reduce_sum(_nearest.conditional_log_density(
+                    self._kernel, x_near, _tf.gather(z, safe),
+                    _tf.gather(noise, safe), present, x_rows,
+                    _tf.gather(z, rows), _tf.gather(noise, rows), 1.0,
+                    self.options.jitter))
+                mean, var = self._marginals(rows, lam, eta)
+                lam_rows = _tf.gather(lam, rows)
+                local = _sites.expected_log_lik(
+                    self.likelihoods[0], _tf.gather(self._y, rows), mean,
+                    var) + _tf.reduce_sum(
+                        0.5 * _tf.math.log(2.0 * _np.pi / lam_rows)
+                        + 0.5 * lam_rows
+                        * ((_tf.gather(z, rows) - mean) ** 2 + var))
+                total = vecchia + local
+            return total, tape.gradient(
+                total, variables,
+                unconnected_gradients=_tf.UnconnectedGradients.ZERO)
+        cached[key] = terms
+        return terms
+
+    def _m_step(self, max_iter):
+        """Maximise rule S's objective over the free parameters by
+        L-BFGS-B with the autodiff gradient, at most `max_iter` iterations
+        (no ELBO is evaluated to accept the result). Returns the objective
+        at the end."""
+        free = self._site_parameters()
+        if not free:
+            return None
+        self._refresh_neighbourhoods()
+        self._refresh_site_neighbours()
+        if self._fitted_at is not None:
+            self._fitted_at.assign(_tf.stack([
+                self.likelihoods[0].parameters["slope"].get_value(),
+                self.likelihoods[0].parameters["shift"].get_value()]))
+        variables = [p.variable for p in free]
+        sizes = [int(_np.prod(v.shape)) for v in variables]
+        start = _np.concatenate([v.numpy().ravel() for v in variables])
+        low = _np.concatenate([p.min_transformed.numpy().ravel()
+                               for p in free])
+        high = _np.concatenate([p.max_transformed.numpy().ravel()
+                                for p in free])
+        step = self._site_rows()
+        everything = _np.arange(self._n_data)
+        terms = self._objective_function(variables)
+
+        def assign(x):
+            for variable, piece in zip(variables, _np.split(
+                    x, _np.cumsum(sizes)[:-1])):
+                variable.assign(piece.reshape(variable.shape))
+
+        def negative(x):
+            assign(x)
+            total, grad = 0.0, [_np.zeros(n) for n in sizes]
+            for first in range(0, self._n_data, step):
+                value, grads = terms(
+                    _tf.constant(everything[first:first + step], _tf.int64))
+                total += float(value)
+                grad = [a + g.numpy().ravel() for a, g in zip(grad, grads)]
+            return -total, -_np.concatenate(grad)
+
+        result = _optimize.minimize(
+            negative, start, jac=True, method="L-BFGS-B",
+            bounds=list(zip(low, high)), options={"maxiter": int(max_iter)})
+        assign(result.x)
+        for parameter in free:
+            parameter.refresh()
+        return -float(result.fun)
 
     def __repr__(self):
         s = "Site Gaussian process model\n\n"
@@ -320,28 +819,165 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             self._transform(self._x).numpy(),
             self.n_near if n_near is None else n_near)
 
-    def train_full(self, max_iter: int = 1000,
-                   batch_size: "int | None" = None):
+    def train_full(self, max_iter: "int | None" = None,
+                   batch_size: "int | None" = None,
+                   sweeps: "int | None" = None,
+                   m_step_iterations: "int | None" = None):
         """
-        Model training, by the nearest-neighbour likelihood: `NearestGP.train`.
+        Model training.
 
-        Adam on the negative log likelihood of the nearest-neighbour
-        (Vecchia 1988) form, each datum given its `n_near` nearest earlier
-        data in a coarse-to-fine ordering, over the transform's, kernel's,
-        ranges', warping's and noise's parameters together. A call continues
-        where the last stopped and appends to `training_log`. The ordering
-        and the neighbourhoods are found at the start of the call.
+        **A Gaussian likelihood**: `NearestGP.train`. Adam on the negative
+        log likelihood of the nearest-neighbour (Vecchia 1988) form, each
+        datum given its `n_near` nearest earlier data in a coarse-to-fine
+        ordering, over the transform's, kernel's, ranges', warping's and
+        noise's parameters together. A call continues where the last
+        stopped and appends to `training_log`. The ordering and the
+        neighbourhoods are found at the start of the call.
+
+        **A likelihood with sites**: cycles of `sweeps` site sweeps
+        (`train_sites`) and an M-step. The M-step moves the kernel's, the
+        transform's and the ranges' parameters (and a Bernoulli
+        likelihood's, `shift` and `slope`, the field having variance one so
+        that `slope` is the sill's square root) to maximise rule S: the
+        nearest-neighbour log density, in the ordering above, of the
+        pseudo-observations `eta / lambda` of noise `1 / lambda`, plus the
+        local terms `ell_i(m_i, v_i) + log(2 pi / lambda_i) / 2 +
+        lambda_i ((z_i - m_i)^2 + v_i) / 2`, the sites held and the local
+        marginals `(m_i, v_i)` taken again at each parameter value; by
+        L-BFGS-B with the automatic gradient. The call ends with sweeps
+        until the sites stop moving (at most 150), so that they belong to the
+        parameters it leaves. `training_log` gets the objective at the end of
+        each M-step. A Student-t likelihood's parameters are not trained
+        (use `train_sites`); neither are a Laplace, Huber or
+        epsilon-insensitive likelihood's own parameters, whose expectations
+        have no smooth derivative in them here.
 
         Parameters
         ----------
         max_iter
-            The number of iterations to train.
+            With a Gaussian likelihood the number of iterations (1000 if left
+            out); with sites the number of cycles (10).
         batch_size
-            How many data's terms each iteration sums, a random set drawn
-            without replacement and scaled by the number of data over
-            `batch_size`; `None` is the full batch.
+            With a Gaussian likelihood, how many data's terms each iteration
+            sums, a random set drawn without replacement and scaled by the
+            number of data over `batch_size`; `None` is the full batch.
+            Refused with sites: the M-step is full batch.
+        sweeps
+            With sites, the sweeps of a cycle (8).
+        m_step_iterations
+            With sites, the L-BFGS-B iterations of an M-step, at most (10).
+
+        Raises
+        ------
+        ValueError
+            For a `batch_size`, `sweeps` or `m_step_iterations` that the
+            likelihood does not use.
+        NotImplementedError
+            For a Student-t likelihood.
         """
-        self.train(max_iter, batch_size)
+        if not self._has_sites:
+            if sweeps is not None or m_step_iterations is not None:
+                raise ValueError("sweeps and m_step_iterations are for a "
+                                 "likelihood with sites; a Gaussian one has "
+                                 "none")
+            self.train(1000 if max_iter is None else max_iter, batch_size)
+            return
+        if batch_size is not None:
+            raise ValueError("the M-step of a likelihood with sites is full "
+                             "batch: batch_size must be left out")
+        if type(self.likelihoods[0]) is _lk.StudentT:
+            raise NotImplementedError(
+                "the parameters of a Student-t likelihood are not trained "
+                "(negative site precisions leave rule S without its "
+                "pseudo-observations): fix them and use `train_sites`")
+        for _ in range(self._CYCLES if max_iter is None else int(max_iter)):
+            self.train_sites(self._SWEEPS if sweeps is None else sweeps)
+            value = self._m_step(self._M_STEP_ITERATIONS
+                                 if m_step_iterations is None
+                                 else m_step_iterations)
+            if value is not None:
+                self.training_log.append(value)
+            if self.options.verbose:
+                print("\rCycle | Objective: %s" % str(value), end="")
+        if self.options.verbose:
+            print("\n")
+        if not self.train_sites(150):
+            _warnings.warn(
+                "the sites have not converged (largest change %.2e in the "
+                "last sweep): the likelihood may be too sharp for the "
+                "damped iteration; see `site_log`" % self.site_log[-1])
+
+    def _prediction_inputs(self):
+        if not self._has_sites:
+            return super()._prediction_inputs()
+        # the sites, in the place of the values: `_tile_answers` reads them
+        return (_tf.stack([self._lam, self._eta], axis=1), None,
+                self._field_variance())
+
+    def _tile_answers(self, x_data, safe, present, x_rows, n_here, n_rows,
+                      n_sub, valid, n_sim, dim, y_data, noise, variance,
+                      jitter, prior):
+        if not self._has_sites:
+            return super()._tile_answers(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sub, valid,
+                n_sim, dim, y_data, noise, variance, jitter, prior)
+        likelihood = self.likelihoods[0]
+        sites = _tf.gather(y_data, safe)
+        lam_near, eta_near = sites[..., 0], sites[..., 1]
+        there = _tf.constant(present)
+        x_near = _tf.constant(x_data[safe])
+        mean, var, weights = _sites.site_moments(
+            self._kernel, x_near, lam_near, eta_near, there, x_rows,
+            variance, jitter, self._signed)
+        if self._signed:
+            # a neighbourhood that cannot be factorized has NaN for a
+            # factor: its negative precisions are held at the floor, as the
+            # fit holds them
+            failed = ~_tf.reduce_all(_tf.math.is_finite(mean), axis=-1)
+            if _tf.reduce_any(failed):
+                _warnings.warn(
+                    "a prediction neighbourhood's sites cannot be "
+                    "factorized: its negative precisions are held at %g"
+                    % _sites.SITE_FLOOR)
+                held = _tf.where(failed[:, None], _tf.maximum(
+                    lam_near, _sites.SITE_FLOOR), lam_near)
+                mean, var, weights = _sites.site_moments(
+                    self._kernel, x_near, held, eta_near, there, x_rows,
+                    variance, jitter, True)
+        if n_sim > 0:
+            # realizations by Matheron's rule on the pseudo-observations
+            # `eta / lam` of noise `1 / lam`; a negative precision is held at
+            # the floor, where it has none
+            lam_pos = _tf.maximum(lam_near, _sites.SITE_FLOOR)
+            if self._signed:
+                if _tf.reduce_any(lam_near < _sites.SITE_FLOOR):
+                    _warnings.warn(
+                        "the realizations hold the negative site precisions "
+                        "of the neighbourhoods at %g" % _sites.SITE_FLOOR)
+                weights = _sites.site_moments(
+                    self._kernel, x_near, lam_pos, eta_near, there, x_rows,
+                    variance, jitter)[2]
+            draws = self._tile_realizations(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sim, dim,
+                variance, prior, weights, eta_near / lam_pos, 1.0 / lam_pos)
+            sims = _tf.reshape(draws, [-1, 1, n_sim])
+        else:
+            sims = _tf.zeros([n_here * n_rows, 1, 0], _tf.float64)
+        mean = _tf.reshape(mean, [-1, 1])
+        var = _tf.reshape(var, [-1, 1])
+        # the likelihood writes its own fields, as `VGPNetwork` has it: a
+        # block's rows are averaged by `n_splits`, the number of blocks
+        answer = likelihood.predict(
+            mean, var, sims, var, include_noise=True,
+            n_splits=None if n_sub == 1 else n_here * n_rows // n_sub)
+        keep = valid.ravel()
+        # a one-row answer comes back from the likelihood as a scalar
+        return {key: _tf.boolean_mask(
+                    _tf.reshape(value, [-1]) if value.shape.rank == 0
+                    else value, keep)
+                for key, value in answer.items()
+                if key not in ("proportions", "divided",
+                               "dominance_divided")}
 
     def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None,
                 tiles: "bool | None" = None):
@@ -366,5 +1002,27 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             Whether a regular grid is predicted in tiles; left out, it is
             `True` for a model without a `search` and `False` for one with
             one.
+
+        Notes
+        -----
+        **A likelihood with sites.** Each row conditions on its `n_near`
+        nearest sites as on Gaussian pseudo-observations `eta / lambda` of
+        noise `1 / lambda` (`geoml.latent.sites.site_moments`), which gives
+        the latent mean and variance (`latent_mean`, `latent_variance`), and
+        the likelihood's own `predict` writes the rest, as `VGPNetwork`
+        does: the probability, entropy and uncertainty of a Bernoulli, the
+        prediction, `dispersion` and `noise_variance` of a continuous
+        likelihood, whose prediction is the mean of the realizations, so
+        that `n_sim` must be at least 1. The realizations are Matheron's
+        rule with the lattice prior draw and one noise draw per datum
+        scaled by `1 / lambda`, over the neighbouring sites, as
+        `NearestGP`'s are; the variable's realizations are the likelihood's
+        reading of them (probabilities for a Bernoulli). Tiles, blocks and
+        the search ellipsoid are the shared code's. A continuous variable's
+        cut-off shares (`proportions`) are not written.
         """
+        if self._has_sites and n_sim == 0 and self.likelihoods[0].warped:
+            raise ValueError(
+                "a %s likelihood predicts from realizations: n_sim must be "
+                "at least 1" % type(self.likelihoods[0]).__name__)
         super().predict(newdata, n_sim, n_near, tiles)
