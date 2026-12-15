@@ -12,7 +12,8 @@ tiles on regular grids and block support (section 3, "Tiles and blocks"), and
 `NearestGP` takes an optional search ellipsoid with octants (section 3,
 "Search ellipsoid"). Since 2026-12-15 (step V1) `site_models.SiteVGP` builds
 the same model in `VGPNetwork`'s form, ready for per-datum sites (section 3,
-"The site model").
+"The site model"), and since step V3 it takes a second layer, a deep GP of
+two layers with a site to each datum (section 3, "A second layer").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -829,6 +830,204 @@ check of the objective at `n_near = N` against the dense identity gave a
 difference of 8e-8 (the test holds it to 1e-6), and of the Matern-5/2
 trajectories at N = 1024 one ended 2.8% from the dense range (limit 5%).
 
+### A second layer (2026-12-15, step V3)
+
+`SiteVGP` takes two variables, the parent's and the child's, as
+`VGPNetwork` does for a deep GP of two layers, and the construction reads
+the same:
+
+| `VGPNetwork` | `SiteVGP` |
+|---|---|
+| `root = BasicInput(data)` | `root = SiteInput(data)` |
+| `inner = BasicGP(root)` | `inner = SiteGP(root)` |
+| `child = BasicGP(Concatenate(root, inner))` | `child = SiteGP(latent.Concatenate(root, inner))` |
+| `variables={"P": Gaussian, "B": Bernoulli}`, `latent_network=[inner, child]` | the same |
+
+The child reads `(x, P(x))`: the coordinates and the parent's output, its
+`ranges` holding one more value than the root has dimensions (the parent
+output's range last). Neighbourhoods are found in the coordinates alone, in
+the child's ranges of them, and do not move while the parent's output
+changes. Only this form is accepted (a parent that is the root's `SiteGP`,
+a child on exactly `(root, parent)`); a parent output alone, three layers, a
+parent that is not Gaussian, a child that is not a `Bernoulli` and a search
+ellipsoid raise at construction, and a kernel with no expected kernel
+(`Spherical`, `Cubic`) raises a `ValueError` naming those that have one.
+
+**What the child's covariance is.** For a neighbourhood of `m` sites and the
+row (`q = m + 1` locations) the parent's *joint* Gaussian law on the `q`
+locations (mean `q`, covariance `q x q`) comes from a parent solved afresh:
+simple kriging of its sites, which are its data (precision one over the noise,
+natural mean the warped value over the noise), on the `2 n_near` parent sites
+nearest the datum in the parent's coordinates (`latent.sites.parent_law`;
+the table `_near_parent`; in prediction the nearest to the tile or row's
+centre, by a k-d tree). The child's Gram matrix and cross-covariances are the
+expected kernel `E[k((x, u), (x', u'))]` over that law
+(`latent.sites.expected_gram`, which calls `network._expected_kernel`, the
+function `VGPNetwork` uses, to 1e-16 on pairs): closed form for the Gaussian
+kernel, mixtures of eight Gaussians for `Exponential`, `Matern32` and
+`Matern52`, and `RationalQuadratic`'s. The covariance between the parent's
+values at two locations is part of the law and is essential: with only its
+marginals the child's covariance of two neighbours is wrong where the parent
+is correlated across them (below). The local posterior is then the V2 algebra
+on that Gram (`latent.sites.gram_moments`, the body of `site_moments` with the
+Gram given instead of built: bit for bit the same one-layer numbers, below).
+
+**Training.** The parent is trained first and held (`train_parent`, which is
+`train_full` of the one-layer Gaussian `parent_model`: Adam on its own
+nearest-neighbour likelihood, as V1). `train_sites` and `train_full` then
+fit the child's sites by the V2 step on the expected Gram and its own
+parameters (the ranges, the kernel's and the Bernoulli's `slope` and `shift`)
+by rule S with the expected Gram (the Vecchia term of the pseudo-observations
+on it, plus the local terms), the parent's law a constant (`stop_gradient`).
+This is the V0g design (the parent has its own data); the parent's
+hyperparameters are not trained through the child, and the root's transform
+is held. The parent's own sites are not state: they are its data over the
+noise and are found again on `open`; the child's are saved as in V2
+(`_SAVED_STATE`), and `open` reproduces both and every prediction to the last
+bit (test `test_both_layers_are_saved_and_opened`).
+
+**Predict.** The child's latent mean and variance at a row, from its
+`n_near_predict` nearest child sites with the expected kernel over the
+parent's joint law on the row and those sites; the fields are written by the
+`Bernoulli` as in V2. `n_sim` above zero (realizations through the layers)
+raises `NotImplementedError` (plan 14.2), and so does `tiles=True`; a call
+without tiles does one neighbourhood per row (and per block, with its
+sub-points as rows). Batches of rows are `_DEEP_COST = 8` times smaller than
+a layer's (`_site_rows`), the memory `O(chunk (n_near + 1)^2 K)` for the
+`K = 8` components.
+
+**What it is not.** The expected kernel is a *closure*: the child's
+covariance is `E[k]` and the local posterior is Gaussian with it. `VGPNetwork`
+(joint propagation) also takes `E[k_* K^-1 ... k_*]`-type second moments of an
+uncertain input (`network._UNCERTAIN_POINTS_SECOND_MOMENT`, on by default),
+which this does not (plan 13.5, and the V0g design). The two differ by that
+Jensen gap, which grows with the parent's uncertainty (the numbers below).
+
+**Numbers.** "RMS z" is the root mean square of (child latent mean of the
+site model minus that of the reference) over the reference's posterior sd, at
+the test points; "ratio" the smallest ratio of the two variances.
+
+*Gate 1, the pair statistics* (`test_the_pair_statistics_equal_the_expected_kernel_of_the_network`):
+`expected_gram` against `network._expected_kernel` pair by pair on random
+joint laws, for the Gaussian, Matern-3/2, Exponential, Matern-5/2 and rational
+quadratic kernels: largest difference 1e-16 (limit 1e-8).
+
+*Gate 2, `n_near = N`* (`test_with_every_datum_a_neighbour_it_is_the_dense_expected_kernel_model`):
+the sites against a dense NumPy iteration on the expected Gram, and the
+prediction against the dense posterior, N = 60, four kernels: RMS z 5e-9, largest
+mean difference 1e-8 (limit 1e-6); the objective at every site against the
+dense identity to 1e-8, and its autodiff gradient against central differences
+to 1.2e-9 (`test_the_objective_at_every_site_is_the_dense_identity_of_the_closure`,
+`test_the_gradient_of_the_second_layers_objective_is_the_finite_one`).
+
+*Gate 3, against `VGPNetwork`* (`test_the_second_layer_is_the_vgp_network_without_the_second_moment`).
+Compared: the child's latent mean at 60 test points of N = 300 data (noise
+sd of the parent 0.3, Gaussian child), `VGPNetwork` with inducing points at
+all the data and joint propagation, its parent's variational parameters set
+to those of a parent-only network and held, only the child trained (400 Adam
+steps, 0.05), in units of its posterior sd. It is comparable to the
+dense expected-kernel model of the closure only if the second moment is left
+out: with `_UNCERTAIN_POINTS_SECOND_MOMENT = False` the network equals the dense
+reference (RMS z 1.2e-5, variance ratios 1 +/- 4e-5) and the site model at
+fit 32 / predict 64 is within the limit of the network's sd. **With the
+second moment on, the network's default, the literal gate of 5% fails**: the
+network differs from the dense expected-kernel model by RMS z 0.064 (N = 60)
+and 0.070 (N = 300), and the site model from the network by 0.070 and 0.081.
+The gap is the second moment, not the neighbourhood: it shrinks with the
+parent's uncertainty (site model against network: 0.0053 at a parent noise sd
+of 0.05, 0.013 at 0.1, 0.070 at 0.3, 0.090 at 0.6; `site_deep_gates.py vgp`).
+The decision of whether the second moment is to join the local child is open.
+The variance shows it too: at N = 100 and parent noise sd 0.3 the site
+model's predictive variance is 1.145 times the network's (0.999 without the
+second moment), so the closure over-states the predictive variance by about
+14% there; the test checks the mean only, and, with the second moment left
+out of the network, it is close to a restatement of gate 2 (it checks that
+the network's own construction equals the closure).
+
+*Gate 4, a Gaussian-kernel child at N = 1024* (`test_the_gaussian_kernel_child_at_1024_data_is_the_dense_model`,
+`site_deep_gates.py large`): fit 64 / predict 128 against the dense
+expected-kernel model, 128 test points. RMS z of the first cell (sill 1,
+truth 0) 0.0114, and the table below has the four of the script. It passes (0.05), so
+**no master sites are added**: the Gaussian kernel, which one layer's raw
+nearest data do not serve (0.35 sd of error at 64 neighbours), is served here;
+the likely reason, not tested, is that the sites carry the field and the
+Gaussian child sees a parent whose output varies slowly across a
+neighbourhood. (This rests on the sill
+and range tested; a Gaussian child at sill 9 or short ranges is untested.)
+
+*Gate 5, the parent's marginals alone* (`test_the_marginals_of_the_parent_alone_do_not_reproduce_the_dense_model`):
+with the joint law's off-diagonal removed the model at `n_near = N` is 0.08 to
+0.11 from the dense model in RMS z at N = 60, 150 and 300 (Gaussian and
+Matern-3/2), against 5e-9 with the joint law (the plan expected about 0.2
+against 0.04; the measured failure is smaller but about 1e7 times the joint
+law's).
+
+*Gate 6* is the persistence test above; *gate 7*: 98 arrays (a Gaussian
+`SiteVGP` with and without a search ellipsoid, probit, Laplace and Huber
+`SiteVGP`, `NearestGP` on a grid and blocks with `n_sim`, `GP`, training
+logs, sites) are identical to the last bit between the tree before this step
+(72b27e3) and after it, the pristine tree twice agreeing with itself
+(`site_deep_gates.py probe`).
+
+*V0g's cells* (N = 300, fit 32, 300 test points, `site_deep_gates.py v0g`),
+RMS z at predict 64 / ratio of variances:
+
+| kernel | sill | truth | predict 32 | predict 64 |
+|---|---|---|---|---|
+| Gaussian | 1 | 0 | 0.0688 / 0.983 | 0.0230 / 0.976 |
+| Gaussian | 1 | 1 | 0.0910 / 0.987 | 0.0342 / 0.970 |
+| Gaussian | 4 | 0 | 0.0916 / 0.913 | 0.0380 / 0.904 |
+| Gaussian | 4 | 1 | 0.0811 / 0.895 | 0.0332 / 0.868 |
+| Matern-3/2 | 1 | 0 | 0.0405 / 0.991 | 0.0132 / 0.989 |
+| Matern-3/2 | 1 | 1 | 0.0389 / 0.996 | 0.0138 / 0.995 |
+| Matern-3/2 | 4 | 0 | 0.0324 / 0.979 | 0.0101 / 0.976 |
+| Matern-3/2 | 4 | 1 | 0.0373 / 0.982 | 0.0125 / 0.981 |
+
+*N = 1024, fit 64, Gaussian kernel* (`site_deep_gates.py large`, 128 test
+points, RMS z of the latent mean / smallest variance ratio against the dense
+expected-kernel model), the gate's four cells:
+
+| sill | truth | predict 64 | predict 128 | sweeps, fit time |
+|---|---|---|---|---|
+| 1 | 0 | 0.0416 / 0.995 | 0.0102 / 0.993 | 36, 16.7 s |
+| 1 | 1 | 0.0366 / 0.995 | 0.0098 / 0.992 | 36, 15.6 s |
+| 4 | 0 | 0.0445 / 0.973 | 0.0126 / 0.971 | 53, 22.6 s |
+| 4 | 1 | 0.0418 / 0.978 | 0.0159 / 0.975 | 52, 22.3 s |
+
+All four are under 0.05 at predict 128 (and, narrowly, at 64): **no master
+sites**. The Matern-3/2 cells at N = 1024 were not run (N = 300 above is
+within 0.014 at predict 64).
+
+*Rule S* (N = 300, Matern-3/2, from 0.5 times the truth's range and slope, 8
+cycles): the dense optimum of the closure's bound is range 1.444, sill 0.670;
+fit 32 ends at 1.69 and 0.694 (the dense bound 0.13 nats below its optimum),
+fit 64 at 1.52 (5% off) and 0.679.
+
+*Cost* (`site_deep_gates.py time one` / `time two`, N = 1024, fit 64 /
+predict 128, Gaussian child, 32 logical CPUs, medians of 5 sweeps and 3
+predictions, one fresh process each; another job was running on the machine,
+so the figures are indicative): a sweep takes 0.048 s in one layer (47
+microseconds a datum) and 0.418 s in two (409 microseconds, **8.7 times**); a
+prediction of 1000 rows without tiles 0.38 s against 3.50 s (**9.2 times**);
+sites from zero 34 sweeps, 1.4 s against 11.7 s; an M-step of 3 L-BFGS-B
+iterations 6.9 s (two layers only). Peak working set of the process
+(TensorFlow's baseline included) 995 MB in one layer and 1280 MB in two. The
+plan's estimate was 8 d to 15 times; with the Matern-3/2 child (eight
+components) a sweep takes 0.633 s, 13 times. The Gaussian
+kernel's closed form is the cheapest, and the cost grows with the number of
+mixture components.
+
+**Limits and deviations.** The expected kernel is the closure above, not the
+`VGPNetwork` bound. The parent is Gaussian, with its own data, trained before
+the child and held; no joint training. The parent's law is taken on the `2
+n_near` nearest parent sites, not on all of them. Realizations through the
+layers, tiles, a search ellipsoid, a child that is not a `Bernoulli`, a
+parent output alone as the child's input, a trend and directional data are not
+built. Three layers raise. `SiteGP`'s signature is unchanged, and no existing
+parameter's registration order moved: a second layer registers the tree's
+parameters (the child's, then the parent's through the shared nodes) and then
+the likelihoods in the user's order, as `VGPNetwork` does.
+
 **Seams for the next steps** (nothing of them is built):
 
 - *Several latents and variables (V4).* The sites of V2 are `[n_data]`, one
@@ -837,10 +1036,10 @@ trajectories at N = 1024 one ended 2.8% from the dense range (limit 5%).
   several of each is a longer list; `size` of `SiteGP` is the argument that
   stays 1 until then. `_NearestConditioning` has two hooks, `_prediction_inputs`
   and `_tile_answers`, which `SiteVGP` overrides with sites.
-- *A second layer (V3).* `SiteGP` takes only a `SiteInput` as parent; a
-  `SiteGP` child would read `(x, P(x))`, so `in_ranges` and the mixin's
-  `_transform` are where the input of a node is decided, and the neighbours
-  stay in the geographic coordinates (`_x`).
+- *A second layer (V3)* is built, above. Seams it leaves: the child's input
+  is decided in `SiteGP.in_ranges` and the mixin's `_transform`, the
+  neighbours stay in the geographic coordinates (`_x`), and `parent_model` is
+  where a third layer or a joint training of the parent would attach.
 
 ## 4. Where it attaches: A, built
 
@@ -885,10 +1084,14 @@ scores or memory at equal time), then B's site machinery if it pays.
   `_support_weights`.
 - `_TILE_REACH` is one value from one 3-D case.
 - Several variables, deep networks, sample support, and a trend or
-  directional data in `NearestGP` (`GP` has them). `SiteVGP` has, since step
+  directional data in `NearestGP` (`GP` has them). `SiteVGP` has a second
+  layer since step V3 (not done: realizations through the layers, tiles, a
+  search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
+  parent's hyperparameters trained through the child, the second moment of an
+  uncertain input). `SiteVGP` has, since step
   V2, the probit, Laplace, Huber, epsilon-insensitive and Student-t
   likelihoods of one component; several variables or latents, categories,
-  joint draws and a second layer are steps V3 and V4 of the plan, and a
+  joint draws and several latents are step V4 of the plan, and a
   trained sill beyond the Bernoulli's slope, a range prior, `train_svi`,
   the likelihood parameters of the kinked likelihoods, the Student-t's
   parameters, `cross_validate` and `open(path, data=...)` are not there

@@ -388,9 +388,14 @@ def test_what_the_site_model_refuses():
     _raises(ValueError, lambda: _build(variables={"V": lk.Gaussian()},
                                        likelihood=lk.Gaussian()),
             "twice")
-    _raises(NotImplementedError,
+    # two variables are a second layer (step V3), which wants two leaves
+    _raises(ValueError,
             lambda: _build(variables=["V", "V"],
                            likelihood=[lk.Gaussian(), lk.Gaussian()]),
+            "second layer")
+    _raises(NotImplementedError,
+            lambda: _build(variables=["V", "V", "V"],
+                           likelihood=[lk.Gaussian()] * 3),
             "step V4")
     _raises(ValueError, lambda: sm.SiteVGP(_points(20, 1), "V",
                                            lk.Gaussian(), None),

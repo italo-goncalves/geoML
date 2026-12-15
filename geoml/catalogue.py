@@ -82,6 +82,8 @@ FUNCTIONS = {
     "geoml.site_models.SiteVGP.train_sites": "workflow",
     "geoml.site_models.SiteVGP.refit_sites": "workflow",
     "geoml.site_models.SiteVGP.sites": "workflow",
+    "geoml.site_models.SiteVGP.train_parent": "workflow",
+    "geoml.site_models.SiteVGP.parent_sites": "workflow",
     "geoml.site_models.SiteVGP.predict": "workflow",
     "geoml.site_models.SiteVGP.neighbour_radius": "workflow",
     "geoml.site_models.SiteVGP.save": "workflow",
@@ -175,6 +177,8 @@ WORKFLOW = {
         "search": "geoml.data.neighbours.SearchEllipsoid",
         "seed": "geoml.stats.random.set_seed",
         "train": "geoml.site_models.SiteVGP.train_full",
+        # a second layer (two variables): the parent is trained first
+        "train_parent": "geoml.site_models.SiteVGP.train_parent",
         "predict": "geoml.site_models.SiteVGP.predict",
         # how far a neighbourhood reaches, in ranges
         "diagnose": "geoml.site_models.SiteVGP.neighbour_radius",

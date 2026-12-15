@@ -34,6 +34,7 @@ import tensorflow as _tf
 
 import geoml.data as _data
 import geoml.latent.nearest as _nearest
+import geoml.latent.network as _network
 import geoml.latent.sites as _sites
 import geoml.likelihood as _lk
 import geoml.models as _models
@@ -70,6 +71,31 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     ("rule S" of the design record); the other likelihoods' parameters are
     held at the values they were given.
 
+    **A second layer.** Two variables, the parent's and the child's, make a
+    deep model of two layers, built as `VGPNetwork`'s are: a `SiteGP`
+    `inner` on the root, which has a Gaussian likelihood of its own variable
+    (the parent), and a `SiteGP` on `geoml.latent.Concatenate(root, inner)`
+    (the child), which has a `Bernoulli` likelihood. `variables` is
+    `{"P": Gaussian, "B": Bernoulli}` and `latent_network` is `[inner,
+    child]`, in the same order. The child reads the coordinates and the
+    parent's output together, its `ranges` holding one more value than the
+    root has dimensions. Neighbourhoods are found in the coordinates alone,
+    in the child's ranges of them. The child's covariance between two
+    locations is the expected kernel over the parent's *joint* law at the
+    locations (`geoml.latent.sites.expected_gram`): for each neighbourhood
+    the parent is solved afresh on the neighbourhood and the row from its
+    `2 n_near` nearest data, whose sites are the data over the noise, and the
+    expected kernel is the closed form of `VGPNetwork`'s joint propagation
+    (the Gaussian kernel exactly, `Exponential`, `Matern32`, `Matern52` and
+    `RationalQuadratic` as mixtures of Gaussians). The parent is trained
+    first, by `train_parent`, and held: `train_sites` and `train_full` then
+    fit the child's sites and its own parameters, the field's ranges and the
+    Bernoulli's `slope` and `shift`, the parent's law fixed. It is a closure
+    of the expected kernel, not a bound: it leaves out the second moment of
+    the child's output at an uncertain input, which `VGPNetwork` includes.
+    `predict` writes the child's variable only, with `n_sim` zero, a
+    neighbourhood to each row or block and no tiles or search ellipsoid.
+
     Parameters
     ----------
     data
@@ -77,7 +103,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         the variable, or a censored one, are left out.
     variables
         The name of the variable to model, or a mapping from it to its
-        likelihood, in which case `likelihoods` is left out. One variable.
+        likelihood, in which case `likelihoods` is left out. One variable,
+        or two in a second layer, the parent's and the child's.
     likelihoods
         The variable's `geoml.likelihood.Gaussian` (with its warping), or
         a `Bernoulli`, `Laplace`, `Huber`, `EpsilonInsensitive` or
@@ -88,7 +115,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         The tree's leaf, a `geoml.latent.sites.SiteGP`, of a kernel that is
         a function of the distance alone: `Exponential`, `Matern32`,
         `Matern52`, `Gaussian`, `RationalQuadratic`, `Spherical` or `Cubic`.
-        The Gaussian kernel is not served by neighbourhoods.
+        The Gaussian kernel is not served by neighbourhoods. For a second
+        layer, the list of the two leaves, the parent's and the child's, one
+        per likelihood and in the same order (the child's kernel is then one
+        of those with an expected kernel).
     directional_data
         Not supported yet; must be left out.
     options
@@ -108,9 +138,14 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     Attributes
     ----------
     leaves : list
-        The tree's output nodes: the one `SiteGP`.
+        The tree's output nodes: the one `SiteGP` (the child's, in a second
+        layer).
     latent_network
         The single leaf.
+    parent_model
+        In a second layer, the parent as a one-layer Gaussian `SiteVGP` on
+        its own variable, sharing the nodes and the likelihood; `None`
+        otherwise.
     training_log : list of float
         With a Gaussian likelihood, the nearest-neighbour log likelihood at
         each training step; with sites, the objective of rule S at the end of
@@ -126,14 +161,19 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     ------
     NotImplementedError
         At construction, for a likelihood of more than one component or
-        other than those above (categories, joint draws), several variables,
-        or a node of more than one latent variable: the later steps of the
-        design record.
+        other than those above (categories, joint draws), more than the two
+        variables of a second layer, or a node of more than one latent
+        variable: the later steps of the design record; in a second layer,
+        a parent that is not Gaussian, a child that is not a `Bernoulli`, or
+        a `search`. From `predict` of a second layer, for `n_sim` above zero
+        (realizations through layers) or `tiles=True`.
     ValueError
         For a variable of the other kind than the likelihood's (binary for
         `Bernoulli`, continuous for the rest) or fewer than two data with a
         value, data with a support or uncertain locations, directional data,
-        a kernel that is not supported, a likelihood with a `nugget` or a
+        a kernel that is not supported (in a second layer, one with no
+        expected kernel), leaves that are not a second layer, a likelihood
+        with a `nugget` or a
         `sharpness`, `n_near` or `n_near_predict` below 1, or a `search` that
         does not fit the data's dimension or wants more data than
         `n_near`.
@@ -144,8 +184,13 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     prediction row `O(n_near_predict^3)` and `O(log N)` to find its
     neighbourhood; with sites, a sweep is `O(N n_near^3)` and a step of
     `train_full` is `train_sites` and an M-step of as many such passes as
-    L-BFGS-B evaluates. The data are read when the model is built, so the
-    model cannot be cross-validated or refitted on other data
+    L-BFGS-B evaluates. A second layer adds, to each neighbourhood's
+    factorization, the parent's solve on `2 n_near` sites and the expected
+    kernel, `O(K n_near^2 d)` exponentials for the `K` components of the
+    kernel (8 for the Matern family), a few times a layer's cost (design
+    record); its batches of rows are smaller to bound that memory. The
+    data are read when the model is built, so the model
+    cannot be cross-validated or refitted on other data
     (`cross_validate` and `open(path, data=...)` are for `VGPNetwork`).
 
     Examples
@@ -180,6 +225,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     _CYCLES = 10
     # the rows of a batch for the minibatch sweeps
     _SWEEP_BATCH = 256
+    # a second layer's batch holds this many times fewer rows than a
+    # layer's: its arrays are the expected kernel's, one per kernel
+    # component and input dimension, and the parent's solve
+    _DEEP_COST = 8
 
     def __init__(self, data: "_data.PointData",
                  variables: "str | Sequence[str] | dict",
@@ -220,10 +269,17 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise ValueError(
                 "%d variable(s) but %d likelihood(s); each variable takes "
                 "exactly one" % (len(names), len(likelihoods)))
+        given = list(likelihoods)
+        parent_model = None
+        if len(names) == 2:
+            parent_model, names, likelihoods, latent_network = \
+                self._two_layers(data, names, likelihoods, latent_network,
+                                 options, n_near, n_near_predict, search)
         if len(names) != 1:
             raise NotImplementedError(
-                "SiteVGP models one variable until step V4 of "
-                "docs/subset-conditioning.md, got %d" % len(names))
+                "SiteVGP models one variable, or two in a second layer, "
+                "until step V4 of docs/subset-conditioning.md, got %d"
+                % len(names))
         variable, likelihood = names[0], likelihoods[0]
         if type(likelihood) not in self._LIKELIHOODS \
                 or likelihood.size != 1:
@@ -250,6 +306,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "alone; got %s" % (
                     ", ".join(k.__name__ for k in self._KERNELS),
                     type(latent_network.kernel).__name__))
+        if parent_model is not None:
+            self._check_child(latent_network, likelihood, search)
 
         if variable not in data.variables:
             raise ValueError("%r is not a variable of the data" % variable)
@@ -287,12 +345,16 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         self.variables = [variable]
         self.likelihoods = [likelihood]
         self.leaves = [latent_network]
+        self.parent_model = parent_model
         self.n_near = int(n_near)
         self.n_near_predict = int(n_near_predict)
         self._register(latent_network)
         # the likelihoods are registered after the tree, as in `VGPNetwork`:
-        # a save stores the parameters by position
-        self._register(likelihood)
+        # a save stores the parameters by position, and a second layer's two
+        # in the order they were given
+        for registered in (given if parent_model is not None
+                           else [likelihood]):
+            self._register(registered)
         # a Bernoulli likelihood has no warping
         if likelihood.warped:
             self.warping = likelihood.warping
@@ -316,12 +378,70 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         self._build_neighbourhoods(search)
         self._build_sites()
 
+    @classmethod
+    def _two_layers(cls, data, names, likelihoods, leaves, options, n_near,
+                    n_near_predict, search):
+        """Splits two variables and two leaves into the parent's one-layer
+        model and the child's variable, likelihood and leaf, as
+        `(parent_model, [name], [likelihood], leaf)`."""
+        if not isinstance(leaves, (list, tuple)) or len(leaves) != 2 \
+                or not all(isinstance(leaf, _sites.SiteGP) for leaf in leaves):
+            raise ValueError(
+                "two variables are a second layer: latent_network is the "
+                "list of their two leaves, one per likelihood and in the "
+                "same order")
+        deep = [leaf.deep for leaf in leaves]
+        if deep.count(True) != 1 or leaves[deep.index(True)].inner \
+                is not leaves[deep.index(False)]:
+            raise ValueError(
+                "the two leaves are not a second layer: one must be a "
+                "SiteGP on Concatenate(root, inner) and the other that "
+                "inner node")
+        child = deep.index(True)
+        parent = 1 - child
+        if type(likelihoods[parent]) is not _lk.Gaussian:
+            raise NotImplementedError(
+                "the parent of a second layer takes a Gaussian likelihood "
+                "(its sites are then its data over the noise); got %s"
+                % type(likelihoods[parent]).__name__)
+        if search is not None:
+            raise NotImplementedError(
+                "a second layer does not take a search ellipsoid: the "
+                "parent's sites are the nearest of the child's frame")
+        parent_model = SiteVGP(
+            data, {names[parent]: likelihoods[parent]},
+            latent_network=leaves[parent], options=options,
+            n_near=n_near, n_near_predict=n_near_predict)
+        return (parent_model, [names[child]], [likelihoods[child]],
+                leaves[child])
+
+    def _check_child(self, leaf, likelihood, search):
+        """Refuses what a second layer's child does not take."""
+        if type(likelihood) is not _lk.Bernoulli:
+            raise NotImplementedError(
+                "the child of a second layer takes a Bernoulli likelihood: "
+                "a Gaussian one is a deep Gaussian model with no sites, and "
+                "the likelihoods that predict from realizations need them "
+                "through the layers, which are not built (step V3 of "
+                "docs/subset-conditioning.md); got %s"
+                % type(likelihood).__name__)
+        if not _network._expected_kernel_supported(leaf.kernel):
+            raise ValueError(
+                "a second layer's child takes a kernel with an expected "
+                "kernel: Gaussian, Exponential, Matern32, Matern52 or "
+                "RationalQuadratic; got %s" % type(leaf.kernel).__name__)
+
     # ------------------------------------------------------------------ #
     # sites
     # ------------------------------------------------------------------ #
     @property
     def _has_sites(self):
         return type(self.likelihoods[0]) is not _lk.Gaussian
+
+    @property
+    def _deep(self):
+        """Whether the model has a second layer."""
+        return self.parent_model is not None
 
     @property
     def _signed(self):
@@ -352,6 +472,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             if type(self.likelihoods[0]) is _lk.Bernoulli else None
         self._near_sites = _tf.Variable(
             _tf.zeros([self._n_data, min(self.n_near, self._n_data)],
+                      _tf.int64), trainable=False)
+        # a second layer: each datum's nearest sites of the parent
+        self._parent_built = None
+        self._near_parent = None if not self._deep else _tf.Variable(
+            _tf.zeros([self._n_data, min(2 * self.n_near,
+                                         self.parent_model._n_data)],
                       _tf.int64), trainable=False)
 
     # the saved state: None for a model with no sites, which `persistence`
@@ -400,7 +526,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     def _refresh_site_neighbours(self):
         """Find each datum's `n_near` nearest data, itself first, in the
         transform's current coordinates, unless the table already stands for
-        them (a change of scale moves no neighbour)."""
+        them (a change of scale moves no neighbour). A second layer's
+        parent sites are found too."""
+        if self._deep:
+            self._refresh_parent_neighbours()
         x_now = self._transform(self._x).numpy()
         if self._near_built is not None:
             with _np.errstate(all="ignore"):
@@ -429,10 +558,81 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         self._near_sites.assign(found)
         self._near_built = x_now
 
+    def _refresh_parent_neighbours(self):
+        """Find each datum's nearest parent sites, in the parent's
+        coordinates, unless the table already stands for them."""
+        parent = self.parent_model
+        x_now = parent._transform(parent._x).numpy()
+        if self._parent_built is not None:
+            with _np.errstate(all="ignore"):
+                scale = _np.sum(x_now * self._parent_built) \
+                    / _np.sum(self._parent_built ** 2)
+                if _np.abs(x_now - scale * self._parent_built).max() \
+                        <= 1e-9 * _np.abs(x_now).max():
+                    return
+        self._near_parent.assign(_neighbours.nearest(
+            x_now, parent._transform(self._x).numpy(),
+            int(self._near_parent.shape[1]), _spatial.cKDTree(x_now)))
+        self._parent_built = x_now
+
     def _site_rows(self):
         """How many rows a batch of site solves holds, to bound the
-        `[rows, n, n]` arrays."""
-        return max(1, self._BLOCK // int(self._near_sites.shape[1]) ** 2)
+        `[rows, n, n]` arrays (a second layer's, several times larger)."""
+        width = int(self._near_sites.shape[1])
+        if self._deep:
+            return max(1, self._BLOCK // (self._DEEP_COST * width ** 2))
+        return max(1, self._BLOCK // width ** 2)
+
+    def _parent_arrays(self):
+        """The parent's data as the sites of its Gaussian likelihood:
+        `[n, d]` coordinates in the parent's ranges, and the precision
+        `1 / noise` and natural mean `value / noise` of each (the value on
+        the latent scale), `[n]` each."""
+        parent = self.parent_model
+        parent.warping.refresh()
+        noise = parent._noise()
+        value = parent.warping.forward(parent._y)[0][:, 0]
+        return (parent._transform(parent._x),
+                _tf.fill([parent._n_data], 1.0 / noise), value / noise)
+
+    def _parent_ratio(self):
+        """The child's ranges of the coordinates over the parent's: what
+        takes a location in the child's ranges to the parent's (both read
+        the root's transform). `[1, d]` or `[1, 1]`."""
+        return _tf.stop_gradient(
+            self.leaves[0].parameters["ranges"].get_value()[0][
+                :, :self.leaves[0].root.size]
+            / self.parent_model.leaves[0].parameters["ranges"].get_value()[0])
+
+    def _deep_gram(self, x_points, g_index):
+        """The child's expected kernel `[b, q, q]` at the locations
+        `x_points` `[b, q, d]` (in the child's ranges) over the parent's
+        joint law there, from a fresh solve of the parent on its sites
+        `g_index` `[b, g]` (indices into the parent's data; `n` marks an
+        empty place). The law is held fixed: no gradient goes through it."""
+        parent = self.parent_model
+        x_sites, lam, eta = self._parent_arrays()
+        present = g_index < parent._n_data
+        safe = _tf.where(present, g_index, 0)
+        mean, cov = _sites.parent_law(
+            parent._kernel, x_points * self._parent_ratio(),
+            _tf.gather(x_sites, safe), _tf.gather(lam, safe),
+            _tf.gather(eta, safe), present, 1.0, self.options.jitter)
+        scale = self.leaves[0].parent_range()
+        return _sites.expected_gram(
+            self._kernel, x_points, _tf.stop_gradient(mean) / scale,
+            _tf.stop_gradient(cov) / scale ** 2)
+
+    def _deep_moments(self, x_rows, x_near, present, lam_near, eta_near,
+                      g_index):
+        """`site_moments` of a second layer's child: the mean and variance
+        `[b, m]` at the rows `x_rows` `[b, m, d]` from their neighbours (in
+        the child's ranges), under the expected kernel over the parent's law
+        on the rows and the neighbours together."""
+        gram = self._deep_gram(_tf.concat([x_rows, x_near], axis=1), g_index)
+        return _sites.gram_row_moments(
+            gram, int(x_rows.shape[1]), present, lam_near, eta_near,
+            self.options.jitter)
 
     def _marginals(self, rows, lam=None, eta=None):
         """The local marginals `(m, v)` `[b]` of the data `rows`, each from
@@ -449,6 +649,11 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
             [_tf.size(rows), width, -1])
         x_rows = self._transform(_tf.gather(self._x, rows))[:, None, :]
+        if self._deep:
+            mean, var = self._deep_moments(
+                x_rows, x_near, present, _tf.gather(lam, safe),
+                _tf.gather(eta, safe), _tf.gather(self._near_parent, rows))
+            return mean[:, 0], _tf.maximum(var[:, 0], 1e-12)
         mean, var, _ = _sites.site_moments(
             self._kernel, x_near, _tf.gather(lam, safe),
             _tf.gather(eta, safe), present, x_rows, 1.0,
@@ -634,7 +839,13 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     def _site_parameters(self):
         """The parameters the M-step moves: those of the tree, and a
         Bernoulli likelihood's, whose expectation is smooth in them."""
-        own = {id(p) for p in self.leaves[0].all_parameters}
+        if self._deep:
+            # the parent and the root's transform are held, as the parent's
+            # law is: the child's own ranges and kernel
+            own = {id(p) for p in self.leaves[0].kernel.all_parameters}
+            own.add(id(self.leaves[0].parameters["ranges"]))
+        else:
+            own = {id(p) for p in self.leaves[0].all_parameters}
         if type(self.likelihoods[0]) is _lk.Bernoulli:
             own |= {id(p) for p in self.likelihoods[0].all_parameters}
         return [p for p in self._all_parameters
@@ -686,11 +897,20 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                         _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
                     [_tf.size(rows), width, -1])
                 x_rows = self._transform(_tf.gather(self._x, rows))
-                vecchia = _tf.reduce_sum(_nearest.conditional_log_density(
-                    self._kernel, x_near, _tf.gather(z, safe),
-                    _tf.gather(noise, safe), present, x_rows,
-                    _tf.gather(z, rows), _tf.gather(noise, rows), 1.0,
-                    self.options.jitter))
+                if self._deep:
+                    vecchia = _tf.reduce_sum(_sites.gram_log_density(
+                        self._deep_gram(
+                            _tf.concat([x_rows[:, None, :], x_near], axis=1),
+                            _tf.gather(self._near_parent, rows)),
+                        present, _tf.gather(z, safe),
+                        _tf.gather(noise, safe), _tf.gather(z, rows),
+                        _tf.gather(noise, rows), self.options.jitter))
+                else:
+                    vecchia = _tf.reduce_sum(_nearest.conditional_log_density(
+                        self._kernel, x_near, _tf.gather(z, safe),
+                        _tf.gather(noise, safe), present, x_rows,
+                        _tf.gather(z, rows), _tf.gather(noise, rows), 1.0,
+                        self.options.jitter))
                 mean, var = self._marginals(rows, lam, eta)
                 lam_rows = _tf.gather(lam, rows)
                 local = _sites.expected_log_lik(
@@ -762,6 +982,11 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             self.n_near, self.n_near_predict)
         if self.search is not None:
             s += "Search: %r\n" % (self.search,)
+        if self._deep:
+            s += "Parent: %s (%s), %d data\n" % (
+                self.parent_model.variable,
+                type(self.parent_model.likelihoods[0]).__name__,
+                self.parent_model._n_data)
         s += "\nLatent layer:\n"
         s += str(self.leaves[0])
         s += "\nLikelihood:\n"
@@ -818,6 +1043,61 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         return _sites.neighbour_radius(
             self._transform(self._x).numpy(),
             self.n_near if n_near is None else n_near)
+
+    def train_parent(self, max_iter: int = 1000,
+                     batch_size: "int | None" = None):
+        """
+        Train the parent of a second layer on its own data.
+
+        The parent is a Gaussian likelihood on its variable, fitted as
+        `SiteVGP.train_full` does it with one layer: Adam on the
+        nearest-neighbour likelihood, over the root's transform, the
+        parent's kernel and ranges, its warping and its noise. It comes
+        first: `train_full` then fits the child with the parent held, its
+        law taken from the parent's data as they are. The child's sites
+        belong to the parent they were fitted with, so call `train_full`
+        (or `refit_sites`) after this.
+
+        Parameters
+        ----------
+        max_iter
+            The number of iterations.
+        batch_size
+            As in the one-layer Gaussian model's `train_full`.
+
+        Raises
+        ------
+        ValueError
+            For a model with one layer.
+        """
+        if not self._deep:
+            raise ValueError("train_parent is for a model with a second "
+                             "layer")
+        self.parent_model.train_full(max_iter, batch_size)
+
+    def parent_sites(self):
+        """
+        The sites of a second layer's parent.
+
+        Its likelihood is Gaussian, so they follow from its data and are
+        not fitted (and not saved): the precision is one over the noise
+        variance, the natural mean the value on the latent scale over it.
+
+        Returns
+        -------
+        precision, natural_mean
+            Two `[n]` arrays, one entry for each datum of the parent's
+            variable that has a value.
+
+        Raises
+        ------
+        ValueError
+            For a model with one layer.
+        """
+        if not self._deep:
+            raise ValueError("a model with one layer has no parent")
+        _, lam, eta = self._parent_arrays()
+        return lam.numpy(), eta.numpy()
 
     def train_full(self, max_iter: "int | None" = None,
                    batch_size: "int | None" = None,
@@ -910,6 +1190,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     def _prediction_inputs(self):
         if not self._has_sites:
             return super()._prediction_inputs()
+        if self._deep:
+            # the parent's sites, found for each row from this tree
+            self._parent_tree = _spatial.cKDTree(
+                self.parent_model._transform(self.parent_model._x).numpy())
         # the sites, in the place of the values: `_tile_answers` reads them
         return (_tf.stack([self._lam, self._eta], axis=1), None,
                 self._field_variance())
@@ -921,11 +1205,16 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             return super()._tile_answers(
                 x_data, safe, present, x_rows, n_here, n_rows, n_sub, valid,
                 n_sim, dim, y_data, noise, variance, jitter, prior)
-        likelihood = self.likelihoods[0]
         sites = _tf.gather(y_data, safe)
         lam_near, eta_near = sites[..., 0], sites[..., 1]
         there = _tf.constant(present)
         x_near = _tf.constant(x_data[safe])
+        if self._deep:
+            mean, var = self._deep_tile_moments(
+                x_near, there, x_rows, lam_near, eta_near)
+            return self._write_answer(
+                mean, var, _tf.zeros([n_here * n_rows, 1, 0], _tf.float64),
+                n_here, n_rows, n_sub, valid)
         mean, var, weights = _sites.site_moments(
             self._kernel, x_near, lam_near, eta_near, there, x_rows,
             variance, jitter, self._signed)
@@ -963,11 +1252,17 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             sims = _tf.reshape(draws, [-1, 1, n_sim])
         else:
             sims = _tf.zeros([n_here * n_rows, 1, 0], _tf.float64)
+        return self._write_answer(mean, var, sims, n_here, n_rows, n_sub,
+                                  valid)
+
+    def _write_answer(self, mean, var, sims, n_here, n_rows, n_sub, valid):
+        """The fields of a block of tiles, from the latent mean and variance
+        `[tiles, rows]` and the realizations `[tiles * rows, 1, n_sim]`: the
+        likelihood writes its own, as `VGPNetwork` has it."""
         mean = _tf.reshape(mean, [-1, 1])
         var = _tf.reshape(var, [-1, 1])
-        # the likelihood writes its own fields, as `VGPNetwork` has it: a
-        # block's rows are averaged by `n_splits`, the number of blocks
-        answer = likelihood.predict(
+        # a block's rows are averaged by `n_splits`, the number of blocks
+        answer = self.likelihoods[0].predict(
             mean, var, sims, var, include_noise=True,
             n_splits=None if n_sub == 1 else n_here * n_rows // n_sub)
         keep = valid.ravel()
@@ -978,6 +1273,30 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 for key, value in answer.items()
                 if key not in ("proportions", "divided",
                                "dominance_divided")}
+
+    def _deep_tile_moments(self, x_near, there, x_rows, lam_near, eta_near):
+        """A second layer's mean and variance `[tiles, rows]` for a block
+        of tiles: the rows of a tile share the neighbours `x_near`, and the
+        parent's sites are its `2 n` nearest to the tile's centre. Taken a
+        chunk of tiles at a time, which bounds the expected kernel's
+        arrays."""
+        n = int(x_near.shape[1])
+        n_sites = min(2 * n, self.parent_model._n_data)
+        centre = _np.mean(x_rows.numpy(), axis=1) \
+            * self._parent_ratio().numpy()
+        found = _neighbours.nearest(
+            self._parent_tree.data, centre, n_sites, self._parent_tree)
+        chunk = max(1, self._BLOCK // (self._DEEP_COST * (
+            int(x_rows.shape[1]) + n) ** 2))
+        means, variances = [], []
+        for first in range(0, int(x_near.shape[0]), chunk):
+            part = slice(first, first + chunk)
+            mean, var = self._deep_moments(
+                x_rows[part], x_near[part], there[part], lam_near[part],
+                eta_near[part], _tf.constant(found[part], _tf.int64))
+            means.append(mean)
+            variances.append(var)
+        return _tf.concat(means, axis=0), _tf.concat(variances, axis=0)
 
     def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None,
                 tiles: "bool | None" = None):
@@ -1021,6 +1340,17 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         the search ellipsoid are the shared code's. A continuous variable's
         cut-off shares (`proportions`) are not written.
         """
+        if self._deep:
+            if n_sim:
+                raise NotImplementedError(
+                    "realizations through layers are not built: a "
+                    "two-layer model predicts with n_sim=0 (step V3 of "
+                    "docs/subset-conditioning.md)")
+            if tiles:
+                raise NotImplementedError(
+                    "a two-layer model has a neighbourhood for each row (or "
+                    "block): tiles are not built for it")
+            tiles = False
         if self._has_sites and n_sim == 0 and self.likelihoods[0].warped:
             raise ValueError(
                 "a %s likelihood predicts from realizations: n_sim must be "

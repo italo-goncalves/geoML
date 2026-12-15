@@ -223,6 +223,32 @@ several variables or latents still raise `NotImplementedError`, now naming
 step V4. The model has no `open(path, data=...)` (the site root holds its
 data). Three methods join the catalogue.
 
+* **`site_models.SiteVGP` with a second layer, step V3**: two variables, a
+Gaussian parent `SiteGP` on the coordinates and a `Bernoulli` child on
+`latent.Concatenate(root, parent)`, built as `VGPNetwork`'s two layers are
+(`variables={"P": Gaussian, "B": Bernoulli}`, `latent_network=[parent,
+child]`). The child's covariance in each neighbourhood is the expected
+kernel over the parent's *joint* law there, from a parent solved afresh on
+its `2 n_near` nearest data (`latent.sites.parent_law`, `expected_gram`,
+`gram_moments`; the Gaussian, `Exponential`, `Matern32`, `Matern52` and
+`RationalQuadratic` kernels, the others raise naming them); the parent's
+marginals alone give another model, 0.1 sd away. `SiteVGP.train_parent`
+trains the parent first, which is then held while `train_sites` and
+`train_full` fit the child's sites (saved with the model; the parent's are its
+data and are found again on `open`) and its ranges and slope by rule S on the
+expected Gram; `parent_sites()` returns the parent's. At `n_near = N` it is a
+dense expected-kernel model to 1e-8; at N = 1024, fit 64 / predict 128, the
+Gaussian-kernel child is 0.011 sd from it, so no master sites were added. It
+omits the second moment of an uncertain input that `VGPNetwork` includes, so
+it differs from `VGPNetwork` by up to 0.08 sd at a parent noise sd of 0.3
+(`docs/subset-conditioning.md`, "A second layer"). Realizations through the
+layers (`n_sim`), tiles, a search ellipsoid, a non-`Bernoulli` child and a
+non-Gaussian parent raise `NotImplementedError`. A one-layer `SiteVGP`,
+`NearestGP` and `GP` are identical to the last bit to what they were; the
+test of two variables, which raised `NotImplementedError` naming step V4,
+now gets a `ValueError` naming the second layer (three variables still
+name step V4). Two methods join the catalogue.
+
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
 directions, and the censored likelihood in a quarter of the GPU memory

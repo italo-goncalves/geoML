@@ -296,6 +296,20 @@ for this one use). Step V2 of `docs/subset-conditioning.md`.
 _Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
 master site and dense site (research terms the package does not use)
 
+**Second layer** (`site_models.SiteVGP`, two variables):
+A `SiteGP` whose input is `Concatenate(root, inner)`, the coordinates and the
+output of another `SiteGP`, built as `VGPNetwork`'s two layers are. The inner
+node is the *parent*, with a Gaussian likelihood of its own variable and so
+sites that are its data; the node reading it is the *child*, with the
+`Bernoulli`. Both use one neighbourhood found in the coordinates alone, and
+the child's covariance in it is the expected kernel over the parent's joint law
+there, from a parent solved afresh on the neighbourhood: the covariance
+between two of the parent's values is part of the law, and a parent's
+marginals alone do not give the same child. The parent is trained first and
+held while the child is. Step V3 of `docs/subset-conditioning.md`.
+_Avoid_: deep site model, stacked model, local deep GP (a local model is a
+different thing for each reader)
+
 **Neighbourhood**:
 The data a location conditions on, chosen by count and optionally limited
 by a search ellipsoid with a maximum per octant: the `n_near` data nearest

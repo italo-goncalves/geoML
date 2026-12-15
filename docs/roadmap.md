@@ -1007,18 +1007,25 @@ approximation in blocks. The assessment:
   Gaussian-likelihood model in `VGPNetwork`'s form (nodes
   `latent.sites.SiteInput` and `SiteGP`, a likelihood from `geoml.likelihood`),
   equal to `NearestGP` to the last bit and the seam on which per-datum sites
-  (step V2) and a second layer (V3) are to grow.
+  (step V2) and a second layer (V3) grew.
   Step V2 built on 2026-12-15, same branch: per-datum sites on `SiteVGP`
   for the probit, Laplace, Huber, epsilon-insensitive and Student-t
   likelihoods of one component, with their sweeps, the hyperparameters by
   cycles of sweeps and an M-step (rule S) and prediction from the nearest
   sites (`docs/subset-conditioning.md`).
+  Step V3 built on 2026-12-15, same branch: a second layer on `SiteVGP`, a
+  deep GP of two layers (Gaussian parent, `Bernoulli` child) whose child
+  takes the expected kernel over the parent's joint law in each
+  neighbourhood; the Gaussian-kernel child at N = 1024 is 0.011 sd from the
+  dense reference, so the Gaussian kernel is served in a second layer
+  (`docs/subset-conditioning.md`, "A second layer").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; several variables and latents
   and the categorical and joint-draw likelihoods (the entry's "model change"
-  for `VGPNetwork`, option B of the record; steps V3 and V4 of the plan, on
-  `SiteVGP`, which does not touch `VGPNetwork`); deep networks; sample support; the Gaussian kernel, which a
-  neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
+  for `VGPNetwork`, option B of the record; step V4 of the plan, on
+  `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with
+  realizations, tiles or a non-`Bernoulli` child; sample support; the Gaussian kernel in
+  one layer, which a neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
   one-block-at-a-time conditioning proposed above, which the nearest-data
   rule replaces and which was not built.
 

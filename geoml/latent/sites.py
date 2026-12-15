@@ -31,7 +31,9 @@ See `docs/subset-conditioning.md`.
 """
 
 __all__ = ["SiteInput", "SiteGP", "neighbour_radius", "site_moments",
-           "site_targets", "expected_log_lik", "site_step", "SITE_FLOOR"]
+           "gram_moments", "gram_row_moments", "parent_law",
+           "expected_gram", "gram_log_density", "site_targets",
+           "expected_log_lik", "site_step", "SITE_FLOOR"]
 
 import numpy as _np
 import tensorflow as _tf
@@ -105,6 +107,14 @@ class SiteGP(_network._FunctionalLatentVariable):
     of order one, or the ranges are held (`fix_range`) and the transform,
     an `Isotropic` or an `Anisotropy`, carries the scale. Not a node of
     `VGPNetwork`.
+
+    A second layer is built as `VGPNetwork`'s is: a `SiteGP` `inner` on the
+    `SiteInput` `root`, and a child `SiteGP(Concatenate(root, inner))` on
+    the coordinates and the inner node's output together. Its `ranges` then
+    hold one more value than the root has dimensions (one shared value if
+    isotropic), the last of them the range of the inner node's output. The
+    child reads the coordinates, which is what localises it (`SiteVGP`, "A
+    second layer"); a child on the inner node's output alone is not built.
     """
     _GAUSSIAN = True
 
@@ -118,7 +128,9 @@ class SiteGP(_network._FunctionalLatentVariable):
         Parameters
         ----------
         parent
-            Parent node, a `SiteInput`.
+            Parent node, a `SiteInput`; or, for a second layer, a
+            `geoml.latent.Concatenate` of a `SiteInput` and a `SiteGP` that
+            reads it.
         size
             Number of output latent variables; one, until the model takes
             several (design record, step V4).
@@ -140,10 +152,24 @@ class SiteGP(_network._FunctionalLatentVariable):
                 "SiteGP: a node of %r latent variables; the site model "
                 "serves one latent variable until step V4 of "
                 "docs/subset-conditioning.md" % (size,))
-        if not isinstance(parent, SiteInput):
-            raise ValueError("SiteGP: the parent must be a SiteInput, got %s"
+        deep = isinstance(parent, _network.Concatenate)
+        if deep:
+            joined = parent.parents
+            if len(joined) != 2 or not isinstance(joined[0], SiteInput) \
+                    or not isinstance(joined[1], SiteGP) \
+                    or joined[1].deep or joined[1].parent is not joined[0]:
+                raise ValueError(
+                    "SiteGP: a second layer reads Concatenate(root, inner), "
+                    "the SiteInput and a SiteGP of one layer that reads it; "
+                    "got Concatenate of %s" % ", ".join(
+                        type(p).__name__ for p in joined))
+        elif not isinstance(parent, SiteInput):
+            raise ValueError("SiteGP: the parent must be a SiteInput (or a "
+                             "Concatenate of one and a SiteGP), got %s"
                              % type(parent).__name__)
         super().__init__(parent, name=name)
+        self.deep = deep
+        self.inner = parent.parents[1] if deep else None
         self._size = size
         if kernel is None:
             kernel = _kr.Matern32()
@@ -157,9 +183,19 @@ class SiteGP(_network._FunctionalLatentVariable):
 
     def in_ranges(self, x):
         """The locations `x` `[n, d]` in ranges of the kernel `[n, d']`: the
-        root's transform, then each coordinate over its range."""
+        root's transform, then each coordinate over its range. A second
+        layer's are the coordinates alone, over their ranges: where its
+        neighbourhoods are found."""
+        if self.deep:
+            return self.root.transform(x) / self.parameters[
+                "ranges"].get_value()[0][:, :self.root.size]
         return self.root.transform(x) \
             / self.parameters["ranges"].get_value()[0]
+
+    def parent_range(self):
+        """The range of the inner node's output, a scalar: the last of a
+        second layer's `ranges`."""
+        return self.parameters["ranges"].get_value()[0, 0, -1]
 
 
 def neighbour_radius(x, n_near):
@@ -243,9 +279,40 @@ def site_moments(kernel, x_near, lam_near, eta_near, present, x_rows,
     cov = cov + _tf.linalg.diag(there * jitter * variance)
     cross = variance * kernel.kernelize(
         _nearest._distance(x_rows, x_near)) * there[:, None, :]
+    return gram_moments(cov, cross, variance, lam_near, eta_near, there,
+                        signed)
+
+
+def gram_moments(cov, cross, kdiag, lam_near, eta_near, there, signed=False):
+    """
+    `site_moments` from the covariances themselves, for a covariance that
+    is not a kernel of the distance: the second layer's expected kernel.
+
+    Parameters
+    ----------
+    cov
+        `[b, n, n]`, the neighbouring data's covariance, zero at an empty
+        place and with the jitter on the diagonal.
+    cross
+        `[b, m, n]`, the rows' covariance with the neighbours, zero at an
+        empty place.
+    kdiag
+        `[b, m]` (or a scalar), the rows' prior variance.
+    lam_near, eta_near
+        `[b, n]`, the neighbours' sites.
+    there
+        `[b, n]` float, 1 where a neighbour is present, else 0.
+    signed
+        As in `site_moments`.
+
+    Returns
+    -------
+    mean, variance, weights
+        As `site_moments`.
+    """
     lam = lam_near * there
     eta = eta_near * there
-    eye = _tf.eye(int(x_near.shape[1]), batch_shape=[_tf.shape(x_near)[0]],
+    eye = _tf.eye(int(cov.shape[1]), batch_shape=[_tf.shape(cov)[0]],
                   dtype=_tf.float64)
     if signed:
         chol_k = _tf.linalg.cholesky(cov + _tf.linalg.diag(1.0 - there))
@@ -259,8 +326,8 @@ def site_moments(kernel, x_near, lam_near, eta_near, present, x_rows,
         reduced = _tf.linalg.triangular_solve(chol_c, _tf.linalg.matmul(
             chol_k, lam[:, :, None] * _tf.linalg.matrix_transpose(cross),
             transpose_a=True))
-        var = variance - (_tf.einsum("bmn,bn->bm", cross ** 2, lam)
-                          - _tf.reduce_sum(reduced ** 2, axis=1))
+        var = kdiag - (_tf.einsum("bmn,bn->bm", cross ** 2, lam)
+                       - _tf.reduce_sum(reduced ** 2, axis=1))
         return mean, _tf.maximum(var, 0.0), None
     w = _tf.sqrt(lam)
     chol = _tf.linalg.cholesky(eye + w[:, :, None] * cov * w[:, None, :])
@@ -270,9 +337,183 @@ def site_moments(kernel, x_near, lam_near, eta_near, present, x_rows,
         axis=2))
     a = eta - w * solved[:, :, 0]
     mean = _tf.einsum("bmn,bn->bm", cross, a)
-    var = variance - _tf.reduce_sum(wcross * solved[:, :, 1:], axis=1)
+    var = kdiag - _tf.reduce_sum(wcross * solved[:, :, 1:], axis=1)
     weights = _tf.linalg.matrix_transpose(w[:, :, None] * solved[:, :, 1:])
     return mean, _tf.maximum(var, 0.0), weights
+
+
+def parent_law(kernel, x_points, x_sites, lam_sites, eta_sites, present,
+               variance=1.0, jitter=1e-9):
+    """
+    The joint Gaussian law of a field at some points, given sites: the
+    second layer's parent, solved afresh on the points a neighbourhood
+    needs.
+
+    With the sites' covariance `K`, `W = diag(sqrt(lam))` and
+    `B = I + W K W`, the mean at the points is `k (eta - W B^-1 W K eta)`
+    and the covariance `K_pp - (W k')' B^-1 (W k')`, the algebra of
+    `site_moments` with every covariance of the points among themselves
+    kept, not only their variances. The points need not be among the sites.
+
+    Parameters
+    ----------
+    kernel
+        The parent's kernel; only `kernelize` is used.
+    x_points
+        `[b, q, d]`, the points, in the parent's ranges.
+    x_sites
+        `[b, g, d]`, the sites' locations, in the parent's ranges.
+    lam_sites, eta_sites
+        `[b, g]`, the sites' precisions (not below zero) and natural means.
+    present
+        `[b, g]` booleans, False at an empty place.
+    variance
+        The parent's field variance.
+    jitter
+        Added to the sites' covariance diagonal, as a share of `variance`.
+
+    Returns
+    -------
+    mean, covariance
+        `[b, q]` and `[b, q, q]`, the latter symmetric and, in exact
+        arithmetic, positive semi-definite.
+    """
+    there = _tf.cast(present, _tf.float64)
+    both = there[:, :, None] * there[:, None, :]
+    k_ss = variance * kernel.kernelize(
+        _nearest._distance(x_sites, x_sites)) * both
+    k_ss = k_ss + _tf.linalg.diag(there * jitter * variance)
+    k_ps = variance * kernel.kernelize(
+        _nearest._distance(x_points, x_sites)) * there[:, None, :]
+    k_pp = variance * kernel.kernelize(_nearest._distance(x_points, x_points))
+    lam = lam_sites * there
+    eta = eta_sites * there
+    eye = _tf.eye(int(x_sites.shape[1]), batch_shape=[_tf.shape(x_sites)[0]],
+                  dtype=_tf.float64)
+    w = _tf.sqrt(lam)
+    chol = _tf.linalg.cholesky(eye + w[:, :, None] * k_ss * w[:, None, :])
+    wk = w[:, :, None] * _tf.linalg.matrix_transpose(k_ps)
+    solved = _tf.linalg.cholesky_solve(chol, _tf.concat(
+        [(w * _tf.einsum("bij,bj->bi", k_ss, eta))[:, :, None], wk], axis=2))
+    mean = _tf.einsum("bpg,bg->bp", k_ps, eta - w * solved[:, :, 0])
+    cov = k_pp - _tf.linalg.matmul(wk, solved[:, :, 1:], transpose_a=True)
+    return mean, 0.5 * (cov + _tf.linalg.matrix_transpose(cov))
+
+
+def expected_gram(kernel, x, mean, covariance):
+    """
+    `E[k(u_a, u_b)]` for inputs `u = (x, h)` of a coordinate vector `x` and
+    one uncertain value `h`, over the joint Gaussian law of the values at
+    the points: the covariance of a second layer's child.
+
+    A pair's expectation needs the variance of `h_a - h_b`, that is both
+    variances and their covariance, so the law is given jointly; the
+    kernel's closed forms are `geoml.latent.network._expected_kernel`'s (the
+    Gaussian kernel exactly, the others as its scale mixtures, which are
+    approximations: the Exponential kernel is the least accurate).
+
+    Parameters
+    ----------
+    kernel
+        A kernel of the distance in ranges: the `Gaussian`, `Exponential`,
+        `Matern32`, `Matern52` or `RationalQuadratic`.
+    x
+        `[b, q, d]`, the coordinates, in ranges.
+    mean
+        `[b, q]`, the values' means, in ranges of the value.
+    covariance
+        `[b, q, q]`, their covariance, in squared ranges.
+
+    Returns
+    -------
+    `[b, q, q]`, symmetric, with a diagonal of one where the variance of
+    `h` leaves nothing uncertain between a point and itself.
+    """
+    dim = int(x.shape[-1])
+    mean_u = _tf.concat([x, mean[..., None]], axis=-1)
+    var_u = _tf.concat([_tf.zeros_like(x), _tf.linalg.diag_part(
+        covariance)[..., None]], axis=-1)
+    cov_u = _tf.concat([_tf.zeros(_tf.concat(
+        [_tf.shape(covariance), [dim]], 0), _tf.float64),
+        covariance[..., None]], axis=-1)
+    return _network._expected_kernel(
+        kernel, _tf.ones([dim + 1], _tf.float64), mean_u, var_u, mean_u,
+        var_u, cov_u)
+
+
+def gram_row_moments(gram, n_rows, present, lam_near, eta_near,
+                     jitter=1e-9):
+    """
+    The latent mean and variance at some rows from the Gram matrix of the
+    rows and their neighbours: `site_moments` for the second layer.
+
+    Parameters
+    ----------
+    gram
+        `[b, m + n, m + n]`, the covariance of the `m` rows (first) and the
+        `n` neighbours.
+    n_rows
+        `m`.
+    present
+        `[b, n]` booleans, False at an empty place.
+    lam_near, eta_near
+        `[b, n]`, the neighbours' sites.
+    jitter
+        Added to the neighbours' diagonal.
+
+    Returns
+    -------
+    mean, variance
+        `[b, m]` each.
+    """
+    there = _tf.cast(present, _tf.float64)
+    both = there[:, :, None] * there[:, None, :]
+    cov = gram[:, n_rows:, n_rows:] * both + _tf.linalg.diag(there * jitter)
+    cross = gram[:, :n_rows, n_rows:] * there[:, None, :]
+    mean, var, _ = gram_moments(
+        cov, cross, _tf.linalg.diag_part(gram)[:, :n_rows], lam_near,
+        eta_near, there)
+    return mean, var
+
+
+def gram_log_density(gram, present, y_near, noise_near, y_rows, noise_rows,
+                     jitter=1e-9):
+    """
+    `log p(y_row | y_near)` for each row, the covariance given as a Gram
+    matrix: `geoml.latent.nearest.conditional_log_density` for a
+    covariance that is not a kernel of the distance.
+
+    Parameters
+    ----------
+    gram
+        `[b, 1 + n, 1 + n]`, the covariance of the row (first) and its
+        neighbours.
+    present
+        `[b, n]` booleans, False at an empty place.
+    y_near, noise_near
+        `[b, n]`, the neighbours' values and noise variances.
+    y_rows, noise_rows
+        `[b]`, the row's.
+    jitter
+        Added to the neighbours' diagonal.
+
+    Returns
+    -------
+    `[b]` log densities.
+    """
+    there = _tf.cast(present, _tf.float64)
+    both = there[:, :, None] * there[:, None, :]
+    cov = gram[:, 1:, 1:] * both + _tf.linalg.diag(
+        there * (noise_near + jitter) + (1.0 - there))
+    cross = gram[:, 0, 1:] * there
+    weights = _tf.linalg.cholesky_solve(
+        _tf.linalg.cholesky(cov), cross[:, :, None])[:, :, 0]
+    mean = _tf.reduce_sum(weights * y_near * there, axis=1)
+    var = _tf.maximum(gram[:, 0, 0] - _tf.reduce_sum(weights * cross, axis=1),
+                      0.0)
+    total = var + noise_rows
+    return -0.5 * ((y_rows - mean) ** 2 / total + _tf.math.log(total)
+                   + _np.log(2.0 * _np.pi))
 
 
 def _closed_form(likelihood, y, m, v):
