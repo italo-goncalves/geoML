@@ -341,7 +341,8 @@ def test_walker_lake_legacy_gp():
         wp.ZScore(1),
         wp.Spline(1, knots_per_arm=2),
     )
-    covariance = kr.Covariance(kernel=kr.Spherical(),
+    # the exponential, not the spherical: realizations need random features
+    covariance = kr.Covariance(kernel=kr.Exponential(),
                                transform=tr.Isotropic(100))
 
     model = geoml.models.GP(

@@ -3,7 +3,9 @@
 Design record, opened 2026-12-14. Status: built as option A of section 4,
 `models.NearestGP`, one variable with a Gaussian likelihood, beside the
 legacy `GP` and with nothing of `VGPNetwork` or `BasicGP` touched. Measured
-on Walker Lake (section 3). Not released.
+on Walker Lake (section 3). Not released. Since 2026-12-14 `GP` itself
+follows `NearestGP`'s conventions (section 3, "GP as the reference"), and
+both write `noise_variance`.
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -92,7 +94,7 @@ here.
 ## 3. What is in the package
 
 - `geoml.models.NearestGP(data, variable, covariance, warping, n_near,
-  options)`: one continuous variable, a Gaussian likelihood, the
+  options, interpolation)`: one continuous variable, a Gaussian likelihood, the
   parameters of `GP` in the same registration order (the covariance's, the
   warping's, `noise`), so a save reopens with `NearestGP.open`.
   - `train(max_iter, batch_size)`: Adam on the nearest-neighbour
@@ -111,10 +113,10 @@ here.
     k-d tree of the data in the trained transform's coordinates,
     `local_moments` in blocks of rows bounded in memory. `latent_mean`,
     `latent_variance` (noise included) and `prediction` are written as
-    `GP` writes them, except that `prediction` is the warped mean
+    `GP` writes them; `prediction` is the warped mean
     `E[g(z)]`, `z ~ N(mean, field variance + noise)`, by the 64
-    Gauss-Hermite nodes of `likelihood`, where `GP` averages 50 draws (a
-    sample-mean bias of about 0.15 latent sd). With `n_sim` above zero,
+    Gauss-Hermite nodes of `likelihood`, as `GP`'s now is (see below).
+    `noise_variance` is written too (see below). With `n_sim` above zero,
     realizations of the latent field `f` with the noise integrated out as
     `VGPNetwork` stores them, `E[g(f + eps)]`, `eps ~ N(0, noise)` by the
     8 nodes of `likelihood`, so their mean over many tends to
@@ -125,11 +127,68 @@ here.
     number), so the blocks cannot change them.
   - `Spherical` and `Cubic` have no random features: realizations are
     refused with a message, the moments work.
+  - `interpolation=True` fixes the noise at 1e-6 and leaves it out of
+    training, as `GP`'s does; it is the last constructor argument, so a
+    model saved before opens unchanged. Trend and directional data stay
+    out of `NearestGP`.
+- `GP` as the reference (2026-12-14). `GP` keeps its class, arguments,
+  parameters and one factorization, and writes what `NearestGP` writes,
+  by the helpers they share in `models.py` (`_prior_draw`, `_prior_at`,
+  `_integrate_back`, `_noise_variance`):
+  - the fit term of the log likelihood divides the data by the covariance's
+    diagonal, so it is the Gaussian density under `kernels.Scale` and with
+    directional data (it was not: +14.8, -2.9 and -2.6 nats at amplitudes
+    0.25, 4 and 9);
+  - `prediction` is `E[g(z)]` by 64 nodes, also at `n_sim=0`; the old
+    average of 50 fixed normals sat 0.154 latent sd above it at every row;
+  - realizations are Matheron's rule with the same lattice prior draw, the
+    same per-datum noise draws (keyed by the datum's number) and the exact
+    weights of all the data, then the noise integrated by 8 nodes; they
+    are `NearestGP`'s with `n_near` at least the number of data. With
+    `use_trend` the correction takes the universal-kriging weights `W` (the
+    simple-kriging weights plus `(T* - K* C^-1 T) (T' C^-1 T)^-1 T' C^-1`),
+    so `W y_s` is the predictor applied to a simulated data set and the
+    realization has the posterior's mean and covariance, the trend's
+    uncertainty included. With directional data the prior's slope at a
+    directional location is the derivative of the features
+    (`latent.nearest.lattice_features_d1`, the transform's Jacobian carried
+    by `kernels._transform_jvp`). A covariance with no random features
+    (`Spherical`, `Cubic`, `Sum`, `Product`, `Linear`) refuses `n_sim`
+    above zero with a `ValueError`;
+  - cut-offs on the training variable are not used (`GP` stores no
+    proportions), so `predict` no longer fails on them;
+  - `_GPModel` records the options a model drew in the arguments a save
+    writes, so `GP`, `NearestGP`, `VGPNetwork` (and the others on that
+    base) built without options replay their seed after `open`.
+- Measured after the fix (2026-12-14, 40 to 60 data, Matern32): the fit
+  term against the NumPy density differs by 1.4e-14 nats at amplitudes
+  0.25, 1, 4 and 9; 400 realizations at 41 places on a line have a
+  correlation of 0.04 between places 100 apart (the posterior's is 0) and
+  0.870 between places 2.5 apart (0.862); 2 000 realizations have the
+  posterior's mean to 2.3 standard errors, its variance to 6% and the
+  variance of increments to 7.5% (sampling errors of 2 to 3%), plain and
+  with a trend. `GP.predict` on the Walker grid (470 data, 78 000 cells,
+  Matern32, ZScore, untrained, one call each, the median of three warm
+  calls; the first call, with the trace, in brackets): `n_sim=0` 0.32 s
+  before and 0.48 s after (1.86 s); `n_sim=20` 0.33 s before and 0.80 s
+  after (1.45 s). What was added is the realizations' features (2 048 per
+  row and draw) and, at `n_sim=0`, the 512 back-maps per row of the
+  noise variance.
+- `noise_variance` of a prediction, as `VGPNetwork`'s Gaussian likelihood
+  defines it (`likelihood.integrated_backward`): the spread of
+  `g(f + eps)` over the noise `eps` about its integral over `eps`, in data
+  units squared, averaged over the realizations. With none it is the same
+  spread averaged over the latent field's normal law by quadrature: 64
+  nodes on `f` and 8 on `eps` (against 200 by 200: relative error 7e-4
+  for a log warping, the 8 nodes on `eps` being the limit; 8 on `f` too
+  gave 1%). `uncertainty` is not written for a continuous variable, it
+  would equal `latent_variance`.
 - `geoml.data.neighbours`: `coarse_to_fine` (an ordering, farthest first
   then random), `nearest` and `earlier_nearest` (neighbourhoods by k-d
   tree; exact; 200 000 points in space with 32 neighbours in 2 s).
 - `geoml.latent.nearest`: `local_moments`, `local_draws`,
-  `conditional_log_density`, `lattice_frequencies`, `lattice_features`.
+  `conditional_log_density`, `lattice_frequencies`, `lattice_features`,
+  `lattice_features_d1`.
 - `geoml/test/test_nearest_data.py`: all the data gives the exact
   posterior and the exact likelihood (1e-10, 1e-8); a smaller
   neighbourhood never lowers the variance; realizations have the moments
@@ -143,7 +202,16 @@ catalogue lists the model and its calls under the workflow `nearest`.
 maximum-likelihood range and noise on Walker Lake to 5%; realizations have
 the predicted mean, variance and increments and do not depend on the
 blocks; a save reopens; unsupported input is refused; a datum is
-reproduced where there is no noise.
+reproduced where there is no noise; `interpolation` fixes the noise and
+equals `GP`'s; `noise_variance` is the nested quadrature. All the data
+gives `GP`'s realizations too, draw for draw. `geoml/test/test_exact_gp.py`
+turns the roadmap's findings into tests: the fit term against a NumPy
+Gaussian density (1e-6) under `Scale` and with gradients; `prediction` as
+an expectation (1e-4 against 200 nodes); distant rows uncorrelated and
+neighbouring ones near the posterior's; realizations independent of the
+batches (1e-12); the posterior's mean, variance and increments with 2 000
+draws, plain, with a trend and with gradients; the refusals; cut-offs; the
+noise variance; and the replayed seed.
 
 ### Walker Lake
 
@@ -201,7 +269,8 @@ scores or memory at equal time), then B's site machinery if it pays.
 - A row's neighbourhood shared by a tile of rows on a grid, which would
   cut the cost per row (being measured).
 - Non-Gaussian likelihoods (the sites of B), several variables, deep
-  networks, sample support and directional data.
+  networks, sample support, and a trend or directional data in
+  `NearestGP` (`GP` has them).
 - Random features for `Spherical` and `Cubic` (none exist today either).
 - A data container edited after construction: the data are read once.
 - The change to `BasicGP`'s whitened prior that section 2 describes.

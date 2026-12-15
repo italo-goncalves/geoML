@@ -3687,95 +3687,67 @@ assume the CPU:
 Not a release gate (CI and the release runs use the CPU), but the user
 runs on the GPU.
 
-**M — Findings on the exact GP model, 2026-12-14** (filed while building
-`NearestGP`, on branch `feat/subset-conditioning`; each reproduced on
-small synthetic data or Walker, CPU, `models.py` as of that day). `GP` is
-the legacy closed-form model, which `NearestGP`'s gates compare against.
-None is fixed; what a fix would change for users is flagged in each item.
-- **S — The log likelihood's fit term is wrong whenever the covariance's
-  diagonal is not 1** (`GP.log_likelihood`, `models.py:854`). `refresh`
-  normalizes the covariance by its diagonal's square root `scale` and
-  stores `alpha = (C + noise / scale²)⁻¹ (y / scale)`, but the fit term
-  reads `sum(y_warped * alpha)` where it needs `sum((y_warped / scale) *
-  alpha)`; the determinant term does carry `scale`. Against an independent
-  NumPy Gaussian log density (same parameters, same warping Jacobian), on
-  40 points: no `kernels.Scale`, difference 1.4e-5 (round-off);
-  `Scale(Covariance)` at amplitude 1, 1.5e-5; at 0.25, +14.81 nats; at 4,
-  -2.89; at 9, -2.63. Over the amplitude from 0.1 to 10 the model's
-  likelihood peaks at the grid's lower edge (0.1) where the true one peaks
-  at 0.56, so training drives the amplitude to its lower bound. The same
-  cause bites a directional `GP`, whose derivative rows have a variance
-  other than 1 (0.0028 there): +0.11 nats on 30 points and 6 gradients.
-  Prediction is right (mean and variance against NumPy at amplitude 4,
-  6e-10), so it is the *fitted* amplitude and range that are wrong, not the
-  formulas for a given set of parameters. The fix is the one factor,
-  `y_warped / scale` in the fit term. It changes the log likelihood, the
-  trained parameters and so the predictions of every `GP` with a `Scale`
-  or directional data; a saved one keeps predicting as it did and needs
-  refitting to profit. `GP` without either is untouched.
-- **S — Realizations are one normal draw shared by all rows**
-  (`GP.predict_raw`, `models.py:925`). `rnd = stateless_normal([1, n_sim],
-  seed=[0, 0])` is drawn once and broadcast, so `simulations[i] = rnd *
-  sd_i + mu_i` pushed through the warping: every row is a monotone
-  function of the same `n_sim` numbers. On synthetic data
-  (60 points, 41 rows along a line, 50 realizations) the Spearman rank
-  correlation between any two rows is 1.0000, rows 100 apart included,
-  where the posterior correlation there is 0.00; 2.5 apart it is 0.67
-  against the stored 1.00. The marginals are right (they integrate the noise,
-  as `VGPNetwork`'s do) but no spatial covariance is honoured, so a
-  variogram, a connectivity or a block average computed from `GP`'s
-  realizations is wrong. A fix is a joint draw per batch (a
-  Cholesky of the batch's posterior covariance, batch size squared) or
-  Matheron's rule; either changes every stored simulation and quantile of
-  a `GP` result. Or leave it and say so in the docstring: the user decides.
-- **S — The `prediction` field carries a fixed bias** (`models.py:925-932`,
-  the same `rnd`). `average_sim` is the mean of the warping applied to
-  the `n_sim` fixed normals, not the expectation. At the default `n_sim =
-  50`, seed `[0, 0]`, those numbers have mean 0.154 and variance 0.870
-  (not 0 and 1); under `ZScore`, where the true value is `backward(mean)`,
-  `prediction` sits above it by 0.154 of the row's predictive standard
-  deviation (latent units) at every row (0.078 to 0.093 data units there,
-  a `ZScore` slope of 0.597). The
-  bias moves with `n_sim` (0.037 at 20, 0.024 at 200). The draws' standard
-  deviation is 0.933, so the spread of the realizations, and the quantiles
-  read from them, is 7% narrow. A fix is the expectation by quadrature
-  (Gauss-Hermite) over the latent normal, and balanced draws (mean 0,
-  variance 1) for the realizations; it moves every `GP.prediction` by a
-  fraction of a latent standard deviation. Shares its cause with the
-  previous item, and one change would serve both.
-- **S — `predict` fails on a variable with cut-offs** (`GP.predict`,
-  `models.py:991`; `predict_raw` takes no `cutoffs`). `predict` forwards
-  `variable.prediction_input()`, which is `{"cutoffs": [...]}` once
-  `set_cutoffs` has been called on the *training* variable, and
-  `predict_raw(x_new, jitter, n_sim)` rejects it: `TypeError: ... got an
-  unexpected keyword argument 'cutoffs'` (reproduced with `set_cutoffs([4,
-  6])`). Cut-offs set only on the new data are not forwarded and it
-  predicts; `GP` never computes probabilities or proportions. A fix is to
-  compute them from the marginal normal (`Phi((warp(c) - mu) / sd)`)
-  or to refuse with a message at `predict`; nothing a user has today
-  changes, since the call fails.
-- **S — A model built without options replays with another seed**
-  (`_GPModel.__init__`, `models.py:564`; `persistence._encode_parametric`).
-  `options=None` builds a `GPOptions()` that draws its `seed` from the
-  generator, but the saved call records `options=None`, so `open` builds
-  another and draws another seed; the docstrings of
-  `save` and of `stats/random.py` say the saved model keeps the seed it
-  drew. Measured
-  on a small `VGPNetwork` saved after `train_full`: with `options=None`
-  the reopened simulations differ from the original's by up to 2.7 (3.0
-  after a different `set_seed`) and match only when `geoml.set_seed` is
-  called with the original's seed just before `open`, which replays the
-  generator's draws; with an explicit `GPOptions`, 0 in every case. `GP`
-  is spared because its simulations ignore the seed (second item: 0 in
-  every case, `options=None` included). `StructuralField` and the
-  ensembles take the same constructor path and were not run. A fix is to
-  record the drawn options (in `_init_kwargs`,
-  or in the save's `options` node from `model.options`) when none was
-  given; saves already written without them stay as they are, and a model
-  rebuilt from one keeps drawing a new seed.
-- **Also reported, filed elsewhere.** The default Adam schedule that stalls
-  `GP`'s training is under "The optimizer's defaults, measured"
-  (section 2), with the numbers.
+**Done — Findings on the exact GP model, 2026-12-14** (filed while building
+`NearestGP` and fixed the same day on `feat/subset-conditioning`, not
+released; steps E1 to E3 of the plan; design record
+`docs/subset-conditioning.md`). `GP`, the legacy closed-form model, now
+follows `NearestGP`'s conventions: its class, arguments, parameter
+registration order and algebra (one factorization of all the data) are as
+they were. Each finding was reproduced on small synthetic data or Walker
+and is a test in `geoml/test/test_exact_gp.py` that fails on the model of
+that day. What each was, and what was done:
+- **The log likelihood's fit term was wrong whenever the covariance's
+  diagonal is not 1** (`GP.log_likelihood`): `refresh` normalizes the
+  covariance by its diagonal's square root `scale`, but the fit term read
+  `sum(y_warped * alpha)` where it needs `sum((y_warped / scale) * alpha)`.
+  Against a NumPy Gaussian log density on 40 points it was off by +14.81
+  nats at `Scale` amplitude 0.25, -2.89 at 4, -2.63 at 9 and +0.11 with
+  directional data (30 points, 6 gradients), and drove the fitted amplitude
+  to its lower bound. Fixed: it is the density to 1e-6. **A saved `GP` with
+  `Scale` or directional data keeps the parameters it was trained with and
+  must be refitted to profit**; one with neither is untouched.
+- **Realizations were one normal draw shared by all rows**: every row a
+  monotone function of the same `n_sim` numbers (Spearman 1.0000 at any
+  distance). Now Matheron's rule with the lattice prior draw of
+  `NearestGP`, one noise draw per datum keyed by its number, and `GP`'s
+  exact weights, then the noise integrated out by 8 nodes; with `use_trend`
+  the universal-kriging weights, so the realization has the posterior's mean
+  and covariance; with directional data the features' derivatives at the
+  directional locations. Independent of the batches, and equal to
+  `NearestGP`'s at `n_near` of at least the number of data. A covariance
+  with no random features (`Spherical`, `Cubic`, `Sum`, `Product`, `Linear`)
+  refuses `n_sim` above zero with a `ValueError`; the moments work.
+- **`prediction` carried a fixed bias of 0.154 latent sd**: now `E[g(z)]` by
+  64-node Gauss-Hermite quadrature, written at `n_sim` 0 too.
+- **`predict` failed on a variable with cut-offs** (`TypeError`): `GP`
+  stores no proportions, so the cut-offs are no longer forwarded.
+- **The restricted likelihood of `use_trend` lacked the factor 1/2 of its
+  `b' A^-1 b` term** (found in review, not in the list above): up to 14.5
+  nats off at `Scale` amplitude 0.25, so training with a trend maximized
+  another function. Fixed, and a test against the NumPy restricted
+  likelihood; a saved `GP` with `use_trend` must be refitted too.
+- **A model built without options replayed with another seed**: `_GPModel`
+  now records the options it drew in the arguments a save writes, so `GP`,
+  `NearestGP`, `VGPNetwork` and the other models on that base replay their
+  seed; `NearestGP`'s local patch is gone. A save written before opens as
+  it did, drawing a new seed (its realizations then differ from open to
+  open unless `geoml.set_seed` comes first).
+Every stored simulation, quantile and `prediction` of a `GP` changed, and
+the trained parameters of one with `Scale` or directional data will; the
+changelog says so. Also built: `noise_variance` written by `GP.predict`
+and `NearestGP.predict` as `VGPNetwork`'s Gaussian likelihood defines it
+(E2), and `NearestGP(interpolation=True)` (E3).
+Not fixed, seen on the way:
+- *The default Adam schedule that stalls `GP`'s training* is still open,
+  under "The optimizer's defaults, measured" (section 2), with the numbers.
+- `GP` with directional data does not warp the values (`refresh` leaves the
+  `warping.forward` out) yet `predict` takes the realizations and
+  `prediction` back through the warping, so directional data want
+  `warping.Identity`; as before.
+- `GPEnsemble.predict` fails with a `KeyError: 'average_sim'` (it combines
+  the members' moments only, and the variable's `update` wants the
+  prediction), before and after; it also forwards the variable's cut-offs
+  to the members as `GP.predict` did.
 
 ---
 

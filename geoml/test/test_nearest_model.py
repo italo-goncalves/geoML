@@ -129,13 +129,16 @@ def test_all_the_data_is_the_exact_model():
     places = _points(25, 9, values=False)
     other = _points(25, 9, values=False)
     exact.predict(places, n_sim=50)
-    near.predict(other)
-    for name in ("latent_mean", "latent_variance"):
+    near.predict(other, n_sim=50)
+    # every field, `prediction` included (the expectation of the back-map)
+    # and `noise_variance`, which `GP` writes as `NearestGP` does
+    for name in ("latent_mean", "latent_variance", "prediction",
+                 "noise_variance"):
         gap = np.abs(_field(exact, places, name) - _field(near, other, name))
         assert gap.max() < 1e-8, (name, gap.max())
-    # `prediction` is not compared with `GP`'s, a 50-draw average with a
-    # sample-mean bias of about 0.15 latent sd; the warped mean of the exact
-    # moments is, which under ZScore is the back-map of the mean
+    # and the realizations, draw for draw: the same prior and noise draws
+    gap = np.abs(_simulations(places) - _simulations(other))
+    assert gap.max() < 1e-6, gap.max()
     gap = np.abs(_field(near, other, "prediction")
                  - _raw(exact, _field(exact, places, "latent_mean")))
     assert gap.max() < 1e-8, gap.max()
@@ -574,3 +577,81 @@ def test_the_model_reads_the_data_that_has_a_value():
     model = _model(data=gaps, n_near=8)
     assert model._n_data == 45
     assert np.isfinite(float(model.log_likelihood()))
+
+
+def _interpolating(cls, **kwargs):
+    geoml.set_seed(11)
+    covariance = kr.Covariance(kr.Matern32(), tr.Isotropic(RANGE))
+    return cls(_points(80, 3), "V", covariance, interpolation=True,
+               options=md.GPOptions(verbose=False), **kwargs)
+
+
+def test_interpolation_fixes_the_noise_as_gp_does():
+    exact = _interpolating(md.GP)
+    model = _interpolating(md.NearestGP, n_near=80)
+    for each in (exact, model):
+        noise = each.parameters["noise"]
+        assert noise.fixed
+        assert abs(float(noise.get_value()) - 1e-6) < 1e-12
+    assert abs(float(model.log_likelihood())
+               - float(exact.log_likelihood())) < 1e-5
+
+    # the noise is not trained, the rest is
+    small = _interpolating(md.NearestGP, n_near=16)
+    start = float(small.covariance.transform.parameters["range"]
+                  .get_value())
+    small.set_learning_rate(0.5)
+    small.train(5)
+    assert abs(float(small.parameters["noise"].get_value()) - 1e-6) < 1e-12
+    assert float(small.covariance.transform.parameters["range"]
+                 .get_value()) != start
+
+    # it honours the data, and at every datum agrees with `GP`
+    places = _points(80, 3, values=False)
+    other = _points(80, 3, values=False)
+    exact.predict(places, n_sim=0)
+    model.predict(other, n_sim=0)
+    warped = model.warping.forward(model._y)[0].numpy()[:, 0]
+    assert np.abs(_field(model, other, "latent_mean") - warped).max() < 1e-3
+    assert np.abs(_field(model, other, "latent_mean")
+                  - _field(exact, places, "latent_mean")).max() < 1e-5
+
+    # saved and opened, it is still an interpolator
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model")
+        small.save(path)
+        loaded = md.NearestGP.open(path)
+    assert loaded.parameters["noise"].fixed
+    assert abs(float(loaded.parameters["noise"].get_value()) - 1e-6) < 1e-12
+
+
+def test_the_noise_variance_is_that_of_a_fresh_measurement():
+    places = _points(20, 9, values=False)
+    # a linear warping: the noise, in data units squared
+    model = _model(n_near=14)
+    std = model.warping.parameters["std"].get_value().numpy()[0]
+    for n_sim in (0, 15):
+        model.predict(places, n_sim=n_sim)
+        assert np.abs(_field(model, places, "noise_variance")
+                      - NOISE * std ** 2).max() < 1e-9
+
+    # a curved one, by the nested quadrature: the spread of g(f + eps) over
+    # eps, averaged over f, which with realizations is their average
+    model = _model(n_near=14, warping=warping.Arcsinh(1))
+    model.predict(places)
+    mean = _field(model, places, "latent_mean")
+    field_sd = np.sqrt(_field(model, places, "latent_variance") - NOISE)
+    roots, weights = np.polynomial.hermite.hermgauss(60)
+    f = mean[:, None] + np.sqrt(2) * field_sd[:, None] * roots
+    raw = _raw(model, f[..., None] + np.sqrt(2 * NOISE) * roots)
+    inner = (raw * weights).sum(-1) / np.sqrt(np.pi)
+    spread = (raw ** 2 * weights).sum(-1) / np.sqrt(np.pi) - inner ** 2
+    want = (spread * weights).sum(-1) / np.sqrt(np.pi)
+    got = _field(model, places, "noise_variance")
+    assert np.abs(got / want - 1).max() < 3e-3, np.abs(got / want - 1).max()
+    assert np.abs(want / NOISE - 1).max() > 0.05    # not the noise itself
+    other = _points(20, 9, values=False)
+    model.predict(other, n_sim=6000)
+    # (the sinh-like tail makes it a noisy mean: 4% here, 31% at 1500)
+    assert np.abs(_field(model, other, "noise_variance") / got - 1).max() \
+        < 0.15

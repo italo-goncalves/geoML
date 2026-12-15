@@ -82,7 +82,9 @@ _Avoid_: within-block variance, internal variability
 How far a fresh *measurement* of a location would fall from its ground
 value. What has to be added back before comparing a prediction with an
 assay. It does not shrink as the support grows: a long core is assayed no
-more precisely than a short one.
+more precisely than a short one. Averaged over the realizations, or, where
+a prediction has none (`GP` and `NearestGP` at `n_sim=0`), over the latent
+field's normal law by quadrature.
 _Avoid_: nugget (the nugget is ground, not measurement)
 
 **Nugget**:
@@ -269,7 +271,9 @@ and on nothing else: no inducing points, no experts, no blend. The mean and
 variance are simple kriging in a moving neighbourhood, a realization is one
 prior draw corrected on the neighbourhood, and the kernel is trained on a
 nearest-neighbour likelihood. One variable, a Gaussian likelihood; not a
-network node. Design record `docs/subset-conditioning.md`.
+network node. `GP` is the same model with every datum in the
+neighbourhood, and its predictions and realizations follow the same rules.
+Design record `docs/subset-conditioning.md`.
 _Avoid_: local model, local GP (a local model is a different thing for each
 reader; here the model is one GP and only its conditioning is local),
 moving-window kriging (the same rule, without the trained kernel)

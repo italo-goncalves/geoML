@@ -55,7 +55,8 @@ Machine Learning Research* 22(105), 1-47.
 """
 
 __all__ = ["local_moments", "local_draws", "conditional_log_density",
-           "lattice_frequencies", "lattice_features"]
+           "lattice_frequencies", "lattice_features",
+           "lattice_features_d1"]
 
 import numpy as _np
 import tensorflow as _tf
@@ -330,4 +331,37 @@ def lattice_features(points, frequencies, amplitudes, constant=0.0):
     if constant:
         columns.append(_tf.sqrt(_tf.cast(constant, _tf.float64))
                        * _tf.ones_like(phase[..., :1]))
+    return _tf.concat(columns, axis=-1)
+
+
+def lattice_features_d1(points, tangents, frequencies, amplitudes,
+                        constant=0.0):
+    """
+    The derivative of `lattice_features` along a direction at each point,
+    for the field's slope where a directional datum measures it.
+
+    Parameters
+    ----------
+    points
+        `[m, d]`, in ranges.
+    tangents
+        `[m, d]`, each point's direction already carried through the
+        coordinates' transform (`kernels._transform_jvp`), so that its
+        length is in ranges.
+    frequencies, amplitudes, constant
+        As in `lattice_features`.
+
+    Returns
+    -------
+    `[m, 2 count]`, or one column more, of zeros, when the kernel has a
+    `constant` part.
+    """
+    frequencies = _tf.convert_to_tensor(frequencies, _tf.float64)
+    scale = _tf.sqrt(_tf.convert_to_tensor(amplitudes, _tf.float64))
+    phase = _tf.linalg.matmul(points, frequencies, transpose_b=True)
+    slope = _tf.linalg.matmul(tangents, frequencies, transpose_b=True)
+    columns = [-scale * _tf.sin(phase) * slope,
+               scale * _tf.cos(phase) * slope]
+    if constant:
+        columns.append(_tf.zeros_like(phase[..., :1]))
     return _tf.concat(columns, axis=-1)

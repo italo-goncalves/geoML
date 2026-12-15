@@ -555,6 +555,97 @@ class _Convergence:
         return recent < self.tolerance * total
 
 
+# What `GP` and `NearestGP` share in the way they report a prediction: the
+# prior draw behind the realizations, and the warping's back-map integrated
+# over a normal, which is what `prediction`, the realizations and
+# `noise_variance` are.
+
+# frequencies of a random-feature prior draw (two features each)
+_FREQUENCIES = 1024
+# the key of the noise draws, one per datum, as `_location_normals` takes it
+_NOISE_KEY = "GP.noise"
+
+
+def _kernel_mixture(kernel):
+    """The kernel as `(rates, weights, constant)` NumPy arrays and a float
+    (`latent.network._kernel_components`), or an error where it has no
+    random-feature form."""
+    try:
+        rates, weights, constant = _latent.network._kernel_components(kernel)
+    except NotImplementedError:
+        raise ValueError(
+            "realizations need random features, which %s does not have: "
+            "ask for n_sim=0, or use Exponential, Matern32, Matern52 or "
+            "Gaussian" % type(kernel).__name__) from None
+    return rates.numpy(), weights.numpy(), float(constant)
+
+
+def _prior_draw(mixture, dim, n_sim, seed):
+    """The random-feature prior draw of `n_sim` realizations, over the whole
+    domain: `(frequencies, amplitudes, constant, weights)`, with the
+    features of `latent.nearest.lattice_features` times the draw's weights
+    `[2 count (+ 1), n_sim]`. A function of the seed alone."""
+    rates, mixture_weights, constant = mixture
+    frequencies, amplitudes = _nearest.lattice_frequencies(
+        rates, mixture_weights, dim, _FREQUENCIES, seed=[seed, 1])
+    weights = _tf.random.stateless_normal(
+        [2 * _FREQUENCIES + int(constant > 0), n_sim], seed=[seed, 2],
+        dtype=_tf.float64, alg="philox")
+    return (_tf.constant(frequencies), _tf.constant(amplitudes), constant,
+            weights)
+
+
+def _prior_at(points, draw, variance, chunk=2048):
+    """The prior draw `[m, s]` at `points` `[m, d]`, in ranges, of a field
+    of variance `variance`; the features go in chunks of points."""
+    frequencies, amplitudes, constant, weights = draw
+    values = [_nearest.lattice_features(
+        points[i:i + chunk], frequencies, amplitudes, constant) @ weights
+        for i in range(0, int(points.shape[0]), chunk)]
+    return _tf.sqrt(variance) * _tf.concat(values, axis=0)
+
+
+def _integrate_back(warping, latent, sd, roots, weights):
+    """The warping's back-map `g` integrated over a normal, by Gauss-Hermite
+    quadrature with the `roots` and `weights` of `likelihood`: `latent` is
+    `[b, s]`, `sd` a scalar or `[b, 1]`.
+
+    Returns
+    -------
+    value, spread
+        Both `[b, s]`: `E[g(latent + sd z)]`, `z` standard normal, and the
+        variance `E[g^2] - E[g]^2` of `g` over the same `z`. With a linear
+        `g` the value is `g(latent)` to rounding.
+    """
+    warping.refresh()
+    sd = _tf.convert_to_tensor(sd, _tf.float64)
+    nodes = latent[..., None] + _np.sqrt(2.0) * sd[..., None] * roots
+    raw = _tf.reshape(warping.backward(_tf.reshape(nodes, [-1, 1])),
+                      _tf.shape(nodes))
+    value = _tf.reduce_sum(raw * weights, axis=-1)
+    second = _tf.reduce_sum(raw ** 2 * weights, axis=-1)
+    return value, _tf.maximum(second - value ** 2, 0.0)
+
+
+def _noise_variance(warping, mean, field_sd, noise_sd, chunk=2048):
+    """`noise_variance` of a prediction with no realizations: how far a
+    fresh measurement of the field falls about the value reported there, in
+    data units squared, as `VGPNetwork` defines it -- the spread of
+    `g(f + eps)` over the noise `eps` (8 nodes), about its integral over
+    `eps`, averaged over the field `f` normal with the latent `mean` `[b]`
+    and standard deviation `field_sd` `[b]` (64 nodes). With realizations it
+    is the average of that spread over them instead. The rows go in chunks,
+    since each makes 512 values."""
+    out = []
+    for i in range(0, int(mean.shape[0]), chunk):
+        nodes = mean[i:i + chunk, None] + _np.sqrt(2.0) \
+            * field_sd[i:i + chunk, None] * _lk._ROOTS_64
+        spread = _integrate_back(warping, nodes, noise_sd, _lk._ROOTS_8,
+                                 _lk._WEIGHTS_8)[1]
+        out.append(_tf.reduce_sum(spread * _lk._WEIGHTS_64, axis=-1))
+    return _tf.concat(out, axis=0)
+
+
 class _GPModel(_gpr.Parametric):
     def __init__(self, options=None):
         super().__init__()
@@ -562,9 +653,26 @@ class _GPModel(_gpr.Parametric):
         # import time and shared by every model that did not bring its own,
         # so setting an option on one model would set it on all of them.
         self.options = GPOptions() if options is None else options
+        if options is None:
+            self._record_options()
         self._pre_computations = {}
         self._n_dim = None
         self._compiled = {}
+
+    def _record_options(self):
+        """Write the options this model drew into the arguments it was built
+        with, in place of the `None` it was given. A save writes those
+        arguments, and `open` would otherwise build other options and draw
+        another seed, which orders the data and draws the realizations."""
+        names = list(_inspect.signature(type(self).__init__).parameters)[1:]
+        args = self.__dict__.get("_init_args")
+        if args is None or "options" not in names:
+            return
+        at = names.index("options")
+        if at < len(args):
+            self._init_args = args[:at] + (self.options,) + args[at + 1:]
+        else:
+            self._init_kwargs = dict(self._init_kwargs, options=self.options)
 
     def __str__(self):
         # a model is summarized, not written as a call: `pretty_print()` is
@@ -851,7 +959,10 @@ class GP(_GPModel):
         self.refresh(jitter)
 
         with _tf.name_scope("GP_log_likelihood"):
-            fit = -0.5 * _tf.reduce_sum(self.y_warped * self.alpha)
+            # `alpha` solves the system in units of `scale`, so the data it
+            # multiplies are divided by it too
+            fit = -0.5 * _tf.reduce_sum(
+                self.y_warped / self.scale[:, None] * self.alpha)
             det = - _tf.reduce_sum(_tf.math.log(
                 _tf.linalg.diag_part(self.cov_chol))) \
                   - _tf.reduce_sum(_tf.math.log(self.scale))
@@ -865,7 +976,7 @@ class GP(_GPModel):
             if self.use_trend:
                 det_2 = _tf.reduce_sum(_tf.math.log(
                     _tf.linalg.diag_part(self.trend_chol)))
-                fit_2 = _tf.reduce_sum(
+                fit_2 = 0.5 * _tf.reduce_sum(
                     _tf.matmul(self.trend_chol,
                                _tf.matmul(self.trend, self.alpha, True),
                                True)**2)
@@ -877,7 +988,22 @@ class GP(_GPModel):
             return log_lik
 
     @_tf.function
-    def predict_raw(self, x_new, jitter=1e-9, n_sim=50):
+    def predict_raw(self, x_new, jitter=1e-9, prior=None):
+        """
+        The prediction at `x_new`: the latent moments, `average_sim`, and
+        the realizations if a prior draw is given.
+
+        Parameters
+        ----------
+        x_new
+            `[m, d]` coordinates.
+        jitter : float
+            Small value added to the covariance matrices for numerical
+            stability.
+        prior
+            `_prior_draw`'s tuple for the realizations to make, one column
+            of its weights each; none if left out.
+        """
         self.refresh(jitter)
 
         with _tf.name_scope("Prediction"):
@@ -895,9 +1021,9 @@ class GP(_GPModel):
             mu = _tf.matmul(cov_new, self.alpha)
 
             point_var = self.covariance.point_variance(x_new)[:, None]
-            explained_var = _tf.reduce_sum(
-                _tf.matmul(cov_new, self.cov_inv) * cov_new,
-                axis=1, keepdims=True)
+            gain = _tf.matmul(cov_new, self.cov_inv)
+            explained_var = _tf.reduce_sum(gain * cov_new,
+                                           axis=1, keepdims=True)
             var = _tf.maximum(point_var - explained_var, 0.0) + noise
 
             # trend
@@ -919,24 +1045,64 @@ class GP(_GPModel):
             # weights
             weights = (explained_var / (noise + 1e-6)) ** 2
 
-            # warping
-            # distribution = _tfd.Normal(mu, _tf.sqrt(var))
-            # sims = distribution.sample(50)
-            rnd = _tf.random.stateless_normal([1, n_sim], seed=[0, 0], dtype=_tf.float64)
-            sims = rnd * _tf.sqrt(var) + mu
-
-            sims = _tf.transpose(sims)
-            sims = _tf.map_fn(lambda x: self.warping.backward(x[:, None]), sims)
-            sims = _tf.transpose(sims, [1, 2, 0])
-
-            avg_sim = _tf.reduce_mean(sims, axis=2)
-
+            # `prediction` is E[g(z)], z ~ N(mu, var), noise included
             out = {"mean": mu[:, 0],
                    "variance": var[:, 0],
                    "weights": _tf.squeeze(weights),
-                   "simulations": sims[:, 0, :],
-                   "average_sim": avg_sim[:, 0],
-                   }
+                   "average_sim": _integrate_back(
+                       self.warping, mu, _tf.sqrt(var),
+                       _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]}
+
+            if prior is None:
+                out["noise_variance"] = _noise_variance(
+                    self.warping, mu[:, 0],
+                    _tf.sqrt(_tf.maximum(var[:, 0] - noise, 0.0)),
+                    _tf.sqrt(noise))
+            else:
+                # Matheron's rule, `f(x) + w (y - f(X) - e)`: the prior draw
+                # `f` at the rows and at the data, `e` the data's noise, and
+                # `w` the weights that give the posterior mean from the data.
+                # With a trend `w` is the universal kriging predictor, linear
+                # and unbiased for the trend, so the correction leaves the
+                # error of that predictor, which is the posterior's.
+                if self.use_trend:
+                    gain = gain + _tf.matmul(
+                        _tf.matmul(trend_pred, self.mat_a_inv),
+                        _tf.matmul(self.trend, self.cov_inv, transpose_a=True))
+                n_sim = int(prior[3].shape[1])
+                base = self.covariance.base_covariance \
+                    if isinstance(self.covariance, _kr.Scale) else self.covariance
+                variance = self.covariance.point_variance(self.x[:1])[0]
+                prior_rows = _prior_at(base.transform(x_new), prior, variance)
+                prior_data = _prior_at(base.transform(self.x), prior, variance)
+                data_noise = _tf.ones([_tf.shape(self.x)[0]], _tf.float64)
+                if self.directional_data is not None:
+                    # the field's slope along each direction; a slope is read
+                    # with no noise
+                    point, tangent = _kr._transform_jvp(
+                        base.transform, self.x_dir, self.directions)
+                    prior_data = _tf.concat([prior_data, _tf.sqrt(variance) * (
+                        _nearest.lattice_features_d1(
+                            point, tangent, *prior[:3]) @ prior[3])], axis=0)
+                    data_noise = _tf.concat([
+                        data_noise,
+                        _tf.zeros([self.directional_data.n_data], _tf.float64)],
+                        axis=0)
+                # one noise draw per datum, a function of its number
+                normals = _latent.network._location_normals(
+                    _tf.cast(_tf.range(_tf.shape(self.y_warped)[0])[:, None],
+                             _tf.float64),
+                    n_sim, [self.options.seed, 3], _NOISE_KEY)
+                residual = (self.y_warped - prior_data
+                            - _tf.sqrt(noise) * data_noise[:, None] * normals) \
+                    / self.scale[:, None]
+                draws = prior_rows + _tf.matmul(gain, residual)
+
+                # with the noise integrated out, as `VGPNetwork` stores them
+                out["simulations"], spread = _integrate_back(
+                    self.warping, draws, _tf.sqrt(noise),
+                    _lk._ROOTS_8, _lk._WEIGHTS_8)
+                out["noise_variance"] = _tf.reduce_mean(spread, axis=1)
 
             #
             # def prob_fn(q):
@@ -977,18 +1143,61 @@ class GP(_GPModel):
         """
         Makes a prediction on the specified coordinates.
 
+        The mean and variance are the posterior's, in latent (warped)
+        units, the variance with the noise. `prediction` is the expectation
+        `E[g(z)]` of the warping's back-map `g` over `z` normal with that
+        mean and variance, by 64-node Gauss-Hermite quadrature; it is
+        written whatever `n_sim` is. The realizations are of the latent
+        field, taken back through the warping with the noise integrated out
+        as `VGPNetwork` does (`E[g(f + eps)]`, 8-node quadrature), by
+        Matheron's rule: one random-feature prior draw over the whole
+        domain, corrected with the weights of the exact posterior and one
+        noise draw per datum. They have the posterior's covariance, and a
+        realization is a function of the model's seed and the row alone,
+        whatever the batches. `noise_variance` is how far a fresh
+        measurement scatters about the reported value, in data units
+        squared: the spread of `g(f + eps)` over the noise `eps`, averaged
+        over the realizations, or over the latent field's normal law where
+        there are none (`n_sim=0`).
+
+        Cut-offs set on the variable are not used: `GP` stores no
+        proportions.
+
         Parameters
         ----------
         newdata :
             A reference to a spatial points object of compatible dimension.
             The object's variables will be updated.
+        n_sim : int
+            The number of realizations to store.
+
+        Raises
+        ------
+        ValueError
+            For realizations under a covariance that is not a `Covariance`,
+            alone or under `Scale`, of a kernel with random features
+            (`Exponential`, `Matern32`, `Matern52`, `Gaussian`,
+            `RationalQuadratic`). The mean and variance still work.
         """
         if self.data.n_dim != newdata.n_dim:
             raise ValueError("dimension of newdata is incompatible with model")
 
+        prior = None
+        if n_sim > 0:
+            base = self.covariance.base_covariance \
+                if isinstance(self.covariance, _kr.Scale) else self.covariance
+            if not isinstance(base, _kr.Covariance):
+                raise ValueError(
+                    "realizations need a Covariance, alone or under Scale, "
+                    "of a kernel with random features: ask for n_sim=0; got "
+                    "%s" % type(base).__name__)
+            mixture = _kernel_mixture(base.kernel)
+            dim = int(base.transform(
+                _tf.constant(self.data.coordinates[:1], _tf.float64)).shape[1])
+            prior = _prior_draw(mixture, dim, int(n_sim), self.options.seed)
+
         if self.variable not in newdata.variables.keys():
             self.data.variables[self.variable].copy_to(newdata)
-        prediction_input = self.data.variables[self.variable].prediction_input()
 
         # prediction in batches
         newdata.variables[self.variable].allocate_simulations(n_sim)
@@ -1003,7 +1212,7 @@ class GP(_GPModel):
 
             output = self.predict_raw(
                 _tf.constant(newdata.coordinates[batch], _tf.float64),
-                jitter=self.options.jitter, n_sim=n_sim, **prediction_input)
+                jitter=self.options.jitter, prior=prior)
 
             newdata.variables[self.variable].update(batch, **output)
 
@@ -1090,6 +1299,10 @@ class NearestGP(_GPModel):
     options
         Additional configurations; only `verbose`, `jitter`,
         `prediction_batch_size` and `seed` are read.
+    interpolation
+        If `True`, the noise is fixed at a small value (1e-6, latent
+        units squared) and not trained, as in `GP`: the prediction honours
+        the data.
 
     Attributes
     ----------
@@ -1136,15 +1349,14 @@ class NearestGP(_GPModel):
     # neighbourhood measures
     _KERNELS = (_kr.Gaussian, _kr.Spherical, _kr.Exponential, _kr.Cubic,
                 _kr.Matern32, _kr.Matern52, _kr.RationalQuadratic)
-    # random-feature frequencies of a prior draw (two features each)
-    _FREQUENCIES = 1024
     # doubles in the largest array a block of prediction rows makes
     _BLOCK = 1 << 22
 
     def __init__(self, data: _data.PointData, variable: str,
                  covariance: _kr.Covariance,
                  warping: "_warp._Warping | None" = None,
-                 n_near: int = 32, options: "GPOptions | None" = None):
+                 n_near: int = 32, options: "GPOptions | None" = None,
+                 interpolation: bool = False):
         if int(n_near) != n_near or n_near < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
                              "%r" % (n_near,))
@@ -1166,11 +1378,6 @@ class NearestGP(_GPModel):
                              "of %r, got %d" % (variable, keep.sum()))
 
         super().__init__(options)
-        if options is None:
-            # a save would record `options=None` and a reload draw another
-            # seed, which orders the data and draws the realizations
-            self.__dict__["_init_kwargs"] = dict(
-                self.__dict__["_init_kwargs"], options=self.options)
 
         self.data = data
         self.variable = variable
@@ -1182,6 +1389,9 @@ class NearestGP(_GPModel):
         self.warping = self._register(warping)
         self.warping.initialize(measured[keep, None])
         self._add_parameter("noise", _gpr.PositiveParameter(0.1, 1e-6, 10))
+        if interpolation:
+            self.parameters["noise"].set_value(1e-6)
+            self.parameters["noise"].fix()
 
         self.training_log = []
         self.optimizer = _tf.keras.optimizers.Adam(
@@ -1355,19 +1565,6 @@ class NearestGP(_GPModel):
         if self.options.verbose:
             print("\n")
 
-    def _random_features(self):
-        """The kernel as random-feature frequencies, amplitudes and the
-        constant part, or an error where the kernel has no such form."""
-        try:
-            rates, weights, constant = _latent.network._kernel_components(
-                self._kernel)
-        except NotImplementedError:
-            raise ValueError(
-                "realizations need random features, which %s does not have: "
-                "ask for n_sim=0, or use Exponential, Matern32, Matern52 or "
-                "Gaussian" % type(self._kernel).__name__) from None
-        return rates.numpy(), weights.numpy(), float(constant)
-
     def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None):
         """
         Makes a prediction on the specified coordinates.
@@ -1380,7 +1577,7 @@ class NearestGP(_GPModel):
         back-map `g` over `z` normal with that mean and variance, by 64-node
         Gauss-Hermite quadrature (the warped mean; `backward(mean)` for a
         linear warping; exact to about 1e-5 relative for smooth warpings,
-        1e-3 for a spline); unlike `GP` it is written when `n_sim` is zero.
+        1e-3 for a spline); it is written when `n_sim` is zero.
 
         With `n_sim` above zero it also stores realizations of the latent
         field taken back through the warping with the noise integrated out,
@@ -1396,7 +1593,14 @@ class NearestGP(_GPModel):
         covariance for the Matern kernels (`docs/subset-conditioning.md`).
         The prior draw's weights are drawn once per call, so the same call
         gives the same realizations; draw `j` depends on `n_sim`, so
-        changing it changes every draw.
+        changing it changes every draw. With `n_near` at least the number of
+        data they are those of `GP`, draw for draw.
+
+        `noise_variance` is how far a fresh measurement scatters about the
+        reported value, in data units squared, as `VGPNetwork` defines it:
+        the spread of `g(f + eps)` over the noise `eps`, averaged over the
+        realizations, or over the latent field's normal law (mean and
+        variance without the noise, 64 and 8 nodes) where there are none.
 
         Parameters
         ----------
@@ -1429,7 +1633,7 @@ class NearestGP(_GPModel):
                              % (n_sim,))
         n_sim = int(n_sim)
         if n_sim > 0:
-            rates, mixture, constant = self._random_features()
+            mixture = _kernel_mixture(self._kernel)
 
         if self.variable not in newdata.variables.keys():
             self.data.variables[self.variable].copy_to(newdata)
@@ -1442,15 +1646,10 @@ class NearestGP(_GPModel):
         noise = self.parameters["noise"].get_value()
         variance = self.covariance.point_variance(self._x[:1])[0]
         jitter = self.options.jitter
-        seed = self.options.seed
         if n_sim > 0:
-            frequencies, amplitudes = _nearest.lattice_frequencies(
-                rates, mixture, x_data.shape[1], self._FREQUENCIES,
-                seed=[seed, 1])
             # the prior draw's weights, once for every row of the call
-            prior_weights = _tf.random.stateless_normal(
-                [2 * self._FREQUENCIES + int(constant > 0), n_sim],
-                seed=[seed, 2], dtype=_tf.float64, alg="philox")
+            prior = _prior_draw(mixture, x_data.shape[1], n_sim,
+                                self.options.seed)
 
         # the largest arrays a block makes: [rows, k, k] and [rows, k, n_sim]
         rows_per_block = max(1, min(self.options.prediction_batch_size,
@@ -1476,55 +1675,37 @@ class NearestGP(_GPModel):
             # the prediction is E[g(z)], z ~ N(mean, field variance + noise)
             output = {
                 "mean": mean, "variance": total,
-                "average_sim": self._expected_raw(
-                    mean[:, None], _tf.sqrt(total)[:, None],
-                    _lk._ROOTS_64, _lk._WEIGHTS_64)[:, 0]}
-            if n_sim > 0:
+                "average_sim": _integrate_back(
+                    self.warping, mean[:, None], _tf.sqrt(total)[:, None],
+                    _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]}
+            if n_sim == 0:
+                output["noise_variance"] = _noise_variance(
+                    self.warping, mean, _tf.sqrt(var), _tf.sqrt(noise))
+            else:
                 # the data the block's neighbourhoods use, once each
                 used, back = _np.unique(safe, return_inverse=True)
                 back = back.reshape(safe.shape)
-                prior_used = self._prior(
-                    _tf.constant(x_data[used]), frequencies, amplitudes,
-                    constant, prior_weights, variance)
+                prior_used = _prior_at(_tf.constant(x_data[used]), prior,
+                                       variance)
                 # one noise draw per datum, a function of its number
                 normals_used = _latent.network._location_normals(
                     _tf.constant(used[:, None], _tf.float64), n_sim,
-                    [seed, 3], "NearestGP.noise")
+                    [self.options.seed, 3], _NOISE_KEY)
                 draws = _nearest.local_draws(
                     weights, y_near, noise_near, _tf.constant(present),
-                    self._prior(x_rows, frequencies, amplitudes, constant,
-                                prior_weights, variance),
+                    _prior_at(x_rows, prior, variance),
                     _tf.gather(prior_used, back),
                     _tf.gather(normals_used, back))
                 # with the noise integrated out, as `VGPNetwork` stores
                 # them: E[g(f + eps)] over eps ~ N(0, noise)
-                output["simulations"] = self._expected_raw(
-                    draws, _tf.sqrt(noise), _lk._ROOTS_8, _lk._WEIGHTS_8)
+                output["simulations"], spread = _integrate_back(
+                    self.warping, draws, _tf.sqrt(noise),
+                    _lk._ROOTS_8, _lk._WEIGHTS_8)
+                output["noise_variance"] = _tf.reduce_mean(spread, axis=1)
             newdata.variables[self.variable].update(batch, **output)
 
         if self.options.verbose:
             print("\n")
-
-    def _expected_raw(self, latent, sd, roots, weights):
-        """`E[g(latent + sd z)]`, `z` standard normal, by Gauss-Hermite
-        quadrature with the `roots` and `weights` of `likelihood`: `latent`
-        `[b, s]`, `sd` a scalar or `[b, 1]`, `g` the warping's back-map.
-        With a linear `g` it is `g(latent)` to rounding."""
-        nodes = latent[..., None] \
-            + _np.sqrt(2.0) * sd[..., None] * roots
-        raw = self.warping.backward(_tf.reshape(nodes, [-1, 1]))
-        return _tf.reduce_sum(
-            _tf.reshape(raw, _tf.shape(nodes)) * weights, axis=-1)
-
-    @staticmethod
-    def _prior(points, frequencies, amplitudes, constant, weights, variance,
-               chunk=2048):
-        """One prior draw `[m, s]` at `points` `[m, d]`: the features,
-        in chunks of points, times the draw's weights `[f, s]`."""
-        draws = [_nearest.lattice_features(
-            points[i:i + chunk], frequencies, amplitudes, constant) @ weights
-            for i in range(0, int(points.shape[0]), chunk)]
-        return _tf.sqrt(variance) * _tf.concat(draws, axis=0)
 
 
 @_dataclasses.dataclass

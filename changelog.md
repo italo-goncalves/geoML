@@ -17,10 +17,13 @@ from one random-feature prior draw corrected on each row's neighbourhood,
 with one noise draw per datum, so they do not depend on how the rows are
 split into blocks. `prediction` is the warped mean, the expectation of the
 back-map over the latent mean and variance (noise included) by 64
-Gauss-Hermite nodes -- `GP`'s 50 draws carry a sample-mean bias of about
-0.15 latent sd -- and each stored realization is the back-map with the
-noise integrated out (8 nodes, as `VGPNetwork` stores them), so their mean
-tends to the prediction. Nothing of `VGPNetwork`, `BasicGP` or `GP` changes.
+Gauss-Hermite nodes -- `GP`'s 50 draws carried a sample-mean bias of about
+0.15 latent sd until the change below -- and each stored realization is the
+back-map with the noise integrated out (8 nodes, as `VGPNetwork` stores
+them), so their mean tends to the prediction. `interpolation=True` fixes
+the noise at 1e-6 and does not train it, as in `GP` (the last constructor
+argument, so a model saved before opens as it was). Nothing of
+`VGPNetwork` or `BasicGP` changes; `GP` does, below.
 * **Measured on Walker Lake** against the exact GP at equal parameters: the
 blends of 4 and 9 trained experts err by 0.11 to 0.30 standard deviations in
 the mean and 21% to 79% in the increments of realizations; 32 neighbours by
@@ -37,6 +40,76 @@ neighbourhoods, by k-d tree) and `geoml.latent.nearest` (the algebra and the
 lattice random features). The catalogue lists the model under the workflow
 `nearest`; `CONTEXT.md` defines nearest-data conditioning, neighbourhood and
 ordering.
+* **`GP` follows `NearestGP`'s conventions: its results change.** `GP`
+keeps its class, its arguments, its parameters and its algebra (one
+factorization of all the data); five faults found while building
+`NearestGP` (`docs/roadmap.md`, "Findings on the exact GP model") are
+fixed, and the first three move numbers a user has (a sixth, found in
+review, is the trend bullet after them):
+  * *The log likelihood's fit term* divided the data by the covariance's
+  diagonal in one factor and not in the other, so it was wrong whenever
+  that diagonal is not 1: under `kernels.Scale` (4.0 times the data's
+  variance gave -2.9 nats, 0.25 gave +14.8) and with directional data (+0.11
+  nats). The likelihood is now the Gaussian density to rounding, and the
+  amplitude and range **training finds change** (it had been driven to
+  the amplitude's lower bound). **A saved `GP` with `Scale` or directional
+  data keeps its old parameters and must be refitted to profit**; a `GP`
+  without either is untouched.
+  * *The restricted likelihood of `use_trend`* carried the term
+  `b' A^-1 b` (`A = T' C^-1 T`, `b = T' C^-1 y`) without its factor 1/2
+  (14.5 nats off at amplitude 0.25 under `Scale`, 4 at 1), so training
+  with `use_trend` maximized another function. It is now the restricted
+  likelihood to rounding; **a saved `GP` with `use_trend` must be refitted
+  to profit** too.
+  * *`prediction`* is the expectation `E[g(z)]` of the warping's back-map
+  over the latent normal law (mean and variance, noise included) by 64-node
+  Gauss-Hermite quadrature, written also when `n_sim` is 0. It had been the
+  mean of the warping applied to 50 fixed normals, which sat 0.154 latent
+  sd above the true value at every row: **every `GP` prediction moves** by
+  that much (about 0.08 data units on the `ZScore` of the roadmap's
+  example), and the quantiles that had been read from draws 7% too narrow
+  widen.
+  * *Realizations* were one normal draw shared by every row, so all the rows
+  of a realization were one monotone function of the same numbers (rank
+  correlation 1 at any distance). They are now Matheron's rule, as
+  `NearestGP`'s: one random-feature prior draw over the domain, corrected
+  with `GP`'s exact weights (all the data; with `use_trend` the universal
+  kriging weights, so a realization has the posterior's mean and
+  covariance, trend uncertainty included; with directional data the prior's
+  slopes at the directional locations are the features' derivatives) and
+  one noise draw per datum, then the noise integrated out by 8 nodes as
+  `VGPNetwork` stores it. They depend on the model's seed, the row and the
+  data alone, not on the batches, and equal `NearestGP`'s with `n_near` of
+  at least the number of data. **Every stored simulation, quantile and
+  probability of a `GP` changes.** A covariance that is not a `Covariance`
+  of an `Exponential`, `Matern32`, `Matern52`, `Gaussian` or
+  `RationalQuadratic` kernel, alone or under `Scale` (`Spherical`, `Cubic`,
+  `Sum`, `Product`, `Linear`), has no random features: `predict` with
+  `n_sim` above zero raises a `ValueError`, and the moments and `prediction`
+  still work.
+  * *Cut-offs* set on the training variable no longer make `predict` fail
+  with a `TypeError`: `GP` stores no proportions and does not use them.
+  * `GP.predict_raw` (the traced function behind `predict`) lost its
+  `n_sim` argument and gained `prior=None`, the prior draw; nothing in the
+  package called it with `n_sim`. On the Walker Lake grid (78,000 cells)
+  `predict` takes about 1.4 times as long at `n_sim=0` and 2.4 times at
+  `n_sim=20`.
+  * *A model built without `options` replays its seed*: `_GPModel`
+  (`GP`, `NearestGP`, `VGPNetwork`, `StructuralField`, `GPEnsemble`,
+  `Normalizer`) records the options it drew in the arguments a save
+  writes, so the reopened model has the seed that ordered its data and drew
+  its realizations. A model saved before opens as it did, with a seed drawn
+  again, so a `GP` saved before the change gives realizations that differ
+  from one open to the next unless `geoml.set_seed` is called before
+  opening it (or it is refitted and saved again); its moments do not
+  change. A `NearestGP` saved before already replays its seed.
+* **`noise_variance`** is written by `GP.predict` and `NearestGP.predict`,
+as `VGPNetwork`'s Gaussian likelihood defines it: how far a fresh
+measurement falls from the reported value, in data units squared -- the
+spread of `g(f + eps)` over the noise `eps`, averaged over the
+realizations. With no realizations (`n_sim=0`) it is that spread averaged
+over the latent field's normal law by quadrature (64 nodes on `f`, 8 on
+`eps`). `uncertainty` is not written for a continuous variable.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

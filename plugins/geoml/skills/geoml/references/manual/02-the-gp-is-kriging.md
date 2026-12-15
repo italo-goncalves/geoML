@@ -207,7 +207,7 @@ which is all the plain model needs. Chapter 4 does far more with warpings.
 
 ```python
 covariance = geoml.kernels.Covariance(
-    kernel=geoml.kernels.Spherical(),
+    kernel=geoml.kernels.Exponential(),
     transform=geoml.transform.Isotropic(100.0))
 
 model = geoml.models.GP(
@@ -226,6 +226,11 @@ values. No experimental variogram was drawn, and printing the model shows
 where the parameters landed, each with the bounds it was allowed to move
 in. This printout is the fitted variogram, and reading it is the same
 habit as reading a variogram model before kriging with it.
+
+The kernel is the exponential, not the spherical, because the realizations
+below are drawn from random features, which the spherical and the cubic do
+not have: asked for realizations, `predict` refuses them with a message,
+and the mean and variance still work.
 
 Prediction fills the grid with the posterior: the kriging estimate, and
 simulated realizations to cut intervals from.
