@@ -5,7 +5,8 @@ Design record, opened 2026-12-14. Status: built as option A of section 4,
 legacy `GP` and with nothing of `VGPNetwork` or `BasicGP` touched. Measured
 on Walker Lake (section 3). Not released. Since 2026-12-14 `GP` itself
 follows `NearestGP`'s conventions (section 3, "GP as the reference"), and
-both write `noise_variance`.
+both write `noise_variance`. Since 2026-12-15 `NearestGP.predict` takes
+tiles on regular grids and block support (section 3, "Tiles and blocks").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -109,9 +110,10 @@ here.
     stateless Philox generator keyed by the seed and the step; `None` is
     the full batch, fine up to about 16 000 data. The warping's
     log-Jacobian is in the likelihood as in `GP`'s.
-  - `predict(newdata, n_sim, n_near)`: each row's neighbourhood from a
+  - `predict(newdata, n_sim, n_near, tiles)`: each row's neighbourhood from a
     k-d tree of the data in the trained transform's coordinates,
-    `local_moments` in blocks of rows bounded in memory. `latent_mean`,
+    `tile_moments` in blocks of rows bounded in memory (a row is a tile of
+    one; on a regular grid the tiles are real, see "Tiles and blocks"). `latent_mean`,
     `latent_variance` (noise included) and `prediction` are written as
     `GP` writes them; `prediction` is the warped mean
     `E[g(z)]`, `z ~ N(mean, field variance + noise)`, by the 64
@@ -185,10 +187,14 @@ here.
   would equal `latent_variance`.
 - `geoml.data.neighbours`: `coarse_to_fine` (an ordering, farthest first
   then random), `nearest` and `earlier_nearest` (neighbourhoods by k-d
-  tree; exact; 200 000 points in space with 32 neighbours in 2 s).
-- `geoml.latent.nearest`: `local_moments`, `local_draws`,
-  `conditional_log_density`, `lattice_frequencies`, `lattice_features`,
-  `lattice_features_d1`.
+  tree; exact; 200 000 points in space with 32 neighbours in 2 s),
+  `tile_count` and `tile_units` (the boxes of a regular grid).
+  `nearest` is the one place a neighbourhood is chosen: prediction asks it
+  once per tile, with the tile's centre.
+- `geoml.latent.nearest`: `local_moments`, `local_draws`, `tile_moments`,
+  `tile_draws` (`local_*` are the tile functions with one row to a
+  neighbourhood), `conditional_log_density`, `lattice_frequencies`,
+  `lattice_features`, `lattice_features_d1`.
 - `geoml/test/test_nearest_data.py`: all the data gives the exact
   posterior and the exact likelihood (1e-10, 1e-8); a smaller
   neighbourhood never lowers the variance; realizations have the moments
@@ -212,6 +218,157 @@ neighbouring ones near the posterior's; realizations independent of the
 batches (1e-12); the posterior's mean, variance and increments with 2 000
 draws, plain, with a trend and with gradients; the refusals; cut-offs; the
 noise variance; and the replayed seed.
+
+### Tiles and blocks (2026-12-15, steps E4 and E5)
+
+**Tiles.** `NearestGP.predict(newdata, tiles=True)` on a regular grid
+(`Grid1D`, `Grid2D`, `Grid3D`, `GridND`, `RotatedGrid3D`, and the block
+grids built on them: every `_GriddedData`, whose cells are numbered first
+axis fastest) cuts the grid into boxes of cells, one neighbourhood and one
+Cholesky factor to a box, and the mean, variance and realizations of all
+its rows by matrix products. A rotated grid and `GridND` need nothing
+special: a box is a box of cell indices, whatever the world coordinates
+the cells map to. Other containers, and `tiles=False`, have a
+neighbourhood per row (per block, for blocks). The rule, with its three
+constants (class attributes of `NearestGP`):
+
+- the tile's side is `_TILE_SIDE = 0.5` of a range in the transformed
+  coordinates, as many cells along each grid axis as that holds at the
+  step measured at the grid's middle (so an anisotropy gives a tile
+  longer along the long range);
+- but at most `2 * _TILE_REACH / sqrt(d)` of the median distance, over 512
+  cells spread through the grid, to the `n_near`-th nearest datum, with
+  `_TILE_REACH = 0.6`: a tile's half-diagonal is at most 0.6 of what a row's
+  own neighbourhood reaches, so that the neighbourhood of the tile covers
+  it. Where this leaves one cell the grid is predicted row by row;
+- the neighbourhood is `_TILE_NEIGHBOURS = 2` times `n_near` data nearest
+  the mean of the tile's rows inside the grid (the research's 128 for 64).
+
+Blocks of tiles go through memory as arrays of `[tiles, rows, neighbours]`,
+a Python loop over blocks of tiles and none over rows; a tile cut short by
+the grid's edge is padded with copies of its last cell, dropped on writing.
+A row's answer depends on its tile alone, so not on
+`prediction_batch_size` (tested to 1e-10) and not on where the grid ends.
+The prior draw of realizations is global, the correction is the tile's: the
+rows of a tile share one correction `y - f(X) - e`, so inside a tile they
+have the joint law of the field given the tile's neighbourhood, and across
+an edge the correction changes.
+
+**Blocks.** `VGPNetwork` has no `predict` argument for blocks: the support
+is the container's (`Blocks1D`, `Blocks2D`, `Blocks3D`, `RotatedBlocks3D`,
+`BlockSet3D`; `get_batched_coordinates` fans each block out into its
+`discretization` sub-points, block-major). `NearestGP.predict` reads them
+the same way. A block's sub-points share the neighbourhood of the tile
+(or of the block, with `tiles=False`), and as in `likelihood.Gaussian.predict`
+`latent_mean`, `latent_variance` (noise included), `prediction`,
+`noise_variance` and each realization are the means over the sub-points of
+the sub-points' own, and `dispersion` is the variance among the sub-points
+(divided by their number) of the back-transformed realization, averaged
+over the realizations, in data units squared. With `n_sim` of 0 it is written
+missing (NaN), as is the case for a container of points, which `predict`
+leaves alone; there is no nugget part, `NearestGP` having none.
+`GP` was left as it is: its prediction is one exact factorization of
+all the data and block support would need the posterior covariance among
+the sub-points, which is not a small addition to `predict_raw`.
+
+Measurements (CPU, one machine with other work on it; warm; median of
+three, the three within 2% unless said). Walker Lake, 470 data, the
+78 000-cell grid, Matern32, `n_near=32`, untrained, `ZScore`:
+
+| | rows | tiles |
+|---|---|---|
+| `n_sim=0` | 2.12 s | 0.48 s |
+| `n_sim=20` | 2.90 s | 0.87 s |
+| moments only (no back-maps) | 1.83 s | 0.17 s |
+| blocks of 3 by 3 sub-points, `n_sim=0` (702 000 rows) | 4.73 s | 3.92 s |
+| blocks of 3 by 3 sub-points, `n_sim=20` | 7.68 s | 7.09 s |
+
+The moments alone are 10.8 times cheaper, which is the research's ten
+times; the whole call is 4.4 and 3.3 times, the rest being the back-maps
+(512 per row for `noise_variance`, 64 for `prediction`) and, with
+realizations, the 2 048 features of the prior draw per row. A synthetic 3-D
+grid, 20 000 data in a cube of 100, Matern32 of range 15 (the density
+shrinks the tile to 5 cells a side), `n_near=32`: one million cells in
+tiles 6.1 s at `n_sim=0` and 14.0 s at `n_sim=20`; row by row on 100 000 of
+them 3.36 s and 4.59 s, so 34 s and 46 s extrapolated (the tiles on the same
+100 000: 0.62 s and 1.23 s). Peak working set of the process, which holds 585
+MB before the call: 776 MB (`n_sim=0`) and 895 MB (`n_sim=20`) for the million
+cells in tiles; 898 and 910 MB for 100 000 cells by rows. The realizations
+of a million cells are 20 000 000 float32 values, which go through the
+container's Zarr store: with blocks of tiles a fifth the size (a first
+memory bound that counted `n_sim` against the distances) the same call took
+33 s, the profile showing the store's chunk writes; the block of tiles now
+follows from the arrays a tile makes, `_BLOCK // per_tile`.
+
+*Accuracy against the exact GP* (the model's own all-data neighbourhood, which
+tiles reproduce to 1e-14): on a 90 by 70 window of the Walker grid with
+`n_near=32`, errors of the mean in the exact posterior's field sd, variance
+ratios to the exact, tiles against rows:
+
+| kernel | rows RMS (max) | tiles RMS (max) | tiles against rows, RMS (max) | variance ratio, tiles |
+|---|---|---|---|---|
+| Matern32 | 0.0174 (0.086) | 0.0038 (0.020) | 0.0175 (0.099) | 1.0000 to 1.0003 |
+| Matern52 | 0.0414 (0.226) | 0.0104 (0.039) | 0.0410 (0.204) | 1.0000 to 1.0012 |
+| Exponential | 0.0041 (0.036) | 0.0009 (0.007) | 0.0040 (0.037) | 1.0000 |
+| Matern32, anisotropic (70, 0.35, 30 deg) | 0.0185 (0.103) | 0.0047 (0.053) | 0.0178 (0.101) | 1.0000 to 1.0013 |
+| 3-D, 700 data, Matern32 | 0.0641 (0.281) | 0.0353 (0.196) | 0.0569 (0.310) | 1.0001 to 1.0320 |
+
+(On the whole Walker grid: tiles 0.0021 against rows 0.0083 for Matern32,
+0.0054 against 0.0196 for Matern52, 0.0006 against 0.0025 for the
+exponential.) A tile of 64 neighbours is more accurate than 32 per row
+because it has twice the data; the tile's own effect, a neighbourhood
+centred on the tile and not on the row, is what "tiles against rows"
+measures and is not separable from that gain.
+The variance is never below the exact one.
+
+*Edges*, 300 realizations on the same windows (2-D: 5 880 pairs inside a tile and 350 across an edge): the increment between horizontally adjacent cells,
+the bias of its variance against the exact GP's, and the RMS error of the
+mean's increment in units of the exact increment's sd:
+
+| Matern32 (2-D window) | pairs | increment-variance bias | mean-increment error |
+|---|---|---|---|
+| tiles, inside a tile | 5 880 | +0.0012 | 0.0026 |
+| tiles, across a tile edge | 350 | -0.0037 | 0.0254 |
+| rows, same neighbourhood | 2 767 | +0.0018 | 0.0082 |
+| rows, neighbourhood changes | 3 463 | +0.0019 | 0.0326 |
+| Matern52: tile edge / row change | 350 / 3 463 | +0.0300 / +0.0249 | 0.0674 / 0.1061 |
+| Exponential: tile edge / row change | | +0.0090 / +0.0130 | 0.0023 / 0.0047 |
+| anisotropic Matern32: tile edge / row change | 420 / 4 627 | -0.0058 / +0.0031 | 0.0310 / 0.0332 |
+| 3-D, Matern32: tile edge / row change | 1 080 / 7 473 | +0.0231 / +0.0169 | 0.1228 / 0.0745 |
+
+So in the plane a tile's edge steps the mean by no more than a row's
+neighbourhood change does, and the realizations' increment variance is as
+good (the 300 realizations' own floor is 8%, which is why the means of
+pair classes, with their 350 to 7 000 pairs, are shown, not each pair). In
+three dimensions at 700 data (sparse for 32 neighbours: rows err by 0.064
+sd) the edge's step is 1.6 times the row change's, and the increment
+variance across an edge is 2.3% high: the one case where tiles are worse
+than rows at what they share. The jump of a *realization* across an edge
+is the sum of the correction's change and the mean's; the first is what
+the increment variance shows.
+
+*The constants.* Walker, Matern32 and Matern52, RMS error against exact, for
+the side in ranges and the neighbours as a multiple of `n_near` (time
+`n_sim=0`, 0.40 to 0.78 s, rising with both):
+
+| side \ multiple | 1 | 2 | 3 |
+|---|---|---|---|
+| 0.25 | 0.0094 / 0.0210 | 0.0014 / 0.0041 | 0.0003 / 0.0010 |
+| 0.50 | 0.0144 / 0.0295 | **0.0021 / 0.0054** | 0.0005 / 0.0013 |
+| 0.75 | 0.0266 / 0.0498 | 0.0036 / 0.0086 | 0.0007 / 0.0018 |
+| 1.00 | 0.0496 / 0.0769 | 0.0060 / 0.0124 | 0.0009 / 0.0022 |
+
+(rows with 32: 0.0083 / 0.0196). One neighbourhood per tile with the row's
+own count is worse than rows, as the research found: the neighbourhood must
+cover the tile. In 3-D (700 data, 30 cubed cells, rows 0.0647, 0.83 s) side
+0.5 and multiple 2 gives 0.051 uncapped and 0.038 with the reach cap (tile of
+10 cells, 0.16 s), multiple 3 0.017 at 0.18 s; side 0.25 gives 0.029 at
+0.17 s; side 1.0 is 0.14. The side of half a range and twice the neighbours
+stand: every tile arm with a multiple of 2 or more beats rows on both
+kernels at side 0.5 and below, at a quarter of the time. A multiple of 3
+halves the error again for 10 to 20% more time; not adopted, so as to
+follow the research. `_TILE_REACH` was not swept: 0.6 gave a better 3-D
+result than none, which is its only evidence.
 
 ### Walker Lake
 
@@ -266,8 +423,14 @@ scores or memory at equal time), then B's site machinery if it pays.
 
 ## 5. Not done
 
-- A row's neighbourhood shared by a tile of rows on a grid, which would
-  cut the cost per row (being measured).
+- A search ellipsoid with octants (step E6): `nearest` is where it goes.
+- Block support and tiles in `GP`; `dispersion` without realizations.
+- A support set (`PointData.set_support`) in `NearestGP.predict`: refused with
+  a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
+  `_support_weights`.
+- `_tile_cells` queries the tree for its own reach; the search ellipsoid
+  (E6) must change it with `nearest`.
+- `_TILE_REACH` is one value from one 3-D case.
 - Non-Gaussian likelihoods (the sites of B), several variables, deep
   networks, sample support, and a trend or directional data in
   `NearestGP` (`GP` has them).

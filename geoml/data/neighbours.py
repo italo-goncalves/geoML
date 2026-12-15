@@ -20,7 +20,9 @@ A *neighbourhood* is the `n_near` data nearest a location. Two kinds are
 built here, both with a k-d tree and neither with an array of every pair
 of data:
 
-- `nearest` gives each prediction row its neighbourhood among all the data;
+- `nearest` gives each prediction row, or the centre of a tile of rows, its
+  neighbourhood among all the data (`tile_units` cuts a regular grid into
+  the tiles);
 - `earlier_nearest` gives each datum its neighbourhood among the data that
   come before it in an *ordering*, which is what a nearest-neighbour
   (Vecchia 1988) likelihood conditions on.
@@ -44,7 +46,8 @@ Guinness, J. (2018). Permutation and grouping methods for sharpening
 Gaussian process approximations. *Technometrics* 60(4), 415-429.
 """
 
-__all__ = ["coarse_to_fine", "nearest", "earlier_nearest"]
+__all__ = ["coarse_to_fine", "nearest", "earlier_nearest",
+           "tile_count", "tile_units"]
 
 import numpy as _np
 import scipy.spatial as _spatial
@@ -214,3 +217,53 @@ def earlier_nearest(coordinates, order, n_near):
             k = min(2 * k, stop)
         start = stop
     return found
+
+
+def tile_count(shape, cells):
+    """How many tiles of `cells` cells per axis cover a grid of `shape`
+    cells per axis (the last tile of an axis may be cut short)."""
+    shape = _np.asarray(shape, dtype=_np.int64)
+    cells = _np.asarray(cells, dtype=_np.int64)
+    return int(_np.prod(-(-shape // cells)))
+
+
+def tile_units(shape, cells, first, count):
+    """
+    The cells of tiles `first` to `first + count - 1` of a regular grid.
+
+    A tile is a box of `cells` cells per axis; the tiles are numbered with
+    the first axis fastest, as the cells are. A tile cut short by the
+    grid's edge is padded with copies of its last cell on each axis, marked
+    not valid, so that every tile has the same number of cells and a block
+    of tiles is one regular array.
+
+    Parameters
+    ----------
+    shape
+        The number of cells along each axis.
+    cells
+        The cells per tile along each axis; all ones makes every cell a
+        tile.
+    first, count
+        The first tile and how many, fewer at the end of the grid.
+
+    Returns
+    -------
+    flat, valid
+        `(n_tiles, prod(cells))`: the cells' numbers in the grid's own
+        order (first axis fastest) and whether each is inside the grid.
+    """
+    shape = _np.asarray(shape, dtype=_np.int64)
+    cells = _np.asarray(cells, dtype=_np.int64)
+    per_axis = -(-shape // cells)
+    last = min(int(first) + int(count), int(_np.prod(per_axis)))
+    tiles = _np.arange(first, last)
+    origin = _np.stack(_np.unravel_index(tiles, per_axis, order="F"),
+                       axis=-1) * cells
+    offsets = _np.indices(tuple(cells)).reshape(len(cells), -1).T
+    cell = origin[:, None, :] + offsets[None, :, :]
+    valid = _np.all(cell < shape, axis=2)
+    flat = _np.ravel_multi_index(
+        tuple(_np.minimum(cell, shape - 1).transpose(2, 0, 1)),
+        tuple(shape), order="F")
+    return flat, valid

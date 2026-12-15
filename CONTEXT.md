@@ -280,12 +280,23 @@ moving-window kriging (the same rule, without the trained kernel)
 
 **Neighbourhood**:
 The `n_near` data nearest a location, measured in the coordinates the
-covariance's transform gives. A prediction row has one among all the data;
+covariance's transform gives. A prediction row has one among all the data
+(on a regular grid, the rows of a tile share one, of twice the data);
 a datum has one among the data before it in the ordering, which is what
 the training likelihood conditions on.
 _Avoid_: search ellipsoid (a neighbourhood is a count, not a volume),
 window, patch, subset (the research's word; the package says
 neighbourhood)
+
+**Tile** (`NearestGP.predict` on a regular grid):
+A box of grid cells, about half a range on a side in the coordinates the
+covariance's transform gives, whose rows share one neighbourhood and one
+factorization: the mean, variance and realizations of every row in it come
+from the same Cholesky factor. A block model's block is not a tile: its
+sub-points are the block's support, and they share their tile's
+neighbourhood.
+_Avoid_: patch, window, chunk (a storage word), cell (one location of the
+grid)
 
 **Ordering**:
 The order in which the data are taken when the training likelihood

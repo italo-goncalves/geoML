@@ -23,11 +23,13 @@ neighbourhoods of one size so that a single stacked Cholesky serves a
 batch:
 
 - `local_moments`: the mean and the variance at each row, which is simple
-  kriging in a moving neighbourhood;
+  kriging in a moving neighbourhood; `tile_moments` is the same for a tile
+  of rows that share one neighbourhood, and so one factorization;
 - `local_draws`: realizations by Matheron's rule, one prior draw over the
-  whole domain corrected on each row's neighbourhood. The prior draw and
-  the noise draws are per datum, shared by every row that uses the datum,
-  which is what keeps neighbouring rows consistent;
+  whole domain corrected on each row's neighbourhood (`tile_draws`, a
+  tile's). The prior draw and the noise draws are per datum, shared by
+  every row that uses the datum, which is what keeps neighbouring rows
+  consistent;
 - `conditional_log_density`: the terms of a nearest-neighbour (Vecchia
   1988) likelihood, each datum given its neighbourhood among the data
   before it in an ordering.
@@ -54,7 +56,8 @@ M. P. (2021). Pathwise conditioning of Gaussian processes. *Journal of
 Machine Learning Research* 22(105), 1-47.
 """
 
-__all__ = ["local_moments", "local_draws", "conditional_log_density",
+__all__ = ["local_moments", "local_draws", "tile_moments", "tile_draws",
+           "conditional_log_density",
            "lattice_frequencies", "lattice_features",
            "lattice_features_d1"]
 
@@ -93,26 +96,18 @@ def _factor(kernel, x_near, noise_near, present, variance, jitter):
     return _tf.linalg.cholesky(cov + _tf.linalg.diag(diagonal))
 
 
-def _weights(kernel, chol, x_near, present, x_rows, variance):
-    """The kriging weights `[b, n]` and the cross-covariances `[b, n]`."""
-    there = _tf.cast(present, _tf.float64)
-    cross = variance * kernel.kernelize(
-        _distance(x_rows[:, None, :], x_near))[:, 0, :] * there
-    weights = _tf.linalg.cholesky_solve(chol, cross[:, :, None])[:, :, 0]
-    return weights, cross
-
-
-def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
-                  variance=1.0, jitter=1e-9):
+def tile_moments(kernel, x_near, y_near, noise_near, present, x_rows,
+                 variance=1.0, jitter=1e-9):
     """
-    The mean and variance of the field at each row, given its neighbourhood.
+    The mean and variance of the field at each of a tile's rows, given the
+    tile's one neighbourhood: one factorization for all of them.
 
     Parameters
     ----------
     kernel
         A `geoml.kernels` kernel; only `kernelize` is used.
     x_near
-        `[b, n, d]`, each row's neighbouring data, in ranges.
+        `[b, n, d]`, each tile's neighbouring data, in ranges.
     y_near
         `[b, n]`, their values, the mean already taken out.
     noise_near
@@ -120,7 +115,7 @@ def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
     present
         `[b, n]` booleans, False at an empty place.
     x_rows
-        `[b, d]`, the rows, in ranges.
+        `[b, m, d]`, the rows of each tile, in ranges.
     variance
         The field's variance.
     jitter
@@ -129,38 +124,55 @@ def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
     Returns
     -------
     mean, variance, weights
-        `[b]`, `[b]` and `[b, n]`. The variance is the field's, without
-        noise, and is never above `variance`: a datum left out can only
-        raise it. The weights are what `local_draws` takes.
+        `[b, m]`, `[b, m]` and `[b, m, n]`. The variance is the field's,
+        without noise, and is never above `variance`: a datum left out can
+        only raise it. The weights are what `tile_draws` takes.
     """
     chol = _factor(kernel, x_near, noise_near, present, variance, jitter)
-    weights, cross = _weights(kernel, chol, x_near, present, x_rows,
-                              variance)
     there = _tf.cast(present, _tf.float64)
-    mean = _tf.reduce_sum(weights * y_near * there, axis=1)
-    var = _tf.maximum(variance - _tf.reduce_sum(weights * cross, axis=1), 0.0)
+    cross = variance * kernel.kernelize(_distance(x_rows, x_near)) \
+        * there[:, None, :]
+    weights = _tf.linalg.matrix_transpose(_tf.linalg.cholesky_solve(
+        chol, _tf.linalg.matrix_transpose(cross)))
+    mean = _tf.einsum("bmn,bn->bm", weights, y_near * there)
+    var = _tf.maximum(variance - _tf.reduce_sum(weights * cross, axis=2), 0.0)
     return mean, var, weights
 
 
-def local_draws(weights, y_near, noise_near, present, prior_rows,
-                prior_near, normals_near):
+def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
+                  variance=1.0, jitter=1e-9):
     """
-    Realizations at each row: a prior draw corrected on its neighbourhood.
+    `tile_moments` with one row to a neighbourhood: `x_rows` is `[b, d]`
+    and the three results are `[b]`, `[b]` and `[b, n]`.
+    """
+    mean, var, weights = tile_moments(
+        kernel, x_near, y_near, noise_near, present, x_rows[:, None, :],
+        variance, jitter)
+    return mean[:, 0], var[:, 0], weights[:, 0]
+
+
+def tile_draws(weights, y_near, noise_near, present, prior_rows,
+               prior_near, normals_near):
+    """
+    Realizations at each of a tile's rows: a prior draw corrected on the
+    tile's neighbourhood.
 
     Matheron's rule, `f(x) + a (y - f(X) - e)`, with `a` the kriging
-    weights, `f` one draw of the prior at the row and at its neighbours,
+    weights, `f` one draw of the prior at the row and at the neighbours,
     and `e` a draw of the neighbours' noise. `prior_near` and
-    `normals_near` are gathered from arrays held per datum, so two rows
-    that share a datum read the same numbers there.
+    `normals_near` are gathered from arrays held per datum, so two tiles
+    that share a datum read the same numbers there. The rows of a tile
+    share the one correction `y - f(X) - e`, so their joint law is the
+    posterior's given the neighbourhood.
 
     Parameters
     ----------
     weights
-        `[b, n]`, from `local_moments`.
+        `[b, m, n]`, from `tile_moments`.
     y_near, noise_near, present
-        As in `local_moments`.
+        As in `tile_moments`.
     prior_rows
-        `[b, s]`, the prior draws at the rows.
+        `[b, m, s]`, the prior draws at the rows.
     prior_near
         `[b, n, s]`, the same draws at the neighbours.
     normals_near
@@ -168,12 +180,23 @@ def local_draws(weights, y_near, noise_near, present, prior_rows,
 
     Returns
     -------
-    `[b, s]` realizations of the field, without noise.
+    `[b, m, s]` realizations of the field, without noise.
     """
     there = _tf.cast(present, _tf.float64)[:, :, None]
     residual = (y_near[:, :, None] - prior_near
                 - _tf.sqrt(noise_near)[:, :, None] * normals_near) * there
-    return prior_rows + _tf.einsum("bn,bns->bs", weights, residual)
+    return prior_rows + _tf.einsum("bmn,bns->bms", weights, residual)
+
+
+def local_draws(weights, y_near, noise_near, present, prior_rows,
+                prior_near, normals_near):
+    """
+    `tile_draws` with one row to a neighbourhood: `weights` is `[b, n]`,
+    `prior_rows` `[b, s]`, and the result `[b, s]`.
+    """
+    return tile_draws(weights[:, None, :], y_near, noise_near, present,
+                      prior_rows[:, None, :], prior_near,
+                      normals_near)[:, 0]
 
 
 def conditional_log_density(kernel, x_near, y_near, noise_near, present,

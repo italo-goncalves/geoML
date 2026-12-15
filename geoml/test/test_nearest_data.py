@@ -209,6 +209,61 @@ def test_an_empty_place_takes_no_part():
     np.testing.assert_allclose(full[1], padded[1], atol=1e-12)
 
 
+def test_a_tile_shares_one_neighbourhood_among_its_rows():
+    """`tile_moments` and `tile_draws` are `local_moments` and `local_draws`
+    with the neighbourhood repeated for each row of the tile."""
+    kernel, x, y, _ = _problem(n=90)
+    rng = np.random.default_rng(3)
+    tiles, per = 4, 7
+    rows = rng.uniform(0.5, 2.5, [tiles, per, 2])
+    index = neighbours.nearest(x, rows.mean(axis=1), 20)
+    x_near, y_near, noise_near, present = _gathered(x, y, index)
+    mean, var, weights = nearest.tile_moments(
+        kernel, x_near, y_near, noise_near, present, tf.constant(rows))
+    assert mean.shape == (tiles, per) and weights.shape == (tiles, per, 20)
+
+    repeat = lambda a: tf.repeat(a, per, axis=0)
+    one = nearest.local_moments(
+        kernel, repeat(x_near), repeat(y_near), repeat(noise_near),
+        repeat(present), tf.constant(rows.reshape(-1, 2)))
+    for tiled, single in zip((mean, var, weights), one):
+        np.testing.assert_allclose(
+            tiled.numpy().reshape(single.shape), single.numpy(), atol=1e-12)
+
+    s = 5
+    prior_rows = tf.constant(rng.normal(size=[tiles, per, s]))
+    prior_near = tf.constant(rng.normal(size=[tiles, 20, s]))
+    normals = tf.constant(rng.normal(size=[tiles, 20, s]))
+    draws = nearest.tile_draws(weights, y_near, noise_near, present,
+                               prior_rows, prior_near, normals)
+    single = nearest.local_draws(
+        tf.reshape(weights, [-1, 20]), repeat(y_near), repeat(noise_near),
+        repeat(present), tf.reshape(prior_rows, [-1, s]),
+        repeat(prior_near), repeat(normals))
+    np.testing.assert_allclose(draws.numpy().reshape(-1, s), single.numpy(),
+                               atol=1e-12)
+
+
+def test_tiles_cover_a_grid_once():
+    for shape, cells in (([23, 17], [5, 4]), ([13, 11, 9], [3, 3, 2]),
+                         ([41], [8]), ([6, 6], [1, 1]), ([4, 5], [9, 9])):
+        count = neighbours.tile_count(shape, cells)
+        flat, valid = neighbours.tile_units(shape, cells, 0, count)
+        assert flat.shape == (count, int(np.prod(cells)))
+        assert np.array_equal(np.sort(flat[valid]), np.arange(np.prod(shape)))
+        assert flat.min() >= 0 and flat.max() < np.prod(shape)
+        # the pieces of a call are the same tiles as the whole
+        pieces = [neighbours.tile_units(shape, cells, first, 3)
+                  for first in range(0, count, 3)]
+        assert np.array_equal(np.concatenate([p[0] for p in pieces]), flat)
+        assert np.array_equal(np.concatenate([p[1] for p in pieces]), valid)
+        # a tile is a box: its cells span `cells` on each axis at most
+        index = np.stack(np.unravel_index(flat[valid.all(axis=1)], shape,
+                                          order="F"), axis=-1)
+        assert np.all(index.max(axis=1) - index.min(axis=1)
+                      == np.asarray(cells) - 1)
+
+
 def test_the_likelihood_has_a_gradient():
     kernel, x, y, _ = _problem(n=60)
     order = neighbours.coarse_to_fine(x, seed=1)

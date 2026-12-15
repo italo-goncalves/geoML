@@ -994,9 +994,15 @@ approximation in blocks. The assessment:
   equal parameters the 4- and 9-expert blends err by 0.11 to 0.30 standard
   deviations and their realizations' increments by 21% to 79%; nearest 32
   errs by 0.03 to 0.10 in less time, nearest 64 by under 0.02, increments
-  by 4% or less. Not done, so the entry stays open: tiles of rows sharing
-  one neighbourhood on grids; non-Gaussian likelihoods and several
-  variables (the entry's "model change" for `VGPNetwork`, option B of the
+  by 4% or less. Built on 2026-12-15 (steps E4 and E5, same branch): rows
+  of a regular grid share one neighbourhood per tile of half a range
+  (`NearestGP.predict(tiles=True)`, the default), ten times cheaper in the
+  moments and 3 to 4 times in the whole call on Walker, a million 3-D cells
+  in 6 s, with the tile edges' effect measured against the exact GP; and
+  block support as `VGPNetwork` reads it, with `dispersion`. Not done, so
+  the entry stays open: the search ellipsoid (E6); block support and tiles
+  in `GP`; `dispersion` without realizations; non-Gaussian likelihoods and
+  several variables (the entry's "model change" for `VGPNetwork`, option B of the
   record); deep networks; sample support; the Gaussian kernel, which a
   neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
   one-block-at-a-time conditioning proposed above, which the nearest-data

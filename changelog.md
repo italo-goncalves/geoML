@@ -40,6 +40,42 @@ neighbourhoods, by k-d tree) and `geoml.latent.nearest` (the algebra and the
 lattice random features). The catalogue lists the model under the workflow
 `nearest`; `CONTEXT.md` defines nearest-data conditioning, neighbourhood and
 ordering.
+* **`NearestGP.predict` in tiles on regular grids** (`tiles=True`, the
+default; `Grid1D`, `Grid2D`, `Grid3D`, `GridND`, `RotatedGrid3D` and the
+block grids on them). The rows are grouped into boxes of cells about half a
+range on a side, cut in the kernel's transformed coordinates, so an
+anisotropy is respected; a tile has one neighbourhood, twice `n_near`
+data nearest its centre, and one Cholesky factor for the mean, variance and
+realizations of all its rows. A tile's half-diagonal is never more than 0.6 of
+the distance to the `n_near`-th nearest datum, so on dense data it shrinks
+to a cell and the grid goes row by row; a tile also holds at most one
+block (`_BLOCK`) of distances, however sparse the data. **A grid's answer changes** against
+earlier versions of `NearestGP` (`tiles=False` gives the old one): on the
+Walker grid (78 000 cells, Matern32, `n_near=32`) the tile differs from the
+row answer by 0.0175 latent sd RMS (0.099 at most) on a 90 by 70 window and
+is the closer to the exact GP, 0.0038 against 0.0174 RMS. Seconds on the
+whole grid, warm, median of three: `n_sim=0` 2.1 to 0.48, `n_sim=20` 2.9 to
+0.87; the moments alone are ten times cheaper (0.0234 to 0.0022 s per 1000
+rows). A synthetic 3-D grid of a million cells over 20 000 data takes 6.1 s
+at `n_sim=0` and 14 s at `n_sim=20` (rows: 34 s and 46 s, extrapolated from
+100 000 cells), peaking 190 to 310 MB above the model's own memory. A row's answer
+depends on its tile alone, not on `prediction_batch_size`. Tile edges show
+as a small step of the mean (measured in `docs/subset-conditioning.md`).
+* **Block support in `NearestGP.predict`**, as `VGPNetwork` writes it: on a
+container whose locations are blocks (`Blocks1D`, `Blocks2D`, `Blocks3D`,
+`RotatedBlocks3D`, `BlockSet3D`) the prediction is read at each block's
+`discretization` sub-points, which share one neighbourhood, and
+`latent_mean`, `latent_variance`, `prediction`, `noise_variance` and each
+realization are means over the sub-points. **`dispersion`** is the variance
+among the sub-points of the back-transformed realization, averaged over the
+realizations, so it is written with `n_sim` above zero and is missing
+otherwise, as for points. There is no `predict` argument for it: `VGPNetwork`
+has none either, the support is the container's. `GP` does not read blocks.
+A container with a support set (`PointData.set_support`) raises a
+`ValueError` in `NearestGP.predict`, as its sub-points are not read.
+* `NearestGP`'s and `GP`'s noise quadrature squares with `tf.square` rather
+than `** 2` (the same numbers, a quarter less time at `n_sim=0` on a
+tiled grid).
 * **`GP` follows `NearestGP`'s conventions: its results change.** `GP`
 keeps its class, its arguments, its parameters and its algebra (one
 factorization of all the data); five faults found while building

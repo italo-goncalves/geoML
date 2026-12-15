@@ -623,7 +623,7 @@ def _integrate_back(warping, latent, sd, roots, weights):
     raw = _tf.reshape(warping.backward(_tf.reshape(nodes, [-1, 1])),
                       _tf.shape(nodes))
     value = _tf.reduce_sum(raw * weights, axis=-1)
-    second = _tf.reduce_sum(raw ** 2 * weights, axis=-1)
+    second = _tf.reduce_sum(_tf.square(raw) * weights, axis=-1)
     return value, _tf.maximum(second - value ** 2, 0.0)
 
 
@@ -1320,8 +1320,9 @@ class NearestGP(_GPModel):
     -----
     Cost: a step of `train` is `O(N n_near^3)` for all the data, and a
     prediction row `O(n_near^3)` plus `O(log N)` to find its neighbourhood,
-    whatever the number of data. Memory is `O(N n_near)` for the
-    neighbourhoods of the training data.
+    whatever the number of data; on a regular grid the rows of a tile share
+    one neighbourhood and factorization (`predict`). Memory is
+    `O(N n_near)` for the neighbourhoods of the training data.
 
     The **Gaussian kernel is not served**: its smoothness makes a
     neighbourhood a poor stand-in for all the data, and more neighbours
@@ -1351,6 +1352,13 @@ class NearestGP(_GPModel):
                 _kr.Matern32, _kr.Matern52, _kr.RationalQuadratic)
     # doubles in the largest array a block of prediction rows makes
     _BLOCK = 1 << 22
+    # a tile of a regular grid: its side in ranges of the transformed
+    # coordinates, its neighbourhood as a multiple of a row's, and its
+    # half-diagonal as a share of the distance to a row's `n_near`-th
+    # nearest datum (measured in `docs/subset-conditioning.md`)
+    _TILE_SIDE = 0.5
+    _TILE_NEIGHBOURS = 2
+    _TILE_REACH = 0.6
 
     def __init__(self, data: _data.PointData, variable: str,
                  covariance: _kr.Covariance,
@@ -1565,7 +1573,35 @@ class NearestGP(_GPModel):
         if self.options.verbose:
             print("\n")
 
-    def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None):
+    def _tile_cells(self, grid, tree, k):
+        """The cells per tile along each axis of a regular grid: boxes of
+        `_TILE_SIDE` ranges in the transformed coordinates, measured by
+        the step along each axis at the grid's middle, and no wider than
+        `_TILE_REACH` of the distance to the `k`-th nearest datum (the
+        median over a sample of cells), so that a tile's neighbourhood
+        covers it however dense the data. All ones where a tile would be no
+        larger than a cell."""
+        size = _np.asarray(grid.grid_size)
+        base = _np.minimum(size // 2, _np.maximum(size - 2, 0))
+        cells = _np.vstack([base, _np.minimum(base + _np.eye(
+            len(size), dtype=_np.int64), size - 1)])
+        x = self._transform(_tf.constant(grid.coordinates[
+            _np.ravel_multi_index(tuple(cells.T), tuple(size), order="F")],
+            _tf.float64)).numpy()
+        step = _np.linalg.norm(x[1:] - x[:1], axis=1)
+        sample = _np.linspace(0, grid.n_data - 1,
+                              min(512, grid.n_data)).astype(_np.int64)
+        near = tree.query(self._transform(_tf.constant(
+            grid.coordinates[sample], _tf.float64)).numpy(), k=k)[0]
+        reach = _np.median(_np.reshape(near, (len(sample), -1))[:, -1])
+        side = min(self._TILE_SIDE,
+                   2.0 * self._TILE_REACH * reach / _np.sqrt(len(size)))
+        with _np.errstate(divide="ignore"):
+            whole = _np.minimum(_np.floor(side / step), size)
+        return _np.maximum(whole, 1).astype(_np.int64)
+
+    def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None,
+                tiles: bool = True):
         """
         Makes a prediction on the specified coordinates.
 
@@ -1579,6 +1615,42 @@ class NearestGP(_GPModel):
         linear warping; exact to about 1e-5 relative for smooth warpings,
         1e-3 for a spline); it is written when `n_sim` is zero.
 
+        **Tiles.** On a regular grid (`Grid1D`, `Grid2D`, `Grid3D`,
+        `GridND`, `RotatedGrid3D` and the block grids built on them) the
+        rows are grouped into *tiles*, boxes of cells about half a range on
+        a side, cut in the kernel's transformed coordinates so that an
+        anisotropy is respected. A tile has one neighbourhood, twice
+        `n_near` data nearest its centre, and one factorization for all its
+        rows: the mean, the variance and the realizations of the rows come
+        from the same Cholesky factor by matrix products. The answer
+        differs from that of a neighbourhood per row by the tile's effect,
+        which is small beside the neighbourhood's own error and shows as a
+        slight step of the mean at the tile's edges (measured in
+        `docs/subset-conditioning.md`). A tile's half-diagonal is never
+        more than 0.6 of the distance to the `n_near`-th nearest datum, so
+        that its neighbourhood covers it, and a tile holds at most one block
+        of rows (`_BLOCK`) of distances; where that leaves a tile of one
+        cell the grid is predicted row by row. Any other container, and any grid
+        with `tiles=False`, has a neighbourhood per row, or per block. A
+        row's answer depends on its tile alone, never on the blocks the
+        call is split into.
+
+        **Blocks.** A container whose locations are blocks (`Blocks1D`,
+        `Blocks2D`, `Blocks3D`, `RotatedBlocks3D`, `BlockSet3D`) is read
+        at each block's sub-points (its `discretization`) and the answer is
+        the block's, as `VGPNetwork` writes it: `latent_mean` and
+        `latent_variance` the means over the sub-points of the sub-points'
+        own, `prediction` the mean over them of the back-transformed value,
+        `noise_variance` the mean of their noise variances, and each
+        realization the mean of the sub-points' realizations. The
+        sub-points of a block share one neighbourhood (the tile's, or the
+        block's own where `tiles` is off), so their realizations have the
+        joint law of the field given it. `dispersion` is the variance
+        among a block's sub-points of the back-transformed realization,
+        averaged over the realizations, in data units squared; it needs
+        them, so it is written with `n_sim` above zero, and elsewhere, as
+        for a container of points, it stays missing.
+
         With `n_sim` above zero it also stores realizations of the latent
         field taken back through the warping with the noise integrated out,
         as `VGPNetwork` does: `E[g(f + eps)]`, `eps` normal with the noise
@@ -1590,11 +1662,13 @@ class NearestGP(_GPModel):
         a function of the model's seed, the row and the neighbourhood alone,
         and does not depend on how the rows are split into blocks. Their
         increments between neighbouring rows follow the rule's own
-        covariance for the Matern kernels (`docs/subset-conditioning.md`).
-        The prior draw's weights are drawn once per call, so the same call
-        gives the same realizations; draw `j` depends on `n_sim`, so
-        changing it changes every draw. With `n_near` at least the number of
-        data they are those of `GP`, draw for draw.
+        covariance for the Matern kernels (`docs/subset-conditioning.md`);
+        across the edge of a tile the prior draw is continuous and the
+        correction is not. The prior draw's weights are drawn once per
+        call, so the same call gives the same realizations; draw `j`
+        depends on `n_sim`, so changing it changes every draw. With
+        `n_near` at least the number of data they are those of `GP`, draw
+        for draw.
 
         `noise_variance` is how far a fresh measurement scatters about the
         reported value, in data units squared, as `VGPNetwork` defines it:
@@ -1612,17 +1686,24 @@ class NearestGP(_GPModel):
         n_near
             The size of a row's neighbourhood; the model's `n_near` if left
             out, and at most the number of data. Larger is more accurate
-            and costs `O(n_near^3)` a row.
+            and costs `O(n_near^3)` a row, or a tile.
+        tiles
+            Whether a regular grid is predicted in tiles (the default); with
+            `False` each row, or each block, has a neighbourhood of its own.
 
         Raises
         ------
         ValueError
-            For `n_near` below 1, a negative `n_sim`, or realizations
-            under a kernel with no random features (`Spherical`,
-            `Cubic`).
+            For `n_near` below 1, a negative `n_sim`, a container with a
+            support set, or realizations under a kernel with no random
+            features (`Spherical`, `Cubic`).
         """
         if self.data.n_dim != newdata.n_dim:
             raise ValueError("dimension of newdata is incompatible with model")
+        if getattr(newdata, "_support", None) is not None:
+            raise ValueError("NearestGP predicts at points and at the blocks "
+                             "of a grid, not on a support set with "
+                             "`set_support`")
         k = self.n_near if n_near is None else n_near
         if int(k) != k or k < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
@@ -1651,36 +1732,71 @@ class NearestGP(_GPModel):
             prior = _prior_draw(mixture, x_data.shape[1], n_sim,
                                 self.options.seed)
 
-        # the largest arrays a block makes: [rows, k, k] and [rows, k, n_sim]
-        rows_per_block = max(1, min(self.options.prediction_batch_size,
-                                    self._BLOCK // (k * max(k, n_sim))))
-        batch_id = self.options.batch_index(newdata.n_data, rows_per_block)
-        for i, batch in enumerate(batch_id):
+        # a tile is a box of cells of a regular grid, and otherwise one
+        # location, a block with its sub-points or a point alone
+        dim = x_data.shape[1]
+        n_sub = newdata.rows_per_location
+        shape, cells, n_tile = [newdata.n_data], _np.ones(1, _np.int64), k
+        if tiles and isinstance(newdata, _data.grids._GriddedData):
+            grid_cells = self._tile_cells(newdata, tree, k)
+            n_big = min(self._TILE_NEIGHBOURS * k, self._n_data)
+            # the distances of one tile are held at once: halve its longest
+            # side until they fit a block, however sparse the data
+            while grid_cells.max() > 1 and _np.prod(grid_cells) * n_sub \
+                    * n_big * dim > self._BLOCK:
+                axis = _np.argmax(grid_cells)
+                grid_cells[axis] = (grid_cells[axis] + 1) // 2
+            if grid_cells.max() > 1:
+                shape, cells, n_tile = newdata.grid_size, grid_cells, n_big
+        n_rows = int(_np.prod(cells)) * n_sub
+
+        # the largest arrays a block makes, per tile: the distances
+        # [rows, n, d], the factors and the draws [n, max(n, n_sim)], the
+        # rows' draws [rows, n_sim]
+        per_tile = n_rows * (n_tile * dim + n_sim) \
+            + n_tile * max(n_tile, n_sim)
+        tiles_per_block = max(1, min(
+            self._BLOCK // per_tile,
+            self.options.prediction_batch_size // n_rows))
+        n_tiles = _neighbours.tile_count(shape, cells)
+        n_blocks = -(-n_tiles // tiles_per_block)
+        for i, first in enumerate(range(0, n_tiles, tiles_per_block)):
             if self.options.verbose:
                 print("\rProcessing batch %s of %s       "
-                      % (str(i + 1), str(len(batch_id))), end="")
+                      % (str(i + 1), str(n_blocks)), end="")
 
-            x_rows = self._transform(_tf.constant(
-                newdata.coordinates[batch], _tf.float64))
-            found = _neighbours.nearest(x_data, x_rows.numpy(), k, tree)
+            flat, valid = _neighbours.tile_units(shape, cells, first,
+                                                 tiles_per_block)
+            n_here = len(flat)
+            rows, _ = newdata.get_batched_coordinates(flat.ravel())
+            x_rows = self._transform(_tf.constant(rows, _tf.float64))
+            x_rows = _tf.reshape(x_rows, [n_here, n_rows, dim])
+            # a tile's neighbourhood is that of its centre: the mean of its
+            # rows that lie inside the grid
+            inside = _np.repeat(valid, n_sub, axis=1)[:, :, None]
+            centre = (x_rows.numpy() * inside).sum(axis=1) \
+                / inside.sum(axis=1)
+            found = _neighbours.nearest(x_data, centre, n_tile, tree)
             present = found < self._n_data
             safe = _np.where(present, found, 0)
             y_near = _tf.gather(y_data, safe)
             noise_near = _tf.fill(safe.shape, noise)
-            mean, var, weights = _nearest.local_moments(
+            mean, var, weights = _nearest.tile_moments(
                 self._kernel, _tf.constant(x_data[safe]), y_near,
                 noise_near, _tf.constant(present), x_rows, variance, jitter)
             total = var + noise
+            mean_flat = _tf.reshape(mean, [-1])
+            total_flat = _tf.reshape(total, [-1])
 
             # the prediction is E[g(z)], z ~ N(mean, field variance + noise)
-            output = {
-                "mean": mean, "variance": total,
-                "average_sim": _integrate_back(
-                    self.warping, mean[:, None], _tf.sqrt(total)[:, None],
-                    _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]}
+            average = _integrate_back(
+                self.warping, mean_flat[:, None],
+                _tf.sqrt(total_flat)[:, None],
+                _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]
             if n_sim == 0:
-                output["noise_variance"] = _noise_variance(
-                    self.warping, mean, _tf.sqrt(var), _tf.sqrt(noise))
+                spread = _noise_variance(
+                    self.warping, mean_flat,
+                    _tf.sqrt(_tf.reshape(var, [-1])), _tf.sqrt(noise))
             else:
                 # the data the block's neighbourhoods use, once each
                 used, back = _np.unique(safe, return_inverse=True)
@@ -1691,18 +1807,45 @@ class NearestGP(_GPModel):
                 normals_used = _latent.network._location_normals(
                     _tf.constant(used[:, None], _tf.float64), n_sim,
                     [self.options.seed, 3], _NOISE_KEY)
-                draws = _nearest.local_draws(
+                draws = _nearest.tile_draws(
                     weights, y_near, noise_near, _tf.constant(present),
-                    _prior_at(x_rows, prior, variance),
+                    _tf.reshape(_prior_at(
+                        _tf.reshape(x_rows, [-1, dim]), prior, variance),
+                        [n_here, n_rows, n_sim]),
                     _tf.gather(prior_used, back),
                     _tf.gather(normals_used, back))
                 # with the noise integrated out, as `VGPNetwork` stores
                 # them: E[g(f + eps)] over eps ~ N(0, noise)
-                output["simulations"], spread = _integrate_back(
-                    self.warping, draws, _tf.sqrt(noise),
-                    _lk._ROOTS_8, _lk._WEIGHTS_8)
-                output["noise_variance"] = _tf.reduce_mean(spread, axis=1)
-            newdata.variables[self.variable].update(batch, **output)
+                draws, spread = _integrate_back(
+                    self.warping, _tf.reshape(draws, [-1, n_sim]),
+                    _tf.sqrt(noise), _lk._ROOTS_8, _lk._WEIGHTS_8)
+                spread = _tf.reduce_mean(spread, axis=1)
+
+            # a location's answer is that of its sub-points, averaged
+            def by_location(x):
+                x = _tf.reshape(x, [n_here * n_rows // n_sub, n_sub, -1])
+                return _tf.boolean_mask(x, valid.ravel())
+
+            output = {
+                "mean": _tf.reduce_mean(by_location(mean_flat), axis=1)[:, 0],
+                "variance": _tf.reduce_mean(by_location(total_flat),
+                                            axis=1)[:, 0],
+                "average_sim": _tf.reduce_mean(by_location(average),
+                                               axis=1)[:, 0],
+                "noise_variance": _tf.reduce_mean(by_location(spread),
+                                                  axis=1)[:, 0]}
+            if n_sim > 0:
+                within = by_location(draws)                 # [loc, sub, s]
+                output["simulations"] = _tf.reduce_mean(within, axis=1)
+            if n_sub > 1:
+                # a block's own spread, over the realizations; missing
+                # without them, as `VGPNetwork` leaves a point's
+                output["dispersion"] = _tf.reduce_mean(
+                    _tf.math.reduce_variance(within, axis=1), axis=1) \
+                    if n_sim > 0 else _tf.fill(
+                        [int(_np.sum(valid))],
+                        _tf.constant(_np.nan, _tf.float64))
+            newdata.variables[self.variable].update(flat[valid], **output)
 
         if self.options.verbose:
             print("\n")

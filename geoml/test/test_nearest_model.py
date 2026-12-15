@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import tensorflow as tf
 from scipy import optimize
+from scipy import spatial
 
 import geoml
 import geoml.kernels as kr
@@ -655,3 +656,361 @@ def test_the_noise_variance_is_that_of_a_fresh_measurement():
     # (the sinh-like tail makes it a noisy mean: 4% here, 31% at 1500)
     assert np.abs(_field(model, other, "noise_variance") / got - 1).max() \
         < 0.15
+
+
+# --------------------------------------------------------------------------- #
+# (g) tiles on regular grids, and blocks
+# --------------------------------------------------------------------------- #
+def _cloud(n, seed, dim):
+    """`n` points in a cube of side 100 in `dim` dimensions, a smooth field
+    and some noise."""
+    rng = np.random.default_rng(seed)
+    names = list("XYZ")[:dim]
+    df = pd.DataFrame(rng.uniform(0, 100, (n, dim)), columns=names)
+    df["V"] = (sum(np.sin(df[c] / (18 + 4 * i)) for i, c in
+                   enumerate(names)) + 0.2 * rng.normal(size=n))
+    data = geoml.data.PointData(df, names)
+    data.add_continuous_variable("V", df["V"].values)
+    return data
+
+
+def _grids():
+    """Regular grids of every kind, with edges the tiles cut short."""
+    return [
+        (1, geoml.data.Grid1D(start=0.0, n=41, step=2.5)),
+        (2, geoml.data.Grid2D(start=[0, 0], n=[23, 17], step=[4, 5])),
+        (3, geoml.data.Grid3D(start=[0, 0, 0], n=[13, 11, 9],
+                              step=[8, 9, 10])),
+        (3, geoml.data.RotatedGrid3D(start=[0, 0, 0], n=[13, 11, 9],
+                                     step=[8, 9, 10], azimuth=30, dip=20,
+                                     rake=10)),
+        (3, geoml.data.GridND(start=[0, 0, 0], n=[9, 8, 7],
+                              step=[5, 6, 7])),
+        (2, geoml.data.Blocks2D(start=[0, 0], n=[19, 14], step=[5, 7],
+                                discretization=[2, 2])),
+    ]
+
+
+def _cells(model, grid):
+    tree = spatial.cKDTree(model._transform(model._x).numpy())
+    return model._tile_cells(grid, tree, model.n_near)
+
+
+def _answer(newdata):
+    return {name: _field(None, newdata, name).copy() for name in
+            ("latent_mean", "latent_variance", "prediction",
+             "noise_variance")}, _simulations(newdata).copy()
+
+
+def test_tiles_with_all_the_data_are_the_exact_model():
+    """With every datum in the neighbourhood a tile loses nothing: its
+    rows have the answer a neighbourhood of their own gives, on every kind
+    of grid, edges cut short included."""
+    for dim, grid in _grids():
+        model = _model(data=_cloud(60, 4, dim), n_near=60)
+        assert _cells(model, grid).max() > 1, type(grid).__name__
+        model.predict(grid, n_sim=4)
+        tiled, tiled_sims = _answer(grid)
+        model.predict(grid, n_sim=4, tiles=False)
+        rows, row_sims = _answer(grid)
+        for name in tiled:
+            assert np.allclose(tiled[name], rows[name], atol=1e-9), \
+                (type(grid).__name__, name)
+        assert np.allclose(tiled_sims, row_sims, atol=1e-5), \
+            type(grid).__name__
+
+
+def test_a_tile_is_a_tile_and_the_rows_do_not_depend_on_the_blocks():
+    model = _model(data=_cloud(150, 4, 3), n_near=12)
+    for dim, grid in _grids()[2:5]:
+        model.predict(grid, n_sim=3)
+        first = _answer(grid)
+        # tiles are in use: a neighbourhood of 24 for a tile is not 12 per
+        # row
+        model.predict(grid, n_sim=3, tiles=False)
+        assert np.abs(_answer(grid)[0]["latent_mean"]
+                      - first[0]["latent_mean"]).max() > 1e-3
+        for size in (5, 100, 1000000):
+            model.options.prediction_batch_size = size
+            model.predict(grid, n_sim=3)
+            again = _answer(grid)
+            for name in first[0]:
+                assert np.allclose(again[0][name], first[0][name],
+                                   atol=1e-10), (type(grid).__name__, name)
+            assert np.allclose(again[1], first[1], atol=1e-5)
+        model.options.prediction_batch_size = 20000
+
+
+def test_a_row_is_the_same_wherever_the_grid_ends():
+    """A tile's neighbourhood belongs to the tile, so a cell has the same
+    answer on a grid that stops at the next tile and on one that goes on."""
+    model = _model(data=_cloud(150, 4, 2), n_near=12)
+    big = geoml.data.Grid2D(start=[0, 0], n=[40, 40], step=[2, 2])
+    model.predict(big, n_sim=2)
+    cells = _cells(model, big)
+    assert cells.min() > 2
+    small = geoml.data.Grid2D(start=[0, 0], n=[int(cells[0]) + 3,
+                                               int(cells[1]) + 3],
+                              step=[2, 2])
+    model.predict(small, n_sim=2)
+    # the first tile is whole on both and the same
+    pick = [i for i in range(small.n_data)
+            if i % small.grid_size[0] < cells[0]
+            and i // small.grid_size[0] < cells[1]]
+    twin = [i % small.grid_size[0] + 40 * (i // small.grid_size[0])
+            for i in pick]
+    for name in ("latent_mean", "latent_variance"):
+        assert np.allclose(_field(model, small, name)[pick],
+                           _field(model, big, name)[twin], atol=1e-10)
+    assert np.allclose(_simulations(small)[pick], _simulations(big)[twin],
+                       atol=1e-5)
+
+
+def test_a_tile_at_the_edge_is_centred_on_the_cells_inside_the_grid():
+    """Fewer data than the tile has in its neighbourhood, so the centre
+    matters: an edge tile cut short takes the data nearest the mean of its
+    cells that exist, and the padding does not pull it outwards. Checked
+    against a kriging written out here."""
+    model = _model(data=_points(60, 3), n_near=4)
+    step = [3, 3]
+    # the last tile of each axis is cut at half; the cells
+    # follow the grid a little, so the size is found by iteration
+    cells = np.array([8, 8])
+    for _ in range(6):
+        grid = geoml.data.Grid2D(start=[0, 0], n=list(2 * cells + cells // 2),
+                                 step=step)
+        cells = _cells(model, grid)
+    assert cells.min() > 2
+    grid = geoml.data.Grid2D(start=[0, 0], n=list(2 * cells + cells // 2),
+                             step=step)
+    assert np.array_equal(_cells(model, grid), cells)
+    model.predict(grid)
+    mean = _field(model, grid, "latent_mean")
+    variance = _field(model, grid, "latent_variance")
+
+    def k(p, q):
+        d = np.linalg.norm(p[:, None] - q[None], axis=-1) / RANGE
+        return (1 + 5 * d) * np.exp(-5 * d)
+
+    data = model._x.numpy()
+    y = model.warping.forward(model._y)[0][:, 0].numpy()
+    index = np.arange(grid.n_data)
+    nx = grid.grid_size[0]
+    tile = (index % nx) // cells[0] + 1000 * ((index // nx) // cells[1])
+    n_near = 2 * 4
+    edge = 0
+    for label in np.unique(tile):
+        rows = grid.coordinates[tile == label]
+        near = np.argsort(np.linalg.norm(data - rows.mean(axis=0),
+                                         axis=1))[:n_near]
+        matrix = k(data[near], data[near]) + NOISE * np.eye(n_near)
+        cross = k(rows, data[near])
+        solved = np.linalg.solve(matrix, cross.T)
+        want = (solved * y[near, None]).sum(axis=0)
+        left = 1 - (cross * solved.T).sum(axis=1) + NOISE
+        assert np.allclose(mean[tile == label], want, atol=1e-6), label
+        assert np.allclose(variance[tile == label], left, atol=1e-6), label
+        edge += (tile == label).sum() < cells[0] * cells[1]
+    assert edge > 0
+
+
+def test_a_tile_is_never_larger_than_a_block_of_distances():
+    """Sparse data against a long range would make one tile of the whole
+    grid; the tile is halved until its distances fit `_BLOCK`."""
+    model = _model(data=_points(30, 3), n_near=8)
+    grid = geoml.data.Grid2D(start=[0, 0], n=[60, 50], step=[2, 2])
+    big = md.NearestGP._BLOCK
+    try:
+        md.NearestGP._BLOCK = 1000
+        rows_seen = []
+        original = neighbours.tile_units
+
+        def watch(shape, cells, first, count):
+            rows_seen.append(int(np.prod(cells)))
+            return original(shape, cells, first, count)
+
+        neighbours.tile_units = watch
+        model.predict(grid)
+    finally:
+        neighbours.tile_units = original
+        md.NearestGP._BLOCK = big
+    # 16 data in a tile's neighbourhood, 2 dimensions: 31 rows at most
+    assert 1 < max(rows_seen) <= 1000 // (16 * 2)
+    assert np.isfinite(_field(model, grid, "latent_mean")).all()
+
+
+def test_a_support_set_is_refused():
+    model = _model(data=_points(30, 3), n_near=8)
+    points = geoml.data.PointData(pd.DataFrame(
+        {"X": [10.0, 20.0], "Y": [10.0, 20.0]}), ["X", "Y"])
+    points.set_support(np.array([[[0.0, 0.0], [5.0, 0.0]]] * 2))
+    _raises(ValueError, lambda: model.predict(points), "support")
+
+
+def test_a_tile_is_cut_in_the_transformed_coordinates():
+    grid = geoml.data.Grid2D(start=[0, 0], n=[60, 60], step=[1, 1])
+    # a long range along the first axis (azimuth 90, east), short across
+    geoml.set_seed(11)
+    covariance = kr.Covariance(kr.Matern32(), tr.Anisotropy2D(80.0, 0.25, 90))
+    model = md.NearestGP(_points(150, 5), "V", covariance, n_near=8,
+                         options=md.GPOptions(verbose=False))
+    along, across = _cells(model, grid)
+    assert along >= 3 * across, (along, across)
+
+    # denser data shrink the tile, so that its neighbourhood covers it; dense
+    # enough, a tile is a cell and the grid goes row by row
+    sizes = []
+    for n in (80, 1500, 20000):
+        sparse = _model(data=_points(n, 3), n_near=8)
+        sizes.append(_cells(sparse, grid))
+    assert sizes[0].min() > sizes[1].min() >= 1
+    assert sizes[2].max() == 1
+    dense = _model(data=_points(20000, 3), n_near=8)
+    dense.predict(grid)
+    tiled = _answer(grid)[0]["latent_mean"]
+    dense.predict(grid, tiles=False)
+    assert np.array_equal(_answer(grid)[0]["latent_mean"], tiled)
+
+
+def test_tiles_are_as_accurate_as_rows_and_do_not_jump():
+    """Walker Lake, a 60 by 50 window, Matern32 at the package's default
+    reach: against the exact GP a tile (64 neighbours) is closer than 32
+    neighbours a row, and its mean steps across a tile's edge no more than
+    a row's does where its neighbourhood changes."""
+    walker, _ = geoml.datasets.walker()
+    geoml.set_seed(2)
+    covariance = kr.Covariance(kr.Matern32(), tr.Isotropic(30.0))
+    model = md.NearestGP(walker, "V", covariance, n_near=32,
+                         options=md.GPOptions(verbose=False))
+    model.parameters["noise"].set_value(0.1)
+    grid = geoml.data.Grid2D(start=[100.5, 120.5], n=[60, 50], step=[1, 1])
+    cells = _cells(model, grid)
+    assert cells.min() > 8
+
+    def run(**kwargs):
+        model.predict(grid, **kwargs)
+        return (_field(model, grid, "latent_mean").copy(),
+                _field(model, grid, "latent_variance").copy())
+
+    exact, exact_var = run(n_near=model._n_data)
+    field_sd = np.sqrt(exact_var - 0.1)
+    tiled, tiled_var = run()
+    rows, rows_var = run(tiles=False)
+    rms = lambda a: np.sqrt(np.mean(((a - exact) / field_sd) ** 2))
+    assert rms(tiled) < 0.01 and rms(tiled) < rms(rows), (rms(tiled),
+                                                          rms(rows))
+    assert (tiled_var / exact_var).min() > 0.999
+    assert (tiled_var / exact_var).max() < 1.01
+
+    # steps of the mean between horizontal neighbours, against the exact
+    # field's, in units of its own, at a tile's edge and where a row's
+    # neighbourhood changes
+    width = grid.grid_size[0]
+    first = np.flatnonzero(np.arange(grid.n_data) % width < width - 1)
+    second = first + 1
+    edge = (first % width + 1) % cells[0] == 0
+    x = model._transform(tf.constant(grid.coordinates[first])).numpy()
+    y = model._transform(tf.constant(grid.coordinates[second])).numpy()
+    tree = spatial.cKDTree(model._transform(model._x).numpy())
+    changed = (np.sort(tree.query(x, k=32)[1], axis=1)
+               != np.sort(tree.query(y, k=32)[1], axis=1)).any(axis=1)
+    assert edge.sum() > 20 and changed.sum() > 20
+
+    def jump(mean, pairs):
+        step = (mean[second] - mean[first]) - (exact[second] - exact[first])
+        scale = field_sd[first]
+        return np.sqrt(np.mean((step[pairs] / scale[pairs]) ** 2))
+    assert jump(tiled, edge) < jump(rows, changed), (jump(tiled, edge),
+                                                     jump(rows, changed))
+    assert jump(tiled, ~edge) < jump(tiled, edge)
+
+
+def _block_fixture(warp=None, **kwargs):
+    model = _model(n_near=80, warping=warp, **kwargs)
+    blocks = geoml.data.Blocks2D(start=[5, 5], n=[9, 7], step=[10, 12],
+                                 discretization=[3, 2])
+    coordinates = blocks.get_batched_coordinates(
+        np.arange(blocks.n_data))[0]
+    frame = pd.DataFrame(coordinates, columns=["X", "Y"])
+    points = geoml.data.PointData(frame, ["X", "Y"])
+    return model, blocks, points
+
+
+def test_a_block_is_the_mean_of_its_sub_points():
+    """`VGPNetwork`'s block: the latent moments and the value are means
+    over the sub-points, so are the noise variance and the realizations;
+    `dispersion` is the variance among them of the realization, averaged
+    over the realizations. With every datum in the neighbourhood the
+    sub-points have the answers of points at their places."""
+    model, blocks, points = _block_fixture(warping.Arcsinh(1))
+    per = int(np.prod(blocks.discretization))
+    for tiles in (True, False):
+        model.predict(blocks, n_sim=30, tiles=tiles)
+        block, block_sims = _answer(blocks)
+        model.predict(points, n_sim=30, tiles=False)
+        sub, sub_sims = _answer(points)
+        mean = lambda a: a.reshape(blocks.n_data, per, *a.shape[1:]).mean(1)
+        for name in block:
+            assert np.allclose(block[name], mean(sub[name]), atol=1e-9), name
+        assert np.allclose(block_sims, mean(sub_sims), atol=1e-4)
+        within = sub_sims.reshape(blocks.n_data, per, -1).var(axis=1)
+        assert np.allclose(_field(model, blocks, "dispersion"),
+                           within.mean(axis=1), rtol=1e-5)
+        # a place has no interior, and neither does a call without
+        # realizations
+        assert np.isnan(_field(model, points, "dispersion")).all()
+        model.predict(blocks)
+        assert np.isnan(_field(model, blocks, "dispersion")).all()
+        assert np.allclose(_field(model, blocks, "prediction"),
+                           block["prediction"], atol=1e-9)
+
+    # a block of one sub-point is a point, and has no dispersion
+    model, blocks, points = _block_fixture()
+    single = geoml.data.Blocks2D(start=[5, 5], n=[9, 7], step=[10, 12])
+    model.predict(single, n_sim=4)
+    model.predict(points, n_sim=4)
+    assert np.isnan(_field(model, single, "dispersion")).all()
+
+
+def test_the_sub_points_of_a_block_have_the_joint_law_of_the_field():
+    """The dispersion of a linear warping is known from the exact
+    posterior: the spread of the sub-points' means plus their mean variance
+    less the variance of their mean. Blocks that share a tile's
+    neighbourhood must have it."""
+    geoml.set_seed(3)
+    model = _model(n_near=80)
+    blocks = geoml.data.Blocks2D(start=[36, 36], n=[2, 2], step=[8, 8],
+                                 discretization=[3, 3])
+    assert _cells(model, blocks).prod() == 4      # one tile holds them all
+    model.predict(blocks, n_sim=2000)
+    std = model.warping.parameters["std"].get_value().numpy()[0]
+
+    x = model._transform(model._x).numpy()
+    noise = float(model.parameters["noise"].get_value())
+    variance = float(model.covariance.point_variance(model._x[:1])[0])
+
+    def kernel(a, b):
+        distance = np.linalg.norm(a[:, None] - b[None], axis=-1)
+        return variance * model._kernel.kernelize(
+            tf.constant(distance)).numpy()
+
+    coordinates = blocks.get_batched_coordinates(
+        np.arange(blocks.n_data))[0]
+    rows = model._transform(tf.constant(coordinates)).numpy()
+    cross = kernel(rows, x)
+    posterior = kernel(rows, rows) - cross @ np.linalg.solve(
+        kernel(x, x) + noise * np.eye(len(x)), cross.T)
+    mean = _field(model, blocks, "latent_mean")
+    sub_mean = np.linalg.solve(kernel(x, x) + noise * np.eye(len(x)),
+                               model.warping.forward(model._y)[0].numpy()[:, 0]
+                               )
+    sub_mean = cross @ sub_mean
+    assert np.allclose(sub_mean.reshape(4, 9).mean(1), mean, atol=1e-8)
+    want = []
+    for b in range(4):
+        part = slice(9 * b, 9 * b + 9)
+        sigma = posterior[part, part]
+        want.append(std ** 2 * (np.var(sub_mean[part])
+                                + np.trace(sigma) / 9 - sigma.sum() / 81))
+    got = _field(model, blocks, "dispersion")
+    assert np.allclose(got, want, rtol=0.08), (got, want)
