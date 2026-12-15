@@ -1,3 +1,43 @@
+## unreleased
+Nearest-data conditioning: a Gaussian process that conditions each location
+on the data nearest it (design record `docs/subset-conditioning.md`,
+*December 2026*).
+* **`models.NearestGP`**, a model of its own beside `GP`, for one continuous
+variable and a Gaussian likelihood. Each prediction row is simple kriging on
+its `n_near` nearest data (32 to 64), a cost per row that does not grow with
+the number of data; the kernel, the noise and the warping are trained on the
+nearest-neighbour (Vecchia) likelihood, each datum given its nearest earlier
+data in a coarse-to-fine ordering, in full batch or in minibatches of
+conditionals (`train(batch_size=)`). The ordering and the neighbourhoods
+are found again at the start of each call of `train`, and by
+`log_likelihood`, in the transform's current coordinates when it has moved
+them by more than a scale (trainable anisotropy), so a likelihood after
+training is the same after save and open. `predict(n_sim=)` draws realizations
+from one random-feature prior draw corrected on each row's neighbourhood,
+with one noise draw per datum, so they do not depend on how the rows are
+split into blocks. `prediction` is the warped mean, the expectation of the
+back-map over the latent mean and variance (noise included) by 64
+Gauss-Hermite nodes -- `GP`'s 50 draws carry a sample-mean bias of about
+0.15 latent sd -- and each stored realization is the back-map with the
+noise integrated out (8 nodes, as `VGPNetwork` stores them), so their mean
+tends to the prediction. Nothing of `VGPNetwork`, `BasicGP` or `GP` changes.
+* **Measured on Walker Lake** against the exact GP at equal parameters: the
+blends of 4 and 9 trained experts err by 0.11 to 0.30 standard deviations in
+the mean and 21% to 79% in the increments of realizations; 32 neighbours by
+0.03 to 0.10 and 4% or less, in less time; 64 by under 0.02. With 32
+neighbours training lands within 1% of the exact maximum-likelihood range
+and noise.
+* **Limits**: the Gaussian kernel is not served (0.35 sd of error at 64
+neighbours); `Spherical` and `Cubic` have no random features, so
+realizations are refused and the moments work; the data are read when
+the model is built. No non-Gaussian likelihood, second
+variable or network node yet.
+* New internal modules `geoml.data.neighbours` (the ordering and the
+neighbourhoods, by k-d tree) and `geoml.latent.nearest` (the algebra and the
+lattice random features). The catalogue lists the model under the workflow
+`nearest`; `CONTEXT.md` defines nearest-data conditioning, neighbourhood and
+ordering.
+
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
 directions, and the censored likelihood in a quarter of the GPU memory

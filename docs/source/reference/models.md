@@ -5,7 +5,7 @@
    :members: VGPNetwork, GPOptions, refine, cross_validate,
              score_measurements, search_throw,
              conformalize,
-             ConformalCalibration, GP, StructuralField, GPEnsemble,
+             ConformalCalibration, GP, NearestGP, StructuralField, GPEnsemble,
              ProjectedVGP, Normalizer
    :show-inheritance:
 ```

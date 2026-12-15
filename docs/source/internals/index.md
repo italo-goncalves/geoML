@@ -13,6 +13,7 @@ mesh-sets
 category-maps
 censoring-and-em
 support
+subset-conditioning
 catalogue
 variable-paths
 cross-validation

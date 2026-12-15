@@ -16,9 +16,9 @@
 
 # ProjectedVGP stays out on purpose: importable for old saves, unadvertised
 # until its latent side (geoml.latent.fourier) earns tests.
-__all__ = ["GP", "GPEnsemble", "Normalizer", "StructuralField", "GPOptions",
-           "VGPNetwork", "refine", "cross_validate", "score_measurements",
-           "conformalize",
+__all__ = ["GP", "NearestGP", "GPEnsemble", "Normalizer", "StructuralField",
+           "GPOptions", "VGPNetwork", "refine", "cross_validate",
+           "score_measurements", "conformalize",
            "ConformalCalibration"]
 
 import numpy as np
@@ -28,9 +28,11 @@ from typing import Any as _Any, Literal as _Literal, cast as _cast
 import geoml._progress as _progress
 import geoml._types as _types
 import geoml.data as _data
+import geoml.data.neighbours as _neighbours
 import geoml.kernels as _kr
 import geoml.parameter as _gpr
 import geoml.latent as _latent
+import geoml.latent.nearest as _nearest
 import geoml.likelihood as _lk
 import geoml.warping as _warp
 import geoml.math.tf as _tftools
@@ -1043,6 +1045,486 @@ class GP(_GPModel):
 
         if self.options.verbose:
             print("\n")
+
+
+class NearestGP(_GPModel):
+    """
+    Gaussian process conditioned on the nearest data.
+
+    One continuous variable, a Gaussian likelihood and no inducing points:
+    each prediction row conditions on the `n_near` data nearest it, its
+    *neighbourhood*, which is simple kriging in a moving neighbourhood.
+    The kernel, the noise and the warping are trained on the
+    nearest-neighbour (Vecchia 1988) likelihood, each datum given its
+    `n_near` nearest earlier data in a coarse-to-fine *ordering*. Design
+    record: `docs/subset-conditioning.md`.
+
+    The latent model is the one of `GP`: `warping.forward(V)` is a noisy
+    observation of a field with zero mean and the covariance given, with
+    one noise variance for every datum.
+
+    Parameters
+    ----------
+    data
+        A `PointData` object from the `data` module. Rows with no value of
+        `variable` are left out.
+    variable
+        The name of the variable to be modelled. Must be continuous.
+    covariance
+        A `kernels.Covariance`, alone or under `kernels.Scale`, whose
+        kernel depends on the distance alone: `Exponential`, `Matern32`,
+        `Matern52`, `Gaussian`, `RationalQuadratic`, `Spherical` or
+        `Cubic`. A neighbourhood is the nearest data in the coordinates the
+        covariance's transform gives. The training neighbourhoods are found
+        again at the start of each call of `train` (and by
+        `log_likelihood`) in the coordinates the transform has then, when
+        it has changed them by more than a scale; `predict` uses the
+        transform as trained.
+    warping
+        An object from the `warping` module; `ZScore` if left out.
+    n_near
+        The size of a neighbourhood, for training and, unless `predict` is
+        given another, for prediction. 32 to 64 serve both (see
+        `docs/subset-conditioning.md`). With `n_near` at least the number of
+        data everything is exact and the cost is that of `GP`.
+    options
+        Additional configurations; only `verbose`, `jitter`,
+        `prediction_batch_size` and `seed` are read.
+
+    Attributes
+    ----------
+    training_log : list of float
+        The nearest-neighbour log likelihood at each training step. With
+        `batch_size` it is the minibatch estimate of it.
+
+    Raises
+    ------
+    ValueError
+        At construction, for `n_near` below 1, fewer than two data with a
+        value, or a covariance or kernel that is not supported.
+
+    Notes
+    -----
+    Cost: a step of `train` is `O(N n_near^3)` for all the data, and a
+    prediction row `O(n_near^3)` plus `O(log N)` to find its neighbourhood,
+    whatever the number of data. Memory is `O(N n_near)` for the
+    neighbourhoods of the training data.
+
+    The **Gaussian kernel is not served**: its smoothness makes a
+    neighbourhood a poor stand-in for all the data, and more neighbours
+    help little: it wants a global set of inducing points. Prefer the Matern
+    kernels or the exponential. The rational quadratic is untested.
+
+    The data are read when the model is built. Realizations need random
+    features, which `Spherical` and `Cubic` do not have: `predict` refuses
+    them with `n_sim` above zero, and the mean and variance still work.
+
+    References
+    ----------
+    Vecchia, A. V. (1988). Estimation and model identification for
+    continuous spatial processes. *Journal of the Royal Statistical
+    Society B* 50(2), 297-312.
+
+    Guinness, J. (2018). Permutation and grouping methods for sharpening
+    Gaussian process approximations. *Technometrics* 60(4), 415-429.
+
+    Wilson, J. T., Borovitskiy, V., Terenin, A., Mostowsky, P. and
+    Deisenroth, M. P. (2021). Pathwise conditioning of Gaussian processes.
+    *Journal of Machine Learning Research* 22(105), 1-47.
+    """
+    # kernels that are a function of the distance alone, which is what a
+    # neighbourhood measures
+    _KERNELS = (_kr.Gaussian, _kr.Spherical, _kr.Exponential, _kr.Cubic,
+                _kr.Matern32, _kr.Matern52, _kr.RationalQuadratic)
+    # random-feature frequencies of a prior draw (two features each)
+    _FREQUENCIES = 1024
+    # doubles in the largest array a block of prediction rows makes
+    _BLOCK = 1 << 22
+
+    def __init__(self, data: _data.PointData, variable: str,
+                 covariance: _kr.Covariance,
+                 warping: "_warp._Warping | None" = None,
+                 n_near: int = 32, options: "GPOptions | None" = None):
+        if int(n_near) != n_near or n_near < 1:
+            raise ValueError("n_near must be an integer of at least 1, got "
+                             "%r" % (n_near,))
+        base = covariance.base_covariance \
+            if isinstance(covariance, _kr.Scale) else covariance
+        if not isinstance(base, _kr.Covariance) \
+                or not isinstance(base.kernel, self._KERNELS):
+            raise ValueError(
+                "NearestGP takes a Covariance, alone or under Scale, of one "
+                "of %s; got %s" % (
+                    ", ".join(k.__name__ for k in self._KERNELS),
+                    covariance.pretty_print().splitlines()[0]))
+        if variable not in data.variables:
+            raise ValueError("%r is not a variable of the data" % variable)
+        measured = data.variables[variable].measurements.values.to_numpy()
+        keep = ~_np.isnan(measured)
+        if keep.sum() < 2:
+            raise ValueError("NearestGP needs at least 2 data with a value "
+                             "of %r, got %d" % (variable, keep.sum()))
+
+        super().__init__(options)
+        if options is None:
+            # a save would record `options=None` and a reload draw another
+            # seed, which orders the data and draws the realizations
+            self.__dict__["_init_kwargs"] = dict(
+                self.__dict__["_init_kwargs"], options=self.options)
+
+        self.data = data
+        self.variable = variable
+        self.n_near = int(n_near)
+        self.covariance = self._register(covariance)
+        self.covariance.set_limits(data)
+        if warping is None:
+            warping = _warp.ZScore(1)
+        self.warping = self._register(warping)
+        self.warping.initialize(measured[keep, None])
+        self._add_parameter("noise", _gpr.PositiveParameter(0.1, 1e-6, 10))
+
+        self.training_log = []
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
+            amsgrad=True
+        )
+
+        self._kernel = base.kernel
+        self._transform = base.transform
+        self._n_data = int(keep.sum())
+        self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
+        self._y = _tf.constant(measured[keep, None], _tf.float64)
+        # the training neighbourhoods are a table of fixed shape that a
+        # compiled likelihood reads through a variable, so that rebuilding
+        # it (`_refresh_neighbourhoods`) needs no retracing
+        self._earlier = _tf.Variable(
+            _tf.zeros([self._n_data, min(self.n_near, self._n_data - 1)],
+                      _tf.int64), trainable=False)
+        # the transformed coordinates the table was built in
+        self._built = None
+        self._refresh_neighbourhoods()
+
+    def __repr__(self):
+        s = "Nearest-data Gaussian process model\n\n"
+        s += "Variable: " + self.variable + "\n"
+        s += "Neighbourhood: %d data\n\n" % self.n_near
+        s += "Kernel:\n"
+        s += str(self.covariance)
+        s += "\nWarping:\n"
+        s += str(self.warping)
+        return s
+
+    def set_learning_rate(self, rate):
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(rate, 1, 0.999),
+            amsgrad=True
+        )
+
+    def _refresh_neighbourhoods(self):
+        """Order the data and find each one's earlier neighbours in the
+        transform's current coordinates, unless the table already stands for
+        them. A change of scale moves no neighbour and no step of the
+        max-min ordering, so the table is kept when the coordinates are the
+        ones it was built in times a constant."""
+        x_now = self._transform(self._x).numpy()
+        if self._built is not None:
+            with _np.errstate(all="ignore"):
+                scale = _np.sum(x_now * self._built) \
+                    / _np.sum(self._built ** 2)
+                if _np.abs(x_now - scale * self._built).max() \
+                        <= 1e-9 * _np.abs(x_now).max():
+                    return
+        order = _neighbours.coarse_to_fine(x_now, seed=self.options.seed)
+        self._earlier.assign(_neighbours.earlier_nearest(
+            x_now, order, int(self._earlier.shape[1])))
+        self._built = x_now
+
+    @_tf.function
+    def _log_likelihood(self, rows, jitter):
+        """Sum over the data `rows` of `log p(y_i | y_G(i))` plus the
+        warping's log-derivative, times the number of data over the rows."""
+        self.warping.refresh()
+        earlier = _tf.gather(self._earlier, rows)
+        present = earlier < self._n_data
+        safe = _tf.where(present, earlier, 0)
+        width = int(self._earlier.shape[1])
+
+        y_warped, log_derivative = self.warping.forward(self._y)
+        y_warped = y_warped[:, 0]
+        x_near = _tf.reshape(
+            self._transform(_tf.reshape(_tf.gather(self._x, safe),
+                                        [-1, self._x.shape[1]])),
+            [_tf.size(rows), width, -1])
+        x_rows = self._transform(_tf.gather(self._x, rows))
+        noise = self.parameters["noise"].get_value()
+        variance = self.covariance.point_variance(self._x[:1])[0]
+
+        terms = _nearest.conditional_log_density(
+            self._kernel, x_near, _tf.gather(y_warped, safe),
+            _tf.fill(_tf.shape(safe), noise), present, x_rows,
+            _tf.gather(y_warped, rows), _tf.fill(_tf.shape(rows), noise),
+            variance, jitter)
+        total = _tf.reduce_sum(terms + _tf.gather(log_derivative, rows))
+        return total * (self._n_data / _tf.cast(_tf.size(rows), _tf.float64))
+
+    def log_likelihood(self, rows=None):
+        """
+        The nearest-neighbour log likelihood with the current parameters.
+        The neighbourhoods are refreshed here, so call it eagerly, not
+        inside a `tf.function`.
+
+        Parameters
+        ----------
+        rows
+            `(b,)` integers, the data whose terms are summed, rescaled by
+            the number of data over `b`; all the data, exactly, if left
+            out. The data are numbered as `data` holds them, rows with no
+            value left out.
+
+        Returns
+        -------
+        tensorflow.Tensor
+            A scalar. With `n_near` of at least the number of data less one
+            it is the exact log likelihood of `GP`.
+        """
+        if rows is None:
+            rows = _np.arange(self._n_data)
+        self._refresh_neighbourhoods()
+        return self._log_likelihood(_tf.constant(rows, _tf.int64),
+                                    self.options.jitter)
+
+    def train(self, max_iter: int = 1000, batch_size: "int | None" = None):
+        """
+        Model training, by the nearest-neighbour likelihood.
+
+        Adam with the optimizer and learning rate of `GP`
+        (`set_learning_rate`) on the negative log likelihood, the kernel's,
+        the transform's, the warping's and the noise's parameters together.
+        A call continues where the last stopped, and appends to
+        `training_log`. The ordering and the neighbourhoods are found at the
+        start of the call in the transform's current coordinates, and stay
+        fixed through it.
+
+        Parameters
+        ----------
+        max_iter
+            The number of iterations to train.
+        batch_size
+            How many data's terms each iteration sums, a random set drawn
+            without replacement and scaled by the number of data over
+            `batch_size`. The draw is a function of the model's seed and
+            the iteration. `None` is the full batch (see
+            `docs/subset-conditioning.md` for the size it suits).
+        """
+        n_data = self._n_data
+        if batch_size is not None and int(batch_size) < 1:
+            raise ValueError("batch_size must be at least 1, got %r"
+                             % (batch_size,))
+        # the table of this call, in the coordinates the transform has now
+        self._refresh_neighbourhoods()
+        size = n_data if batch_size is None else min(int(batch_size), n_data)
+        everything = _tf.range(n_data, dtype=_tf.int64)
+        model_variables = [pr.variable for pr in self._all_parameters
+                           if not pr.fixed]
+        seen = []
+
+        def loss():
+            seen.append(self._log_likelihood(rows, self.options.jitter))
+            return - seen[-1]
+
+        for i in range(max_iter):
+            if size == n_data:
+                rows = everything
+            else:
+                rng = _np.random.Generator(_np.random.Philox(
+                    [self.options.seed, len(self.training_log)]))
+                rows = _tf.constant(rng.choice(n_data, size, replace=False),
+                                    _tf.int64)
+            _tftools.training_step(self.optimizer, loss, model_variables)
+
+            for pr in self._all_parameters:
+                pr.refresh()
+
+            current_log_lik = float(seen[-1].numpy())
+            self.training_log.append(current_log_lik)
+
+            if self.options.verbose:
+                print("\rIteration %s | Log-likelihood: %s" %
+                      (str(i + 1), str(current_log_lik)), end="")
+
+        if self.options.verbose:
+            print("\n")
+
+    def _random_features(self):
+        """The kernel as random-feature frequencies, amplitudes and the
+        constant part, or an error where the kernel has no such form."""
+        try:
+            rates, weights, constant = _latent.network._kernel_components(
+                self._kernel)
+        except NotImplementedError:
+            raise ValueError(
+                "realizations need random features, which %s does not have: "
+                "ask for n_sim=0, or use Exponential, Matern32, Matern52 or "
+                "Gaussian" % type(self._kernel).__name__) from None
+        return rates.numpy(), weights.numpy(), float(constant)
+
+    def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None):
+        """
+        Makes a prediction on the specified coordinates.
+
+        Each row conditions on its `n_near` nearest data, found with a k-d
+        tree of the data in the transformed coordinates as trained, in
+        blocks of rows bounded in memory. The mean and variance are those
+        of `GP`: the variance is in latent (warped) units and includes the
+        noise, and `prediction` is the expectation `E[g(z)]` of the warping's
+        back-map `g` over `z` normal with that mean and variance, by 64-node
+        Gauss-Hermite quadrature (the warped mean; `backward(mean)` for a
+        linear warping; exact to about 1e-5 relative for smooth warpings,
+        1e-3 for a spline); unlike `GP` it is written when `n_sim` is zero.
+
+        With `n_sim` above zero it also stores realizations of the latent
+        field taken back through the warping with the noise integrated out,
+        as `VGPNetwork` does: `E[g(f + eps)]`, `eps` normal with the noise
+        variance, by 8-node Gauss-Hermite quadrature, not drawn. The latent
+        field `f` is one draw of
+        a random-feature prior over the whole domain, corrected on each
+        row's neighbourhood by Matheron's rule with one noise draw per
+        datum, shared by every row and every block. A realization is thus
+        a function of the model's seed, the row and the neighbourhood alone,
+        and does not depend on how the rows are split into blocks. Their
+        increments between neighbouring rows follow the rule's own
+        covariance for the Matern kernels (`docs/subset-conditioning.md`).
+        The prior draw's weights are drawn once per call, so the same call
+        gives the same realizations; draw `j` depends on `n_sim`, so
+        changing it changes every draw.
+
+        Parameters
+        ----------
+        newdata
+            A spatial points object of compatible dimension. The object's
+            variables will be updated.
+        n_sim
+            The number of realizations to store; none by default.
+        n_near
+            The size of a row's neighbourhood; the model's `n_near` if left
+            out, and at most the number of data. Larger is more accurate
+            and costs `O(n_near^3)` a row.
+
+        Raises
+        ------
+        ValueError
+            For `n_near` below 1, a negative `n_sim`, or realizations
+            under a kernel with no random features (`Spherical`,
+            `Cubic`).
+        """
+        if self.data.n_dim != newdata.n_dim:
+            raise ValueError("dimension of newdata is incompatible with model")
+        k = self.n_near if n_near is None else n_near
+        if int(k) != k or k < 1:
+            raise ValueError("n_near must be an integer of at least 1, got "
+                             "%r" % (n_near,))
+        k = min(int(k), self._n_data)
+        if int(n_sim) != n_sim or n_sim < 0:
+            raise ValueError("n_sim must be an integer, 0 or more, got %r"
+                             % (n_sim,))
+        n_sim = int(n_sim)
+        if n_sim > 0:
+            rates, mixture, constant = self._random_features()
+
+        if self.variable not in newdata.variables.keys():
+            self.data.variables[self.variable].copy_to(newdata)
+        newdata.variables[self.variable].allocate_simulations(n_sim)
+
+        self.warping.refresh()
+        x_data = self._transform(self._x).numpy()
+        tree = _spatial.cKDTree(x_data)
+        y_data = self.warping.forward(self._y)[0][:, 0]
+        noise = self.parameters["noise"].get_value()
+        variance = self.covariance.point_variance(self._x[:1])[0]
+        jitter = self.options.jitter
+        seed = self.options.seed
+        if n_sim > 0:
+            frequencies, amplitudes = _nearest.lattice_frequencies(
+                rates, mixture, x_data.shape[1], self._FREQUENCIES,
+                seed=[seed, 1])
+            # the prior draw's weights, once for every row of the call
+            prior_weights = _tf.random.stateless_normal(
+                [2 * self._FREQUENCIES + int(constant > 0), n_sim],
+                seed=[seed, 2], dtype=_tf.float64, alg="philox")
+
+        # the largest arrays a block makes: [rows, k, k] and [rows, k, n_sim]
+        rows_per_block = max(1, min(self.options.prediction_batch_size,
+                                    self._BLOCK // (k * max(k, n_sim))))
+        batch_id = self.options.batch_index(newdata.n_data, rows_per_block)
+        for i, batch in enumerate(batch_id):
+            if self.options.verbose:
+                print("\rProcessing batch %s of %s       "
+                      % (str(i + 1), str(len(batch_id))), end="")
+
+            x_rows = self._transform(_tf.constant(
+                newdata.coordinates[batch], _tf.float64))
+            found = _neighbours.nearest(x_data, x_rows.numpy(), k, tree)
+            present = found < self._n_data
+            safe = _np.where(present, found, 0)
+            y_near = _tf.gather(y_data, safe)
+            noise_near = _tf.fill(safe.shape, noise)
+            mean, var, weights = _nearest.local_moments(
+                self._kernel, _tf.constant(x_data[safe]), y_near,
+                noise_near, _tf.constant(present), x_rows, variance, jitter)
+            total = var + noise
+
+            # the prediction is E[g(z)], z ~ N(mean, field variance + noise)
+            output = {
+                "mean": mean, "variance": total,
+                "average_sim": self._expected_raw(
+                    mean[:, None], _tf.sqrt(total)[:, None],
+                    _lk._ROOTS_64, _lk._WEIGHTS_64)[:, 0]}
+            if n_sim > 0:
+                # the data the block's neighbourhoods use, once each
+                used, back = _np.unique(safe, return_inverse=True)
+                back = back.reshape(safe.shape)
+                prior_used = self._prior(
+                    _tf.constant(x_data[used]), frequencies, amplitudes,
+                    constant, prior_weights, variance)
+                # one noise draw per datum, a function of its number
+                normals_used = _latent.network._location_normals(
+                    _tf.constant(used[:, None], _tf.float64), n_sim,
+                    [seed, 3], "NearestGP.noise")
+                draws = _nearest.local_draws(
+                    weights, y_near, noise_near, _tf.constant(present),
+                    self._prior(x_rows, frequencies, amplitudes, constant,
+                                prior_weights, variance),
+                    _tf.gather(prior_used, back),
+                    _tf.gather(normals_used, back))
+                # with the noise integrated out, as `VGPNetwork` stores
+                # them: E[g(f + eps)] over eps ~ N(0, noise)
+                output["simulations"] = self._expected_raw(
+                    draws, _tf.sqrt(noise), _lk._ROOTS_8, _lk._WEIGHTS_8)
+            newdata.variables[self.variable].update(batch, **output)
+
+        if self.options.verbose:
+            print("\n")
+
+    def _expected_raw(self, latent, sd, roots, weights):
+        """`E[g(latent + sd z)]`, `z` standard normal, by Gauss-Hermite
+        quadrature with the `roots` and `weights` of `likelihood`: `latent`
+        `[b, s]`, `sd` a scalar or `[b, 1]`, `g` the warping's back-map.
+        With a linear `g` it is `g(latent)` to rounding."""
+        nodes = latent[..., None] \
+            + _np.sqrt(2.0) * sd[..., None] * roots
+        raw = self.warping.backward(_tf.reshape(nodes, [-1, 1]))
+        return _tf.reduce_sum(
+            _tf.reshape(raw, _tf.shape(nodes)) * weights, axis=-1)
+
+    @staticmethod
+    def _prior(points, frequencies, amplitudes, constant, weights, variance,
+               chunk=2048):
+        """One prior draw `[m, s]` at `points` `[m, d]`: the features,
+        in chunks of points, times the draw's weights `[f, s]`."""
+        draws = [_nearest.lattice_features(
+            points[i:i + chunk], frequencies, amplitudes, constant) @ weights
+            for i in range(0, int(points.shape[0]), chunk)]
+        return _tf.sqrt(variance) * _tf.concat(draws, axis=0)
 
 
 @_dataclasses.dataclass

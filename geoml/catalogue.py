@@ -71,6 +71,11 @@ FUNCTIONS = {
     "geoml.models.VGPNetwork.predict_node": "workflow",
     "geoml.models.VGPNetwork.save": "workflow",
     "geoml.models.VGPNetwork.open": "workflow",
+    "geoml.models.NearestGP": "workflow",
+    "geoml.models.NearestGP.train": "workflow",
+    "geoml.models.NearestGP.predict": "workflow",
+    "geoml.models.NearestGP.save": "workflow",
+    "geoml.models.NearestGP.open": "workflow",
     "geoml.models.refine": "workflow",
     "geoml.models.cross_validate": "workflow",
     "geoml.models.score_measurements": "workflow",
@@ -131,6 +136,18 @@ WORKFLOW = {
         # what a cancelled prediction is finished with: hand the answer
         # back as `where` and the rest is visited
         "resume": "geoml.data.containers.PointData.unpredicted",
+    },
+    # one variable with a Gaussian likelihood, conditioned on the nearest
+    # data and with no inducing points; a model of its own, beside the
+    # network (`docs/subset-conditioning.md`)
+    "nearest": {
+        "model": "geoml.models.NearestGP",
+        "options": "geoml.models.GPOptions",
+        "seed": "geoml.stats.random.set_seed",
+        "train": "geoml.models.NearestGP.train",
+        "predict": "geoml.models.NearestGP.predict",
+        "save": "geoml.models.NearestGP.save",
+        "load": "geoml.models.NearestGP.open",
     },
     "contour": {
         "mesh_set": "geoml.data.meshsets.MeshSet",

@@ -263,6 +263,35 @@ location alone. An expert of zero fixed weight at a location is not
 computed there.
 _Avoid_: gate, responsibility (a mixture's word), partition of unity
 
+**Nearest-data conditioning** (`models.NearestGP`):
+A Gaussian process conditioned, at each location, on the data nearest it
+and on nothing else: no inducing points, no experts, no blend. The mean and
+variance are simple kriging in a moving neighbourhood, a realization is one
+prior draw corrected on the neighbourhood, and the kernel is trained on a
+nearest-neighbour likelihood. One variable, a Gaussian likelihood; not a
+network node. Design record `docs/subset-conditioning.md`.
+_Avoid_: local model, local GP (a local model is a different thing for each
+reader; here the model is one GP and only its conditioning is local),
+moving-window kriging (the same rule, without the trained kernel)
+
+**Neighbourhood**:
+The `n_near` data nearest a location, measured in the coordinates the
+covariance's transform gives. A prediction row has one among all the data;
+a datum has one among the data before it in the ordering, which is what
+the training likelihood conditions on.
+_Avoid_: search ellipsoid (a neighbourhood is a count, not a volume),
+window, patch, subset (the research's word; the package says
+neighbourhood)
+
+**Ordering**:
+The order in which the data are taken when the training likelihood
+conditions each on its neighbourhood among those before it: farthest
+first at the start, so that the first data are spread over the whole domain
+and later ones are surrounded, then random. Fixed by the model's seed. The
+order of a sequential simulation's path is the same idea; the ordering here
+is of the *data*, and no realization follows it.
+_Avoid_: path (a variable path addresses the container tree), permutation
+
 **Expected kernel**:
 The covariance a GP node takes when its input is another node's uncertain
 output: the node's kernel averaged over that uncertainty, including how

@@ -1,0 +1,333 @@
+# geoML - machine learning models for geospatial data
+# Copyright (C) 2026  Ítalo Gomes Gonçalves
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+"""
+Nearest-data conditioning: the algebra, with no model around it.
+
+A Gaussian process conditioned, at each location, on the `n_near` data
+nearest it (its *neighbourhood*, from `geoml.data.neighbours`) instead of
+on inducing points. Three things are computed, each on a stack of
+neighbourhoods of one size so that a single stacked Cholesky serves a
+batch:
+
+- `local_moments`: the mean and the variance at each row, which is simple
+  kriging in a moving neighbourhood;
+- `local_draws`: realizations by Matheron's rule, one prior draw over the
+  whole domain corrected on each row's neighbourhood. The prior draw and
+  the noise draws are per datum, shared by every row that uses the datum,
+  which is what keeps neighbouring rows consistent;
+- `conditional_log_density`: the terms of a nearest-neighbour (Vecchia
+  1988) likelihood, each datum given its neighbourhood among the data
+  before it in an ordering.
+
+The prior draw comes from random Fourier features whose frequencies are
+placed by `lattice_frequencies` and evaluated by `lattice_features`.
+
+Conventions: coordinates arrive already transformed and divided by the
+ranges, so distances are in ranges and `kernel.kernelize` applies
+directly; the field has variance `variance`; `noise` is a variance. An
+empty place in a neighbourhood (fewer data than `n_near`) is marked False
+in `present` and takes no part.
+
+`models.NearestGP` is what reaches this; see `docs/subset-conditioning.md`.
+
+References
+----------
+Vecchia, A. V. (1988). Estimation and model identification for continuous
+spatial processes. *Journal of the Royal Statistical Society B* 50(2),
+297-312.
+
+Wilson, J. T., Borovitskiy, V., Terenin, A., Mostowsky, P. and Deisenroth,
+M. P. (2021). Pathwise conditioning of Gaussian processes. *Journal of
+Machine Learning Research* 22(105), 1-47.
+"""
+
+__all__ = ["local_moments", "local_draws", "conditional_log_density",
+           "lattice_frequencies", "lattice_features"]
+
+import numpy as _np
+import tensorflow as _tf
+from scipy import stats as _stats
+
+# the golden ratio's fractional part and the plastic number: the steps of
+# the lattices over a circle's angle and over a sphere
+_GOLDEN = (_np.sqrt(5.0) - 1.0) / 2.0
+_PLASTIC = 1.324717957244746
+# how far the proposal's components are tempered: a component of weight p
+# is drawn in proportion to p ** _TEMPER, which sends more frequencies to
+# the high-rate components, where the data leave the prior uncorrected
+_TEMPER = 0.25
+
+
+def _distance(x, y):
+    """Distances `[..., n, m]` between point sets `[..., n, d]` and
+    `[..., m, d]`; the square root is kept away from zero so that its
+    gradient stays finite on the diagonal."""
+    square = _tf.reduce_sum(
+        (x[..., :, None, :] - y[..., None, :, :]) ** 2, axis=-1)
+    safe = _tf.maximum(square, 1e-30)
+    return _tf.where(square > 1e-30, _tf.sqrt(safe), _tf.zeros_like(square))
+
+
+def _factor(kernel, x_near, noise_near, present, variance, jitter):
+    """The Cholesky factor `[b, n, n]` of each neighbourhood's covariance,
+    noise included; an empty place is a unit diagonal entry tied to
+    nothing."""
+    both = _tf.cast(present[:, :, None] & present[:, None, :], _tf.float64)
+    cov = variance * kernel.kernelize(_distance(x_near, x_near)) * both
+    there = _tf.cast(present, _tf.float64)
+    diagonal = there * (noise_near + jitter * variance) + (1.0 - there)
+    return _tf.linalg.cholesky(cov + _tf.linalg.diag(diagonal))
+
+
+def _weights(kernel, chol, x_near, present, x_rows, variance):
+    """The kriging weights `[b, n]` and the cross-covariances `[b, n]`."""
+    there = _tf.cast(present, _tf.float64)
+    cross = variance * kernel.kernelize(
+        _distance(x_rows[:, None, :], x_near))[:, 0, :] * there
+    weights = _tf.linalg.cholesky_solve(chol, cross[:, :, None])[:, :, 0]
+    return weights, cross
+
+
+def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
+                  variance=1.0, jitter=1e-9):
+    """
+    The mean and variance of the field at each row, given its neighbourhood.
+
+    Parameters
+    ----------
+    kernel
+        A `geoml.kernels` kernel; only `kernelize` is used.
+    x_near
+        `[b, n, d]`, each row's neighbouring data, in ranges.
+    y_near
+        `[b, n]`, their values, the mean already taken out.
+    noise_near
+        `[b, n]`, their noise variances.
+    present
+        `[b, n]` booleans, False at an empty place.
+    x_rows
+        `[b, d]`, the rows, in ranges.
+    variance
+        The field's variance.
+    jitter
+        Added to the diagonal, as a share of `variance`.
+
+    Returns
+    -------
+    mean, variance, weights
+        `[b]`, `[b]` and `[b, n]`. The variance is the field's, without
+        noise, and is never above `variance`: a datum left out can only
+        raise it. The weights are what `local_draws` takes.
+    """
+    chol = _factor(kernel, x_near, noise_near, present, variance, jitter)
+    weights, cross = _weights(kernel, chol, x_near, present, x_rows,
+                              variance)
+    there = _tf.cast(present, _tf.float64)
+    mean = _tf.reduce_sum(weights * y_near * there, axis=1)
+    var = _tf.maximum(variance - _tf.reduce_sum(weights * cross, axis=1), 0.0)
+    return mean, var, weights
+
+
+def local_draws(weights, y_near, noise_near, present, prior_rows,
+                prior_near, normals_near):
+    """
+    Realizations at each row: a prior draw corrected on its neighbourhood.
+
+    Matheron's rule, `f(x) + a (y - f(X) - e)`, with `a` the kriging
+    weights, `f` one draw of the prior at the row and at its neighbours,
+    and `e` a draw of the neighbours' noise. `prior_near` and
+    `normals_near` are gathered from arrays held per datum, so two rows
+    that share a datum read the same numbers there.
+
+    Parameters
+    ----------
+    weights
+        `[b, n]`, from `local_moments`.
+    y_near, noise_near, present
+        As in `local_moments`.
+    prior_rows
+        `[b, s]`, the prior draws at the rows.
+    prior_near
+        `[b, n, s]`, the same draws at the neighbours.
+    normals_near
+        `[b, n, s]`, standard normals, one per datum and realization.
+
+    Returns
+    -------
+    `[b, s]` realizations of the field, without noise.
+    """
+    there = _tf.cast(present, _tf.float64)[:, :, None]
+    residual = (y_near[:, :, None] - prior_near
+                - _tf.sqrt(noise_near)[:, :, None] * normals_near) * there
+    return prior_rows + _tf.einsum("bn,bns->bs", weights, residual)
+
+
+def conditional_log_density(kernel, x_near, y_near, noise_near, present,
+                            x_rows, y_rows, noise_rows, variance=1.0,
+                            jitter=1e-9):
+    """
+    `log p(y_row | y_near)` for each row: one term of a nearest-neighbour
+    likelihood.
+
+    With the neighbourhoods of `geoml.data.neighbours.earlier_nearest` the
+    terms of all the data sum to an approximation of the log likelihood,
+    exact when every datum's neighbourhood is all the data before it.
+
+    Parameters
+    ----------
+    kernel, x_near, y_near, noise_near, present, x_rows, variance, jitter
+        As in `local_moments`.
+    y_rows
+        `[b]`, the values at the rows.
+    noise_rows
+        `[b]`, their noise variances.
+
+    Returns
+    -------
+    `[b]` log densities.
+    """
+    mean, var, _ = local_moments(kernel, x_near, y_near, noise_near,
+                                 present, x_rows, variance, jitter)
+    total = var + noise_rows
+    return -0.5 * ((y_rows - mean) ** 2 / total + _tf.math.log(total)
+                   + _np.log(2.0 * _np.pi))
+
+
+def _modulus(rates, share, u, dim):
+    """The modulus at which a share `u` of a mixture's frequencies lie
+    below: component q has squared modulus `2 rates[q]` times a chi-square
+    of `dim` degrees, and the mixture's distribution is inverted by
+    bisection in the logarithm."""
+    lo = _np.full(len(u), -14.0)
+    hi = _np.full(len(u), 14.0)
+    for _ in range(70):
+        mid = 0.5 * (lo + hi)
+        above = _stats.chi2.sf(
+            _np.multiply.outer(_np.exp(2.0 * mid), 0.5 / rates), dim) @ share
+        inside = above > 1.0 - u
+        lo, hi = _np.where(inside, mid, lo), _np.where(inside, hi, mid)
+    return _np.exp(0.5 * (lo + hi))
+
+
+def _log_density(rates, share, modulus, dim):
+    """The log density of a mixture's frequency vector at a modulus."""
+    terms = (_np.log(share) - 0.5 * dim * _np.log(4.0 * _np.pi * rates)
+             - _np.multiply.outer(modulus ** 2, 0.25 / rates))
+    peak = terms.max(axis=1, keepdims=True)
+    return peak[:, 0] + _np.log(_np.exp(terms - peak).sum(axis=1))
+
+
+def _directions(count, dim, rng):
+    """Unit vectors `[count, dim]` spread evenly: a golden-angle lattice
+    on the circle, a plastic-number lattice on the sphere under a random
+    rotation, and independent draws in more dimensions."""
+    j = _np.arange(count)
+    if dim == 1:
+        return _np.ones((count, 1))
+    if dim == 2:
+        angle = 2.0 * _np.pi * ((rng.uniform() + j * _GOLDEN) % 1.0)
+        return _np.stack([_np.cos(angle), _np.sin(angle)], axis=1)
+    if dim == 3:
+        z = 1.0 - 2.0 * ((rng.uniform() + j / _PLASTIC) % 1.0)
+        azimuth = 2.0 * _np.pi * ((rng.uniform() + j / _PLASTIC ** 2) % 1.0)
+        flat = _np.sqrt(1.0 - z ** 2)
+        d = _np.stack([flat * _np.cos(azimuth), flat * _np.sin(azimuth), z],
+                      axis=1)
+        q, r = _np.linalg.qr(rng.standard_normal((3, 3)))
+        return d @ (q * _np.sign(_np.diag(r))).T
+    d = rng.standard_normal((count, dim))
+    return d / _np.linalg.norm(d, axis=1, keepdims=True)
+
+
+def lattice_frequencies(rates, weights, dim, count, seed, temper=_TEMPER):
+    """
+    Frequencies and their weights for a kernel that is a mixture of
+    Gaussians, `sum_q weights[q] exp(-rates[q] d ** 2)` of the distance in
+    ranges (`geoml.latent.network._kernel_components` gives the mixture).
+
+    Three choices set these apart from independent draws from the
+    kernel's spectrum, each measured on the increments of realizations
+    near data, which is where independent draws fail (errors of 10-30% at
+    1 024 features, against 1-2%):
+
+    - the frequencies come from a heavier-tailed proposal, the mixture
+      with its weights raised to `temper`, and carry importance weights
+      that keep the kernel right on average;
+    - their moduli are stratified, one in each of `count` equal shares of
+      the proposal;
+    - their directions follow a lattice (`dim` up to 3).
+
+    Parameters
+    ----------
+    rates, weights
+        The mixture's components.
+    dim
+        The number of coordinates.
+    count
+        The number of frequencies; `lattice_features` makes two features
+        of each.
+    seed
+        Integers that seed the stratified draws and the lattice's
+        rotation. The same seed gives the same frequencies.
+    temper
+        1 draws from the kernel's own spectrum; smaller values favour the
+        high frequencies.
+
+    Returns
+    -------
+    frequencies, amplitudes
+        `(count, dim)` and `(count,)` NumPy arrays; the amplitudes sum to
+        `sum(weights)`.
+    """
+    rates = _np.asarray(rates, dtype=float).reshape(-1)
+    weights = _np.asarray(weights, dtype=float).reshape(-1)
+    keep = weights > 0
+    rates, weights = rates[keep], weights[keep]
+    rng = _np.random.Generator(_np.random.Philox(
+        [abs(int(s)) for s in _np.atleast_1d(seed)]))
+    share = weights / weights.sum()
+    proposal = share ** temper
+    proposal = proposal / proposal.sum()
+    u = (_np.arange(count) + rng.uniform(size=count)) / count
+    modulus = _modulus(rates, proposal, u, dim)
+    log_ratio = (_log_density(rates, share, modulus, dim)
+                 - _log_density(rates, proposal, modulus, dim))
+    ratio = _np.exp(log_ratio - log_ratio.max())
+    amplitudes = weights.sum() * ratio / ratio.sum()
+    return modulus[:, None] * _directions(count, dim, rng), amplitudes
+
+
+def lattice_features(points, frequencies, amplitudes, constant=0.0):
+    """
+    The features of `lattice_frequencies` at points `[..., p, d]` in
+    ranges: a cosine and a sine of each frequency, scaled so that the
+    product of two points' features approximates the kernel between them.
+    Cosine-sine pairs rather than a cosine with a random phase: a phase
+    adds an error to the covariance that no choice of frequencies removes.
+
+    Returns
+    -------
+    `[..., p, 2 count]`, or one column more when the kernel has a
+    `constant` part.
+    """
+    frequencies = _tf.convert_to_tensor(frequencies, _tf.float64)
+    scale = _tf.sqrt(_tf.convert_to_tensor(amplitudes, _tf.float64))
+    phase = _tf.linalg.matmul(points, frequencies, transpose_b=True)
+    columns = [scale * _tf.cos(phase), scale * _tf.sin(phase)]
+    if constant:
+        columns.append(_tf.sqrt(_tf.cast(constant, _tf.float64))
+                       * _tf.ones_like(phase[..., :1]))
+    return _tf.concat(columns, axis=-1)
