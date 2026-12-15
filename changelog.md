@@ -249,6 +249,38 @@ test of two variables, which raised `NotImplementedError` naming step V4,
 now gets a `ValueError` naming the second layer (three variables still
 name step V4). Two methods join the catalogue.
 
+* **`site_models.SiteVGP`, step V4a: the second moment in a second layer, and
+several variables.** *Two-layer variances change.* The child of a second
+layer now takes, in its variance, the second moment of its uncertain input as
+`VGPNetwork` does by default (`deep_moments="hinge"`, computed by the
+network's own `BasicGP._deep_moments` in the new
+`latent.sites.second_moment_rows`; the option itself is not read), where it
+had the closure `1 - l' M l`: the predictive variance of a two-layer
+model, and the local terms of its objective, are different by about 10% to
+40% row by row (at a parent noise sd of 0.3 the ratio to the network's
+variance is still 1.1 on average, as before, but its under-coverage is
+gone: the smallest ratio rises from 0.4-0.8 to 0.98-1.01), the mean is the same at the
+same sites, and a two-layer model saved before opens, with the same sites,
+and predicts the new variance. The 5% / 5% agreement with the network is
+not reached at the sites' fixed point (RMS z 0.07 to 0.12), though the
+formula is the network's at the bound's optimum
+(`docs/subset-conditioning.md`, "A second layer"). *Several variables:*
+`SiteVGP(data, {"A": lik, "B": lik}, latent_network=[gpA, gpB])`, with
+a `SiteGP` for each variable on the one `SiteInput` as `VGPNetwork`'s
+several leaves are written, models variables of independent latents, each
+with its own rows (a row with no value of a variable has no site for it),
+neighbourhoods and sites, a Gaussian variable site-free and the others of
+the likelihoods of one component; `train_sites` and `train_full` train them
+together (the sum of the objectives), `predict` writes each variable's
+fields, `sites()` and `neighbour_radius()` return a dictionary and
+`models` lists the one-variable models, equal to separate models to the last
+bit in `train_sites`, `predict` and realizations (`train_full` is one
+L-BFGS-B over all the variables, so its path differs from separate runs), variable `v` drawing from the seed `options.seed + v`. Two variables
+whose leaves are a parent and its child are still a second layer. Three
+variables with one leaf, which raised `NotImplementedError` naming step V4,
+now raise `ValueError`. `NearestGP`, `GP` and a one-variable `SiteVGP` are
+identical to the last bit to what they were.
+
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
 directions, and the censored likelihood in a quarter of the GPU memory

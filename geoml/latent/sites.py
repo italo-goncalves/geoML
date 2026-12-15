@@ -31,9 +31,12 @@ See `docs/subset-conditioning.md`.
 """
 
 __all__ = ["SiteInput", "SiteGP", "neighbour_radius", "site_moments",
-           "gram_moments", "gram_row_moments", "parent_law",
+           "gram_moments", "gram_row_moments", "second_moment_rows",
+           "parent_law",
            "expected_gram", "gram_log_density", "site_targets",
            "expected_log_lik", "site_step", "SITE_FLOOR"]
+
+import types as _types
 
 import numpy as _np
 import tensorflow as _tf
@@ -474,6 +477,97 @@ def gram_row_moments(gram, n_rows, present, lam_near, eta_near,
         cov, cross, _tf.linalg.diag_part(gram)[:, :n_rows], lam_near,
         eta_near, there)
     return mean, var
+
+
+# CLAUDE: `second_moment_rows` hands the network's private
+# `BasicGP._deep_moments` a stand-in node carrying only `kernel`, `_deep_form`
+# and `ranges`; a change there that reads another attribute breaks it (the
+# second-moment tests catch it).
+def second_moment_rows(kernel, x, mean, covariance, n_rows, present,
+                       lam_near, eta_near, jitter=1e-9):
+    """
+    The latent mean and variance at some rows from their neighbours' sites,
+    under the expected kernel and the second moment of the kernel's
+    uncertain input: `gram_row_moments` completed as `VGPNetwork` completes
+    a node that reads an uncertain input and has uncertain inducing points,
+    by the network's own `BasicGP._deep_moments` in the form its
+    `GPOptions.deep_moments` has by default, `"hinge"`.
+
+    With `l = E[k]` the expected covariance of a row with the neighbours,
+    `M = (K + diag(1 / lam))^-1`, `K` the neighbours' expected Gram, and
+    `alpha = M eta / lam`, the posterior's mean is `l alpha`, as in
+    `gram_row_moments`; its variance, which that function leaves at `1 - l'
+    M l`, is the mean over the uncertain input of `1 - k' M k` (`k` the
+    covariance of the row's input with the neighbours' at a value of the
+    input) plus the variance over it of the mean `k' alpha`. The network
+    takes both to first order about the input's mean (the covariance of the
+    input with the inducing points entering as a gain), so that `1 - k' M k`
+    is the Gaussian `E max(., 0)` of a quadratic form; with `M` the matrix
+    of the neighbourhood, it is the term written `E[k M k]` in
+    `docs/expected-kernel.md`.
+
+    Parameters
+    ----------
+    kernel
+        A kernel with an expected kernel (`network._expected_kernel`).
+    x
+        `[b, m + n, d]`, the coordinates of the `m` rows (first) and the `n`
+        neighbours, in ranges of the kernel.
+    mean
+        `[b, m + n]`, the parent's means there, in ranges of its output.
+    covariance
+        `[b, m + n, m + n]`, their covariance, in squared ranges.
+    n_rows
+        `m`.
+    present, lam_near, eta_near, jitter
+        As in `gram_row_moments`.
+
+    Returns
+    -------
+    mean, variance
+        `[b, m]` each.
+    """
+    gram = expected_gram(kernel, x, mean, covariance)
+    there = _tf.cast(present, _tf.float64)
+    both = there[:, :, None] * there[:, None, :]
+    cov = gram[:, n_rows:, n_rows:] * both + _tf.linalg.diag(there * jitter)
+    cross = gram[:, :n_rows, n_rows:] * there[:, None, :]
+    mean_rows, _, _ = gram_moments(
+        cov, cross, _tf.linalg.diag_part(gram)[:, :n_rows], lam_near,
+        eta_near, there)
+
+    # M = W B^-1 W and alpha = eta - W B^-1 W K eta, as `gram_moments` has
+    lam, eta = lam_near * there, eta_near * there
+    w = _tf.sqrt(lam)
+    eye = _tf.eye(int(cov.shape[1]), batch_shape=[_tf.shape(cov)[0]],
+                  dtype=_tf.float64)
+    chol = _tf.linalg.cholesky(eye + w[:, :, None] * cov * w[:, None, :])
+    inverse = w[:, :, None] * _tf.linalg.cholesky_solve(
+        chol, _tf.linalg.diag(w))
+    alpha = eta - w * _tf.squeeze(_tf.linalg.cholesky_solve(
+        chol, (w * _tf.einsum("bij,bj->bi", cov, eta))[:, :, None]), 2)
+
+    # the coordinates are certain, the parent's output not: the last of the
+    # kernel's inputs carries the law
+    dim = int(x.shape[-1])
+    mean_u = _tf.concat([x, mean[..., None]], axis=-1)
+    var_u = _tf.concat([_tf.zeros_like(x), _tf.linalg.diag_part(
+        covariance)[..., None]], axis=-1)
+
+    def with_last(c):
+        return _tf.concat([_tf.zeros_like(c)] * dim + [c], axis=-1)
+    node = _types.SimpleNamespace(
+        kernel=kernel, _deep_form=lambda: "hinge",
+        parameters={"ranges": _types.SimpleNamespace(
+            get_value=lambda: _tf.ones([dim + 1], _tf.float64))})
+    total, _, _, _ = _network.BasicGP._deep_moments(
+        node, mean_u[:, :n_rows], var_u[:, :n_rows],
+        with_last(covariance[:, :n_rows, n_rows:, None]),
+        mean_u[:, n_rows:], var_u[:, n_rows:],
+        with_last(covariance[:, n_rows:, n_rows:, None]),
+        inverse[:, None], alpha[:, None, :, None],
+        _tf.einsum("bmn,bn->bm", cross, alpha)[:, None, :], cross, None)
+    return mean_rows, _tf.maximum(total[:, 0], 0.0)
 
 
 def gram_log_density(gram, present, y_near, noise_near, y_rows, noise_rows,

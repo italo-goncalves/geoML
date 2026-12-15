@@ -310,6 +310,17 @@ held while the child is. Step V3 of `docs/subset-conditioning.md`.
 _Avoid_: deep site model, stacked model, local deep GP (a local model is a
 different thing for each reader)
 
+**Independent variables** (`site_models.SiteVGP`, several variables):
+Variables each with a `SiteGP` of its own on the one `SiteInput`, in the
+order they are given, as `VGPNetwork` takes several leaves. Each has its
+data rows (a row with no value of it has no site for it), its sites and its
+neighbourhoods, and the model trains them together as the sum of their
+objectives; the root's transform is shared, nothing else is. Two variables
+where one leaf reads the other are a second layer instead; latents that
+share nodes (a `LinearCombination`) are not independent and are not built.
+Step V4a of `docs/subset-conditioning.md`.
+_Avoid_: multi-output site model, multitask (the variables share no latent)
+
 **Neighbourhood**:
 The data a location conditions on, chosen by count and optionally limited
 by a search ellipsoid with a maximum per octant: the `n_near` data nearest

@@ -896,12 +896,36 @@ sub-points as rows). Batches of rows are `_DEEP_COST = 8` times smaller than
 a layer's (`_site_rows`), the memory `O(chunk (n_near + 1)^2 K)` for the
 `K = 8` components.
 
-**What it is not.** The expected kernel is a *closure*: the child's
-covariance is `E[k]` and the local posterior is Gaussian with it. `VGPNetwork`
-(joint propagation) also takes `E[k_* K^-1 ... k_*]`-type second moments of an
-uncertain input (`network._UNCERTAIN_POINTS_SECOND_MOMENT`, on by default),
-which this does not (plan 13.5, and the V0g design). The two differ by that
-Jensen gap, which grows with the parent's uncertainty (the numbers below).
+**What it is not.** The child's covariance is the expected kernel `E[k]`
+and the local posterior is Gaussian with it, with the sites' fixed point of
+the CVI step, not the variational optimum of `VGPNetwork`'s bound. Until
+step V4a the variance was the closure's alone (`1 - l' M l`); since it takes
+the second moment of the uncertain input as `VGPNetwork` does by default
+(below), so that two-layer variances changed. The sites' fixed point still
+differs from the network's optimum (Gate 3).
+
+**The second moment (2026-12-15, step V4a).** `latent.sites.second_moment_rows`
+completes `gram_row_moments`' variance as `VGPNetwork` completes a node that
+reads an uncertain input with uncertain inducing points, by *calling the
+network's own* `BasicGP._deep_moments` (private; the function is called, not
+copied, with a stand-in node holding only the kernel, the `"hinge"` form and
+the ranges) in the form `GPOptions.deep_moments` has by default, `"hinge"`:
+`E max(1 - k' M k, 0)` to first order about the input's mean, with the
+covariance of the row's input with each neighbour's entering as a gain, plus
+the variance of the mean `k' alpha` over the input; `M = (K + diag(1/lam))^-1`
+and `alpha = M eta / lam` at the neighbours. The mean is unchanged. Every
+kernel the child takes (Gaussian, `Exponential`, `Matern32`, `Matern52`,
+`RationalQuadratic`) has the statistic, so there is no fallback. The
+`deep_moments` option is **not read**: the form is always `"hinge"`. The
+objective's Vecchia term is unchanged (`_deep_gram` is the same operations as
+before); its local terms take the marginals' variance with the term, and the
+gradients flow through it. Cost: the variance is computed by the network's
+function: at N = 1024, fit 64 / predict 128, sill 1 takes 31 sweeps in 14 s
+with it and 30 in 14 s without, sill 4 47 sweeps in 21 s and 45 in 20 s
+(one fresh process each, the two cells being the repeat of the other's
+setting; another job was running, so the figures are indicative); a sweep
+costs about the same because the network's function is run on the same
+chunk of rows as the closure's algebra.
 
 **Numbers.** "RMS z" is the root mean square of (child latent mean of the
 site model minus that of the reference) over the reference's posterior sd, at
@@ -917,10 +941,10 @@ the sites against a dense NumPy iteration on the expected Gram, and the
 prediction against the dense posterior, N = 60, four kernels: RMS z 5e-9, largest
 mean difference 1e-8 (limit 1e-6); the objective at every site against the
 dense identity to 1e-8, and its autodiff gradient against central differences
-to 1.2e-9 (`test_the_objective_at_every_site_is_the_dense_identity_of_the_closure`,
+to 1.2e-9 (`test_the_objective_at_every_site_is_the_dense_identity`,
 `test_the_gradient_of_the_second_layers_objective_is_the_finite_one`).
 
-*Gate 3, against `VGPNetwork`* (`test_the_second_layer_is_the_vgp_network_without_the_second_moment`).
+*Gate 3, against `VGPNetwork`* (`test_the_second_layer_is_the_vgp_network_with_the_second_moment`).
 Compared: the child's latent mean at 60 test points of N = 300 data (noise
 sd of the parent 0.3, Gaussian child), `VGPNetwork` with inducing points at
 all the data and joint propagation, its parent's variational parameters set
@@ -936,16 +960,61 @@ and 0.070 (N = 300), and the site model from the network by 0.070 and 0.081.
 The gap is the second moment, not the neighbourhood: it shrinks with the
 parent's uncertainty (site model against network: 0.0053 at a parent noise sd
 of 0.05, 0.013 at 0.1, 0.070 at 0.3, 0.090 at 0.6; `site_deep_gates.py vgp`).
-The decision of whether the second moment is to join the local child is open.
-The variance shows it too: at N = 100 and parent noise sd 0.3 the site
-model's predictive variance is 1.145 times the network's (0.999 without the
-second moment), so the closure over-states the predictive variance by about
-14% there; the test checks the mean only, and, with the second moment left
-out of the network, it is close to a restatement of gate 2 (it checks that
-the network's own construction equals the closure).
+The decision of whether the second moment is to join the local child was
+taken in step V4a: it did (above). The variance showed it: at N = 100 and
+parent noise sd 0.3 the site model's predictive variance was 1.145 times the
+network's (0.999 without the second moment).
 
-*Gate 4, a Gaussian-kernel child at N = 1024* (`test_the_gaussian_kernel_child_at_1024_data_is_the_dense_model`,
-`site_deep_gates.py large`): fit 64 / predict 128 against the dense
+*Gate 3 with the second moment* (`test_the_second_layer_is_the_vgp_network_with_the_second_moment`):
+against the two-layer `VGPNetwork` with inducing points at all the data and
+*its defaults*, parent noise sd 0.3, Gaussian child, fit 32 / predict 64
+(N = 60: 24 / 40), RMS z of the child's latent mean and the ratio of
+variances, site model over network:
+
+| N | RMS z | variance ratio, mean (min, max) | closure of V3: RMS z, ratio |
+|---|---|---|---|
+| 60 | 0.068 | 1.091 (1.007, 1.283) | 0.070, 1.144 (0.79, 1.60) |
+| 100 | 0.117 | 1.106 (0.979, 1.313) | 0.109, 1.023 (0.41, 1.36) |
+| 300 | 0.091 | 1.092 (0.986, 1.246) | 0.091, 1.149 (0.71, 1.49) |
+
+**The literal gate (5% RMS z and a variance ratio within 5% of 1) is not
+met**, and the reason is the sites' fixed point, not the formula. At N = 60 a
+dense maximization of the true bound (L-BFGS on the sites with the model's
+own marginals, the second moment in them, plus the KL) reaches RMS z 0.0000
+and a variance ratio 1.0000 (0.9999 to 1.0002) against the network, so the
+formula is the network's; the CVI fixed point is 0.16 nats below that
+optimum (-40.99 against -40.83), because with the second moment the variance
+depends on the sites beyond the posterior's marginal and CVI's stationary
+point is no longer the bound's. The gap to the closure's is about the same in
+the mean and smaller in the variance's spread (the ratio's minimum goes from
+0.41-0.79 to 0.98-1.01). Options, none built: accept; a gradient polish of
+the sites on the bound after the sweeps (dense, N small, a few hundred
+iterations); or a natural-gradient step derived for the marginals' new
+dependence. The network's own forms (`hinge`, `quadrature`, `bound`, `blur`)
+disagree among themselves by RMS z 0.013 to 0.08 at N = 60. *With
+`n_near = N` the site model equals its own dense NumPy reference with the
+second moment to 1e-8* (sites, mean, variance; N = 50, Gaussian and
+Matern-3/2; `test_with_every_datum_a_neighbour_it_is_the_dense_expected_kernel_model`,
+limit 1e-6), and the reference `second_moment_variance_np` is written in the
+test from the hinge formula, not from the package's function.
+
+*Gate 4 with the second moment (step V4a)*. A dense reference with the
+second moment costs `N^2` a row and a sweep, so at N = 1024 the reference is
+the same model at four times the neighbourhood (fit 256 / predict 512; 302 s
+and 33 s; `site_deep_gates.py large` is the script of the closure, the V4a
+numbers are `test_the_gaussian_kernel_child_at_1024_data_is_its_wider_neighbourhood`
+at twice). Sill 1, truth 0, 128 test points: fit 64 / predict 128 against
+256 / 512, RMS z 0.0119, variance ratio mean 0.998 (0.973 to 1.028); the
+closure alone against its dense reference 0.0114 (0.991), as below. The
+variance with the term is 1.026 times the closure's on average (0.68 to 2.0
+row by row). **Gate 4 passes with the term** in the sense that the narrow
+neighbourhood is within 0.012 sd and 3% of the wide one; it is not a
+comparison with a dense model. The second cell (sill 4, truth 1): RMS z 0.0143, variance ratio mean
+1.001 (0.920 to 1.045), the closure's 0.0128 (0.945); the variance with the
+term is 1.014 times the closure's on average (0.59 to 2.58 row by row).
+
+*Gate 4, a Gaussian-kernel child at N = 1024, the closure* (`site_deep_gates.py large`):
+fit 64 / predict 128 against the dense
 expected-kernel model, 128 test points. RMS z of the first cell (sill 1,
 truth 0) 0.0114, and the table below has the four of the script. It passes (0.05), so
 **no master sites are added**: the Gaussian kernel, which one layer's raw
@@ -1017,8 +1086,9 @@ components) a sweep takes 0.633 s, 13 times. The Gaussian
 kernel's closed form is the cheapest, and the cost grows with the number of
 mixture components.
 
-**Limits and deviations.** The expected kernel is the closure above, not the
-`VGPNetwork` bound. The parent is Gaussian, with its own data, trained before
+**Limits and deviations.** The expected kernel is a closure with the second
+moment of the input added to the variance, as above, and the sites' fixed
+point is CVI's, not `VGPNetwork`'s optimum. The parent is Gaussian, with its own data, trained before
 the child and held; no joint training. The parent's law is taken on the `2
 n_near` nearest parent sites, not on all of them. Realizations through the
 layers, tiles, a search ellipsoid, a child that is not a `Bernoulli`, a
@@ -1030,16 +1100,207 @@ the likelihoods in the user's order, as `VGPNetwork` does.
 
 **Seams for the next steps** (nothing of them is built):
 
-- *Several latents and variables (V4).* The sites of V2 are `[n_data]`, one
-  latent variable; several would be `[n_data, L]` in `_SAVED_STATE`.
-  `variables`, `likelihoods` and `leaves` are lists of one already, so that
-  several of each is a longer list; `size` of `SiteGP` is the argument that
-  stays 1 until then. `_NearestConditioning` has two hooks, `_prediction_inputs`
+- *Several latents (V4b onwards).* The sites are `[n_data]`, one latent
+  variable (and, with independent variables, one array each); several
+  latents of one variable would be `[n_data, L]` in `_SAVED_STATE`; `size`
+  of `SiteGP` is the argument that stays 1 until then. `_NearestConditioning` has two hooks, `_prediction_inputs`
   and `_tile_answers`, which `SiteVGP` overrides with sites.
 - *A second layer (V3)* is built, above. Seams it leaves: the child's input
   is decided in `SiteGP.in_ranges` and the mixin's `_transform`, the
   neighbours stay in the geographic coordinates (`_x`), and `parent_model` is
   where a third layer or a joint training of the parent would attach.
+
+### Several variables with independent latents (2026-12-15, step V4a)
+
+`SiteVGP` takes several variables, each with a latent of its own, written
+as `VGPNetwork` writes the multi-output construction (`test_leaves.py`):
+
+| `VGPNetwork` | `SiteVGP` |
+|---|---|
+| `root = BasicInput(data)` | `root = SiteInput(data)` |
+| `a = BasicGP(root)`, `b = BasicGP(root)` | `a = SiteGP(root)`, `b = SiteGP(root)` |
+| `variables={"A": lik, "B": lik}`, `latent_network=[a, b]` | the same |
+
+*Which construction it is* is decided by the tree: two variables whose
+leaves are a `SiteGP` on `Concatenate(root, inner)` and that `inner` are a
+second layer (V3); a list of `SiteGP` leaves each directly on one
+`SiteInput` is independent variables, whatever their number. Any other list,
+or one leaf for several variables, raises a `ValueError` saying so.
+
+*What is held.* The model builds, in `models`, one one-variable `SiteVGP` for
+each variable, on the full data, with the leaf and the likelihood it was
+given; the leaves and likelihoods are registered on the model itself, the
+tree first and then the likelihoods in the order given, as `VGPNetwork`
+does, so that the parameters are saved by position and the root's shared
+transform is one set of parameters. A one-variable model drops the rows with
+no value of its variable (and the censored ones, with the warning), so a
+heterotopic data set needs nothing more: a variable's sites, neighbourhood
+table and ordering exist only at its own rows. A Gaussian variable has no
+sites.
+
+*Training.* `train_sites` and `refit_sites` run those of every variable with
+sites and return whether all converged. `train_full`: with every variable
+Gaussian, Adam on the sum of the nearest-neighbour log likelihoods
+(`max_iter`, `batch_size` as `train`, each variable's minibatch drawn from
+its own seed); otherwise cycles of sweeps of every variable with sites and
+one L-BFGS-B M-step on the **sum** of the variables' objectives (rule S's
+terms for a variable with sites, the nearest-neighbour log likelihood for a
+Gaussian one) over the union of their parameters, a parameter two variables
+share (the root's transform) feeling both. At the same parameters the
+objective equals the sum of the single-variable ones (`test_the_objective_of_several_variables_is_the_sum_of_theirs`,
+relative 1e-9). A Student-t variable raises in `train_full` as before.
+
+*Seeds and keys* (what realizations and batches read): the model's
+`options.seed` is variable 0's; variable `v` takes `options.seed + v`
+(`models[v].options.seed`). Everything else the package keys by seed is
+then each variable's own, so a model of V variables equals V models of one
+variable built with those seeds, in `train_sites`, `predict` and the
+realizations. `train_full` is one L-BFGS-B over all the variables, so its
+path (and what it reaches in a fixed number of cycles) differs from V
+separate runs.
+
+*Predict, save and open.* `predict` calls each variable's and writes its
+fields into `newdata` under its own name; `sites()` returns a dictionary
+from each variable with sites to its pair (a one-variable model still returns
+the pair), `neighbour_radius()` a dictionary. The constructor call is what a
+save records; the sites are saved as one array, those of the variables that
+have them one after the other in the order of the variables, and opened
+into each.
+
+**Gates** (`test_site_fit.py`):
+
+- (a) Gaussian, Laplace and probit variables on 60 points against three
+  models of one variable (`test_several_variables_are_the_separate_models_bit_for_bit`):
+  sites, `latent_mean`, `latent_variance`, `prediction`, `noise_variance`,
+  `unconditioned`, `dispersion`, `probability` and four realizations are equal to
+  the last bit.
+- (b) the same test, with every fifth value of B and every seventh of C
+  (from the second) missing: B has 48 sites, C 51, A none; the single models
+  are on the same data, so the subsets are read by the same rule
+  (`test_the_model_reads_the_data_that_has_a_value` shows that rule is the
+  rows' with a value).
+- (c) `test_several_variables_are_saved_and_opened`: sites identical, every
+  predicted field within 1e-9.
+- (e) the changelog states that two-layer variances change.
+- (f) `NearestGP` (15 Adam steps and a prediction with 3 realizations), `GP`
+  (10 steps), and one-variable `SiteVGP` with a Gaussian, a Laplace and a
+  probit likelihood (training logs, sites, every predicted field and
+  realizations; 33 arrays) are identical to the last bit between the tree at
+  9edfb89 and this one. A two-layer model saved at 9edfb89 opens in this tree
+  with the same sites and the same latent mean (difference 0.0) and predicts
+  the new variance (0.73 to 1.35 times the old at fit 24 / predict 40, N =
+  60, parent noise sd 0.3).
+
+**Not built**: correlated latents (a `LinearCombination`), `SiteGP(size > 1)`,
+several variables in a second layer, and tiles-and-search tests of several
+variables (they are each variable's own). A single `models[v]` is
+a model on its own and could be used for diagnostics (`site_log`), but a
+call to its `train_full` trains its parameters alone.
+
+### What the case studies use (2026-12-15, step V4a)
+
+A count of what the package's own networks are made of, to decide what
+`SiteVGP` grows next. The corpus is every `VGPNetwork(` construction in
+`docs/manual/` (the three case studies, `15-case-study-walker-lake.md`,
+`16-case-study-jura.md`, `17-case-study-folded-vein.md`, and chapters 1 to 14
+with the README), `docs/benchmarks/` (79 constructions, the `site_*` gate
+scripts excluded) and `geoml/test/` (165). Cells are the number of *files*
+that name the class (found by parsing the Python and the fenced code of the
+`.md` files for node and likelihood classes; the data kinds by the calls
+that make them, so they are approximate), the columns being case studies /
+manual / benchmarks / tests. Nothing here is a count of runs.
+
+| Element | Case studies | Manual 1-14 | Benchmarks | Tests | Total |
+|---|---|---|---|---|---|
+| `BasicGP` (node) | 3 | 10 | 56 | 63 | 132 |
+| `Gaussian` (likelihood) | 3 | 9 | 45 | 54 | 111 |
+| categorical variable (data) | 2 | 1 | 17 | 19 | 39 |
+| `Concatenate` | 1 | 2 | 19 | 14 | 36 |
+| `GPWalk` | 2 | 0 | 19 | 9 | 30 |
+| block support or block prediction (data) | 0 | 2 | 6 | 16 | 24 |
+| `CategoricalGaussianIndicator` | 1 | 1 | 9 | 12 | 23 |
+| censored data | 0 | 2 | 10 | 10 | 22 |
+| compositional variable | 0 | 1 | 5 | 16 | 22 |
+| uncertain inputs (`GaussianData`) | 0 | 1 | 7 | 10 | 18 |
+| `Linear` | 1 | 0 | 5 | 10 | 16 |
+| `SelectInput` | 1 | 0 | 9 | 4 | 14 |
+| `MultivariateGaussian` | 0 | 0 | 4 | 9 | 13 |
+| `HierarchicalGaussianIndicator` | 1 | 0 | 9 | 2 | 12 |
+| `Add` | 0 | 0 | 1 | 9 | 10 |
+| `GaussianInput` | 0 | 0 | 4 | 5 | 9 |
+| directional data | 0 | 1 | 1 | 6 | 8 |
+| `LinearCombination` | 1 | 0 | 2 | 5 | 8 |
+| `Scale` | 0 | 0 | 1 | 7 | 8 |
+| `CensoredSimplex` | 0 | 0 | 4 | 3 | 7 |
+| `Multiply` | 0 | 0 | 0 | 7 | 7 |
+| `CategoryMapIndicator` | 0 | 1 | 2 | 3 | 6 |
+| binary variable | 0 | 0 | 0 | 6 | 6 |
+| `GaussianMixture` | 0 | 0 | 3 | 2 | 5 |
+| `Laplace` | 1 | 0 | 1 | 3 | 5 |
+| `MultiStructureGP` | 0 | 0 | 0 | 5 | 5 |
+| `LikelihoodMixture` | 0 | 0 | 2 | 2 | 4 |
+| `Mixture` | 0 | 0 | 1 | 3 | 4 |
+| `Bias`, `UncertainInputGP` | 0 | 0 | 0 | 4 | 4 each |
+| `GradientConstrainedInput`, `EpsilonInsensitive` | 0 | 0 | 1 | 2 | 3 each |
+| `Bernoulli` | 0 | 0 | 0 | 3 | 3 |
+| `Exponentiation`, `Stack`, `AdditiveGP`, `RadialTrend` | 0 | 0 | 0 | 2 | 2 each |
+| `ProductOfExperts`, `Huber`, `Gamma`, `OrderedGaussianIndicator`, `MultivariateEpsilonInsensitive` | 0 | 0 | 0 | 1 | 1 each |
+
+Variables and latents per network: the three case studies have 1, 2 and 1
+variables (Jura, `16-case-study-jura.md`, has two: `Rock`, categorical with
+five latents, and `Elements`, a `Laplace` on seven columns whose leaf is
+`LinearCombination(trend, metal_gp)` sharing the rock's latents, so its
+latents are *not* independent); of the benchmarks' 79 networks 77 have one
+variable and two have two; of the tests' 165, 136 have one and 29 have more.
+`SiteVGP`'s independent variables (this step) are the multi-output
+construction `test_leaves.py` writes, one `BasicGP` a variable; no case study
+uses it.
+
+**What `SiteVGP` still lacks, ranked by use** (files above; the V0 evidence
+is the design record's test of the site mechanism: V0c/e/f one latent with a
+probit, V0b/d the other likelihoods of one component, V0g a second layer):
+
+1. *Categorical and compositional variables*
+   (`CategoricalGaussianIndicator`, `HierarchicalGaussianIndicator`,
+   `CategoryMapIndicator`, `OrderedGaussianIndicator`, `CensoredSimplex`;
+   39 files with categorical data, 23 + 12 + 6 for the likelihoods, both
+   case studies that have a categorical variable). One likelihood on several
+   latents: the sites become `[n_data, L]`, a block-diagonal precision per
+   datum, and a datum's local marginals are taken per latent with the
+   likelihood's joint expectation over them (mean-field in the latents).
+   V0 evidence: none (plan 14.2).
+2. *`GPWalk` and `SelectInput`* (30 and 14 files; both Walker Lake and the
+   folded vein). A node that moves the coordinates by a field read again at
+   each step: the neighbourhood is no longer a neighbourhood in the root's
+   coordinates, and the local law of a stack of three layers is wanted. It
+   needs the third layer and realizations through layers (both refused
+   today). V0 evidence: V0g covers two layers only.
+3. *`Concatenate` and layers beyond the V3 pair* (36 files; `Add`, `Scale`,
+   `Multiply`, `Bias`, `Exponentiation` 10 + 8 + 7 + 4 + 2): operations on
+   latents of one location, local like the rest; each is a node on the
+   neighbourhood's moments, and an expected kernel is wanted wherever one
+   feeds a GP. V0 evidence: none, except `Concatenate(root, inner)`.
+4. *Several columns of one continuous variable and correlated latents*
+   (`MultivariateGaussian` 13, `Linear` 16, `LinearCombination` 8, `Laplace`
+   on seven columns in Jura): `SiteGP(size > 1)`, sites `[n_data, L]`,
+   plus, for correlation, a node that mixes latents per location
+   (mean-field is wrong across a mixing). V0 evidence: none.
+5. *Data kinds*: block support (24 files; the block of `NearestGP` is built
+   and `SiteVGP` predicts blocks, but data on blocks are refused), censored
+   data (22; left out now), uncertain inputs and `GaussianInput` (18, 9; a
+   covariance of the input in the neighbourhood, close to what a second
+   layer does), directional data (8; a gradient site, a derivative of the
+   kernel). V0 evidence: none.
+6. *The mixtures and the rest* (`GaussianMixture`, `LikelihoodMixture`,
+   `Mixture`, `MultiStructureGP`, `UncertainInputGP`, `AdditiveGP`,
+   `RadialTrend`, `ProductOfExperts`, 1 to 5 files each) and the single
+   likelihoods `Gamma`, `MultivariateEpsilonInsensitive`: a likelihood of one
+   component but not in `SiteVGP._LIKELIHOODS` (`Gamma`) needs its
+   derivatives in `latent.sites.site_targets`; the others are items 3 and 4.
+
+Of the rest of what `SiteVGP` lacks, the ranking leaves out what is not a
+feature of the network: tiles through layers, `cross_validate` and
+`open(path, data=...)`.
 
 ## 4. Where it attaches: A, built
 
@@ -1083,15 +1344,19 @@ scores or memory at equal time), then B's site machinery if it pays.
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
   `_support_weights`.
 - `_TILE_REACH` is one value from one 3-D case.
-- Several variables, deep networks, sample support, and a trend or
+- Deep networks, sample support, and a trend or
   directional data in `NearestGP` (`GP` has them). `SiteVGP` has a second
   layer since step V3 (not done: realizations through the layers, tiles, a
   search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
-  parent's hyperparameters trained through the child, the second moment of an
-  uncertain input). `SiteVGP` has, since step
+  parent's hyperparameters trained through the child, a site fixed point that
+  is the variational optimum with the second moment: Gate 3 stays at 0.07 to
+  0.12 sd). `SiteVGP` has, since step
   V2, the probit, Laplace, Huber, epsilon-insensitive and Student-t
-  likelihoods of one component; several variables or latents, categories,
-  joint draws and several latents are step V4 of the plan, and a
+  likelihoods of one component, and, since step V4a, several variables of
+  independent latents and the second moment of a second layer's input;
+  correlated latents, categories, joint draws and several latents of one
+  variable are later parts of step V4 (ranked in "What the case studies
+  use"), and a
   trained sill beyond the Bernoulli's slope, a range prior, `train_svi`,
   the likelihood parameters of the kinked likelihoods, the Student-t's
   parameters, `cross_validate` and `open(path, data=...)` are not there

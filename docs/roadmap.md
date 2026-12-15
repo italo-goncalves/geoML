@@ -1019,8 +1019,14 @@ approximation in blocks. The assessment:
   neighbourhood; the Gaussian-kernel child at N = 1024 is 0.011 sd from the
   dense reference, so the Gaussian kernel is served in a second layer
   (`docs/subset-conditioning.md`, "A second layer").
+  Step V4a built on 2026-12-15, same branch: the second moment of the
+  uncertain input in a second layer's variance, as `VGPNetwork` takes it by
+  default, and several variables of independent latents on `SiteVGP`
+  (`docs/subset-conditioning.md`, "What the case studies use" for what is
+  next).
   Not done, so the entry stays open: block support and tiles
-  in `GP`; `dispersion` without realizations; several variables and latents
+  in `GP`; `dispersion` without realizations; several latents of one
+  variable, correlated latents
   and the categorical and joint-draw likelihoods (the entry's "model change"
   for `VGPNetwork`, option B of the record; step V4 of the plan, on
   `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with

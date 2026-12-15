@@ -996,3 +996,229 @@ def test_a_student_t_prediction_holds_the_sites_it_cannot_factorize():
     assert np.isfinite(variable.latent_mean.values.to_numpy()).all()
     assert np.isfinite(variable.latent_variance.values.to_numpy()).all()
     assert any("cannot be factorized" in str(w.message) for w in caught)
+
+
+# --------------------------------------------------------------------------- #
+# several variables, each with a latent of its own (step V4a)
+# --------------------------------------------------------------------------- #
+_SEVERAL = "ABC"
+
+
+def _several_data(gaps=True, n=60):
+    """Three variables on 60 points: a continuous one, a continuous one with
+    every fifth value missing (Laplace) and a binary one with every seventh
+    from the second missing."""
+    rs = np.random.default_rng(1)
+    x = rs.uniform(0, 3, (n, 2))
+    f = np.sin(2 * x[:, 0]) + np.cos(1.5 * x[:, 1])
+    a = f + 0.1 * rs.normal(size=n)
+    b = 0.8 * f + 0.2 * rs.laplace(size=n)
+    c = np.where(f + 0.3 * rs.normal(size=n) > 0, "pos", "neg").astype(object)
+    if gaps:
+        b[::5] = np.nan
+        c[1::7] = np.nan
+    data = geoml.data.PointData(
+        pd.DataFrame({"X": x[:, 0], "Y": x[:, 1]}), ["X", "Y"])
+    data.add_continuous_variable("A", a)
+    data.add_continuous_variable("B", b)
+    data.add_binary_variable("C", labels=("pos", "neg"), measurements=c)
+    return data
+
+
+def _several_likelihoods():
+    bernoulli = lk.Bernoulli()
+    bernoulli.parameters["shift"].fix()
+    bernoulli.parameters["slope"].fix()
+    return {"A": lk.Gaussian(), "B": lk.Laplace(), "C": bernoulli}
+
+
+def _several_leaf(root, free=False):
+    leaf = sites.SiteGP(root, kernel=kr.Matern32(), isotropic=True,
+                        fix_range=not free)
+    leaf.parameters["ranges"].set_value(np.full([1, 1, 1], 0.8))
+    return leaf
+
+
+def _several_options(index):
+    """Variable `v` of a model of several takes the seed `options.seed + v`:
+    the options of the single-variable model of variable `v` have it."""
+    geoml.set_seed(100)
+    options = md.GPOptions(verbose=False)
+    options.seed += index
+    return options
+
+
+def _several_model(data, names=_SEVERAL, free=False):
+    geoml.set_seed(3)
+    root = sites.SiteInput(data)
+    likelihoods = _several_likelihoods()
+    return sm.SiteVGP(
+        data, {name: likelihoods[name] for name in names},
+        latent_network=[_several_leaf(root, free) for _ in names],
+        n_near=12, n_near_predict=14, options=_several_options(0))
+
+
+def _single_model(data, name, free=False):
+    geoml.set_seed(3)
+    return sm.SiteVGP(
+        data, {name: _several_likelihoods()[name]},
+        latent_network=_several_leaf(sites.SiteInput(data), free),
+        n_near=12, n_near_predict=14,
+        options=_several_options(_SEVERAL.index(name)))
+
+
+def _fields(variable):
+    out = {}
+    for name in ("latent_mean", "latent_variance", "prediction",
+                 "noise_variance", "unconditioned", "dispersion",
+                 "probability", "simulations"):
+        value = getattr(variable, name, None)
+        if value is not None:
+            value = value.values if hasattr(value, "values") else value
+            out[name] = np.asarray(value.to_numpy(), dtype=float)
+    return out
+
+
+def _predict_several(model, n_sim=4):
+    frame = pd.DataFrame({"X": np.r_[0.4, 1.1, 2.2, 1.5],
+                          "Y": np.r_[0.3, 2.0, 1.1, 1.1]})
+    where = geoml.data.PointData(frame, ["X", "Y"])
+    model.predict(where, n_sim=n_sim)
+    return where
+
+
+def test_several_variables_are_the_separate_models_bit_for_bit():
+    """Gate (a), with heterotopic rows (gate b): the sites, every field
+    `predict` writes and the realizations of three variables (Gaussian,
+    Laplace and probit, two of them with rows missing) equal those of three
+    models of one variable on the same data, to the last bit. Variable `v`
+    draws its realizations from the seed `options.seed + v`."""
+    data = _several_data()
+    model = _several_model(data)
+    assert [m._n_data for m in model.models] == [60, 48, 51]
+    assert model.models[0].likelihoods[0].parameters["noise"] \
+        is model.likelihoods[0].parameters["noise"]
+    singles = [_single_model(data, name) for name in _SEVERAL]
+    model.train_sites(max_sweeps=300)
+    sited = model.sites()
+    assert list(sited) == ["B", "C"]      # the Gaussian variable has none
+    for single, name in zip(singles, _SEVERAL):
+        if single._has_sites:
+            single.train_sites(max_sweeps=300)
+            for got, want in zip(sited[name], single.sites()):
+                assert np.array_equal(got, want), name
+    answer = _predict_several(model)
+    for single, name in zip(singles, _SEVERAL):
+        want = _fields(_predict_several(single).variables[name])
+        got = _fields(answer.variables[name])
+        assert got.keys() == want.keys() and "simulations" in got
+        for key in got:
+            assert np.array_equal(got[key], want[key], equal_nan=True), \
+                (name, key)
+    assert [m.options.seed - model.options.seed for m in model.models] \
+        == [0, 1, 2]
+
+
+def test_the_objective_of_several_variables_is_the_sum_of_theirs():
+    data = _several_data()
+    model = _several_model(data, free=True)
+    model.train_sites(max_sweeps=300)
+    free, seen = [], set()
+    for member in model.models:
+        for parameter in (member._site_parameters() if member._has_sites
+                          else member._all_parameters):
+            if id(parameter) not in seen and not parameter.fixed:
+                seen.add(id(parameter))
+                free.append(parameter)
+    variables, negative = model._joint_objective(free)
+    value = -negative(np.concatenate(
+        [v.numpy().ravel() for v in variables]))[0]
+    total = 0.0
+    for member in model.models:
+        member._refresh_neighbourhoods()
+        if member._has_sites:
+            member._refresh_site_neighbours()
+            terms = member._objective_function(
+                [p.variable for p in free])
+            total += float(terms(tf.constant(
+                np.arange(member._n_data), tf.int64))[0])
+        else:
+            total += float(member.log_likelihood())
+    assert abs(value - total) <= 1e-9 * abs(total)
+
+
+def test_several_variables_train_together():
+    data = _several_data()
+    model = _several_model(data, free=True)
+    model.train_full(max_iter=3)
+    log = model.training_log
+    assert len(log) == 3 and np.isfinite(log).all() and log[-1] >= log[0]
+    for member in model.models:
+        if member._has_sites:
+            assert member.site_log[-1] < 1e-3
+    # Gaussian variables only: Adam on the sum of their likelihoods
+    geoml.set_seed(3)
+    root = sites.SiteInput(data)
+    gaussian = sm.SiteVGP(
+        data, {"A": lk.Gaussian(), "B": lk.Gaussian()},
+        latent_network=[_several_leaf(root, True) for _ in "AB"],
+        n_near=12, options=_several_options(0))
+    gaussian.train_full(max_iter=20, batch_size=30)
+    assert len(gaussian.training_log) == 20
+    assert gaussian.training_log[-1] > gaussian.training_log[0]
+    assert not gaussian._has_sites
+
+
+def test_several_variables_are_saved_and_opened():
+    """Gate (c): the parameters, the sites of the variables that have them,
+    and every field of a prediction come back."""
+    data = _several_data()
+    model = _several_model(data, free=True)
+    model.train_full(max_iter=2)
+    before = _predict_several(model)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model")
+        model.save(path)
+        opened = md._GPModel.open(path)
+        assert type(opened) is sm.SiteVGP and len(opened.models) == 3
+        for a, b in zip(model.sites().values(), opened.sites().values()):
+            assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+        after = _predict_several(opened)
+        for name in _SEVERAL:
+            want, got = _fields(before.variables[name]), \
+                _fields(after.variables[name])
+            for key in want:
+                assert np.nanmax(np.abs(want[key] - got[key]),
+                                 initial=0.0) <= 1e-9, (name, key)
+
+
+def test_what_several_variables_refuse():
+    data = _several_data()
+    root = sites.SiteInput(data)
+    likelihoods = _several_likelihoods()
+    make = lambda leaves, names=_SEVERAL: sm.SiteVGP(
+        data, {name: likelihoods[name] for name in names},
+        latent_network=leaves, options=md.GPOptions(verbose=False))
+    # one leaf, not three
+    _raises(ValueError, lambda: make(_several_leaf(root)), "independent")
+    # a leaf given twice
+    leaf = _several_leaf(root)
+    _raises(ValueError, lambda: make([leaf, leaf, _several_leaf(root)]),
+            "twice")
+    # leaves of two roots
+    _raises(ValueError, lambda: make(
+        [_several_leaf(root), _several_leaf(root),
+         _several_leaf(sites.SiteInput(data))]), "one SiteInput")
+    # the second layer is still recognised by its structure, with two
+    # variables whose leaves are not a parent and its child
+    inner = sites.SiteGP(root)
+    child = sites.SiteGP(latent.Concatenate(root, inner))
+    two = sm.SiteVGP(data, {"A": lk.Gaussian(),
+                            "C": _several_likelihoods()["C"]},
+                     latent_network=[inner, child],
+                     options=md.GPOptions(verbose=False))
+    assert two.parent_model is not None and two.models is None
+    # the inherited entry points name the right one
+    several = _several_model(data, free=True)
+    _raises(NotImplementedError, lambda: several.train(1), "train_full")
+    _raises(NotImplementedError, several.log_likelihood, "models")

@@ -25,6 +25,7 @@ __all__ = ["SiteVGP"]
 
 from collections.abc import Sequence
 
+import copy as _copy
 import warnings as _warnings
 
 import numpy as _np
@@ -37,6 +38,7 @@ import geoml.latent.nearest as _nearest
 import geoml.latent.network as _network
 import geoml.latent.sites as _sites
 import geoml.likelihood as _lk
+import geoml.math.tf as _tftools
 import geoml.models as _models
 from geoml.data import neighbours as _neighbours
 
@@ -90,11 +92,29 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     `RationalQuadratic` as mixtures of Gaussians). The parent is trained
     first, by `train_parent`, and held: `train_sites` and `train_full` then
     fit the child's sites and its own parameters, the field's ranges and the
-    Bernoulli's `slope` and `shift`, the parent's law fixed. It is a closure
-    of the expected kernel, not a bound: it leaves out the second moment of
-    the child's output at an uncertain input, which `VGPNetwork` includes.
+    Bernoulli's `slope` and `shift`, the parent's law fixed. The child's
+    variance at a location takes the second moment of the uncertain input
+    as `VGPNetwork` does with its default `deep_moments` (the `"hinge"`
+    form, computed by the network's own `BasicGP._deep_moments`); the
+    option itself is not read. The sites' fixed point is not the network's
+    variational optimum, which the design record measures.
     `predict` writes the child's variable only, with `n_sim` zero, a
     neighbourhood to each row or block and no tiles or search ellipsoid.
+
+    **Several variables.** Variables with a latent each, on the shared root:
+    `variables={"A": likelihood, "B": likelihood, ...}` and `latent_network`
+    the list of their `SiteGP` leaves, each on the one `SiteInput`, as
+    `VGPNetwork`'s several leaves are written. Each variable has the sites,
+    the neighbourhoods and the data rows (a row with no value of it has no
+    site for it) of a model of that variable alone, held in `models`, one
+    `SiteVGP` of one variable each; the model trains them together (the sum
+    of their objectives; a parameter two of them share, the root's
+    transform, feels both) and `predict` writes the fields of each. A
+    Gaussian variable has no sites. Variable `v` (from zero) takes the seed
+    `options.seed + v` for its realizations and batches. A model of two
+    variables is a second layer where one leaf is the child on
+    `Concatenate(root, inner)` and the other is `inner`, and of independent
+    variables otherwise; correlated latents are not built.
 
     Parameters
     ----------
@@ -104,7 +124,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     variables
         The name of the variable to model, or a mapping from it to its
         likelihood, in which case `likelihoods` is left out. One variable,
-        or two in a second layer, the parent's and the child's.
+        or two in a second layer, the parent's and the child's, or several
+        of independent latents.
     likelihoods
         The variable's `geoml.likelihood.Gaussian` (with its warping), or
         a `Bernoulli`, `Laplace`, `Huber`, `EpsilonInsensitive` or
@@ -118,7 +139,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         The Gaussian kernel is not served by neighbourhoods. For a second
         layer, the list of the two leaves, the parent's and the child's, one
         per likelihood and in the same order (the child's kernel is then one
-        of those with an expected kernel).
+        of those with an expected kernel). For independent variables, the
+        list of their leaves, in the order of the variables, each directly
+        on the one `SiteInput`.
     directional_data
         Not supported yet; must be left out.
     options
@@ -229,6 +252,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     # layer's: its arrays are the expected kernel's, one per kernel
     # component and input dimension, and the parent's solve
     _DEEP_COST = 8
+    # the one-variable models of a model of several variables; None of one
+    models = None
 
     def __init__(self, data: "_data.PointData",
                  variables: "str | Sequence[str] | dict",
@@ -270,16 +295,21 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "%d variable(s) but %d likelihood(s); each variable takes "
                 "exactly one" % (len(names), len(likelihoods)))
         given = list(likelihoods)
+        if len(names) > 1 and self._independent(latent_network, len(names)):
+            self._init_several(data, names, given, latent_network, options,
+                               n_near, n_near_predict, search)
+            return
         parent_model = None
         if len(names) == 2:
             parent_model, names, likelihoods, latent_network = \
                 self._two_layers(data, names, likelihoods, latent_network,
                                  options, n_near, n_near_predict, search)
         if len(names) != 1:
-            raise NotImplementedError(
-                "SiteVGP models one variable, or two in a second layer, "
-                "until step V4 of docs/subset-conditioning.md, got %d"
-                % len(names))
+            raise ValueError(
+                "%d variables are independent variables, which take a list "
+                "of %d SiteGP leaves on one SiteInput, one to each variable "
+                "and each reading the SiteInput directly" % (
+                    len(names), len(names)))
         variable, likelihood = names[0], likelihoods[0]
         if type(likelihood) not in self._LIKELIHOODS \
                 or likelihood.size != 1:
@@ -432,10 +462,258 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "RationalQuadratic; got %s" % type(leaf.kernel).__name__)
 
     # ------------------------------------------------------------------ #
+    # several variables, each with a latent of its own
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _independent(leaves, n):
+        """Whether `leaves` are the several variables of independent
+        latents: one `SiteGP` each, none of them reading another (a second
+        layer's child reads its parent, and is built by `_two_layers`)."""
+        return isinstance(leaves, (list, tuple)) and len(leaves) == n \
+            and all(isinstance(leaf, _sites.SiteGP) and not leaf.deep
+                    for leaf in leaves)
+
+    def _init_several(self, data, names, likelihoods, leaves, options,
+                      n_near, n_near_predict, search):
+        """Builds the model of several variables as one `SiteVGP` of one
+        variable each, in the order given. Each reads its own rows (a row
+        with no value of a variable has no site for it), has its own
+        neighbourhoods and, with a likelihood that is not Gaussian, its own
+        sites. The tree and likelihoods are registered here as `VGPNetwork`
+        does, the tree first, so that the shared root and its transform are
+        one set of parameters."""
+        if len(set(names)) != len(names):
+            raise ValueError("a variable is named twice: %s" % ", ".join(
+                name for name in set(names) if names.count(name) > 1))
+        if len({id(leaf) for leaf in leaves}) != len(leaves):
+            raise ValueError("each variable takes a SiteGP of its own, and "
+                             "a leaf is given twice")
+        if len({id(leaf.root) for leaf in leaves}) != 1:
+            raise ValueError("the leaves of several variables read one "
+                             "SiteInput, and they read %d" % len(
+                                 {id(leaf.root) for leaf in leaves}))
+        super().__init__(options=options)
+        self.data = data
+        self.variables = list(names)
+        self.likelihoods = list(likelihoods)
+        self.leaves = list(leaves)
+        self.parent_model = None
+        self.n_near = int(n_near)
+        self.n_near_predict = int(n_near_predict)
+        for leaf in self.leaves:
+            self._register(leaf)
+        for likelihood in self.likelihoods:
+            self._register(likelihood)
+        self.training_log = []
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
+            amsgrad=True
+        )
+        # variable `v` draws its realizations and its batches from the seed
+        # `options.seed + v`: the first variable's are a one-variable
+        # model's, and the others' are streams of their own
+        self.models = []
+        for v, (name, likelihood, leaf) in enumerate(
+                zip(names, likelihoods, leaves)):
+            member = _copy.copy(self.options)
+            member.seed = self.options.seed + v
+            self.models.append(SiteVGP(
+                data, {name: likelihood}, latent_network=leaf,
+                options=member, n_near=n_near,
+                n_near_predict=n_near_predict, search=search))
+        self.search = search
+
+    def _sited(self):
+        """The one-variable models that have sites."""
+        return [m for m in self.models if m._has_sites]
+
+    def train(self, *args, **kwargs):
+        if self.models:
+            raise NotImplementedError(
+                "a model of several variables is trained by `train_full` "
+                "(or `train_sites` for the sites); each variable's own "
+                "model is in `models`")
+        return super().train(*args, **kwargs)
+
+    def log_likelihood(self, *args, **kwargs):
+        if self.models:
+            raise NotImplementedError(
+                "a model of several variables has no single log "
+                "likelihood to evaluate: ask each of `models`")
+        return super().log_likelihood(*args, **kwargs)
+
+    def _joint_objective(self, free):
+        """The training objective of a model of several variables over the
+        parameters `free`, and its gradient, as a function of their values
+        in one vector (`_m_step`'s): the sum over the variables of rule S's
+        terms for those with sites, and of the nearest-neighbour log
+        likelihood for the Gaussian ones. A parameter a variable does not
+        read has no gradient from it. Returns `(variables, function)`, the
+        function giving the negative objective and its gradient."""
+        variables = [p.variable for p in free]
+        sizes = [int(_np.prod(v.shape)) for v in variables]
+        parts = []
+        for member in self.models:
+            member._refresh_neighbourhoods()
+            if member._has_sites:
+                member._refresh_site_neighbours()
+                if member._fitted_at is not None:
+                    member._fitted_at.assign(_tf.stack([
+                        member.likelihoods[0].parameters["slope"].get_value(),
+                        member.likelihoods[0].parameters["shift"].get_value()
+                    ]))
+                parts.append((member._site_rows(), member._n_data,
+                              member._objective_function(variables)))
+            else:
+                parts.append((max(1, member._BLOCK // int(
+                    member._earlier.shape[1]) ** 2), member._n_data,
+                    member._log_likelihood_terms(variables)))
+
+        def assign(x):
+            for variable, piece in zip(variables, _np.split(
+                    x, _np.cumsum(sizes)[:-1])):
+                variable.assign(piece.reshape(variable.shape))
+
+        def negative(x):
+            assign(x)
+            total, grad = 0.0, [_np.zeros(n) for n in sizes]
+            for step, n_data, terms in parts:
+                for first in range(0, n_data, step):
+                    value, grads = terms(_tf.range(
+                        first, min(first + step, n_data), dtype=_tf.int64))
+                    total += float(value)
+                    grad = [a + g.numpy().ravel()
+                            for a, g in zip(grad, grads)]
+            return -total, -_np.concatenate(grad)
+        return variables, negative
+
+    def _several_m_step(self, max_iter):
+        """`_m_step` of a model of several variables: L-BFGS-B over the free
+        parameters of every variable together, the sites held. Returns the
+        objective at the end."""
+        free, seen = [], set()
+        for member in self.models:
+            for parameter in (member._site_parameters() if member._has_sites
+                              else member._all_parameters):
+                if id(parameter) not in seen and not parameter.fixed:
+                    seen.add(id(parameter))
+                    free.append(parameter)
+        if not free:
+            return None
+        variables, negative = self._joint_objective(free)
+        start = _np.concatenate([v.numpy().ravel() for v in variables])
+        low = _np.concatenate([p.min_transformed.numpy().ravel()
+                               for p in free])
+        high = _np.concatenate([p.max_transformed.numpy().ravel()
+                                for p in free])
+        result = _optimize.minimize(
+            negative, start, jac=True, method="L-BFGS-B",
+            bounds=list(zip(low, high)), options={"maxiter": int(max_iter)})
+        negative(result.x)
+        for parameter in free:
+            parameter.refresh()
+        return -float(result.fun)
+
+    def _several_adam(self, max_iter, batch_size):
+        """`NearestGP.train` of a model of several Gaussian variables: Adam
+        on the sum of their nearest-neighbour log likelihoods, over the
+        parameters of all of them. Each variable draws its batches from its
+        own seed."""
+        for member in self.models:
+            if batch_size is not None and int(batch_size) < 1:
+                raise ValueError("batch_size must be at least 1, got %r"
+                                 % (batch_size,))
+            member._refresh_neighbourhoods()
+        free = []
+        for parameter in self._all_parameters:
+            if not parameter.fixed:
+                free.append(parameter.variable)
+        sizes = [member._n_data if batch_size is None
+                 else min(int(batch_size), member._n_data)
+                 for member in self.models]
+        for i in range(max_iter):
+            rows = []
+            for member, size in zip(self.models, sizes):
+                if size == member._n_data:
+                    rows.append(_tf.range(size, dtype=_tf.int64))
+                else:
+                    rng = _np.random.Generator(_np.random.Philox(
+                        [member.options.seed, len(self.training_log)]))
+                    rows.append(_tf.constant(rng.choice(
+                        member._n_data, size, replace=False), _tf.int64))
+            seen = []
+
+            def loss():
+                seen.append(_tf.add_n([
+                    member._log_likelihood(r, self.options.jitter)
+                    for member, r in zip(self.models, rows)]))
+                return - seen[-1]
+            _tftools.training_step(self.optimizer, loss, free)
+            for parameter in self._all_parameters:
+                parameter.refresh()
+            self.training_log.append(float(seen[-1].numpy()))
+            if self.options.verbose:
+                print("\rIteration %s | Log-likelihood: %s" % (
+                    str(i + 1), str(self.training_log[-1])), end="")
+        if self.options.verbose:
+            print("\n")
+
+    def _several_train_full(self, max_iter, batch_size, sweeps,
+                            m_step_iterations):
+        """`train_full` of a model of several variables. With every
+        likelihood Gaussian, Adam on the sum of the variables'
+        nearest-neighbour log likelihoods. Otherwise cycles of site sweeps
+        for the variables that have sites and one M-step over all the
+        variables together: the objective is the sum of theirs, rule S's for
+        a variable with sites and the nearest-neighbour log likelihood for a
+        Gaussian one, and a parameter two variables share (the root's
+        transform) feels both."""
+        sited = self._sited()
+        if not sited:
+            if sweeps is not None or m_step_iterations is not None:
+                raise ValueError("sweeps and m_step_iterations are for a "
+                                 "likelihood with sites; a Gaussian one has "
+                                 "none")
+            self._several_adam(1000 if max_iter is None else max_iter,
+                               batch_size)
+            return
+        if batch_size is not None:
+            raise ValueError("the M-step of a likelihood with sites is full "
+                             "batch: batch_size must be left out")
+        for member in sited:
+            if type(member.likelihoods[0]) is _lk.StudentT:
+                raise NotImplementedError(
+                    "the parameters of a Student-t likelihood are not "
+                    "trained (negative site precisions leave rule S without "
+                    "its pseudo-observations): fix them and use "
+                    "`train_sites`")
+        for _ in range(self._CYCLES if max_iter is None else int(max_iter)):
+            self.train_sites(self._SWEEPS if sweeps is None else sweeps)
+            value = self._several_m_step(
+                self._M_STEP_ITERATIONS if m_step_iterations is None
+                else m_step_iterations)
+            if value is not None:
+                self.training_log.append(value)
+            if self.options.verbose:
+                print("\rCycle | Objective: %s" % str(value), end="")
+        if self.options.verbose:
+            print("\n")
+        for member in sited:
+            if not member.train_sites(150):
+                _warnings.warn(
+                    "the sites of %r have not converged (largest change "
+                    "%.2e in the last sweep): the likelihood may be too "
+                    "sharp for the damped iteration; see `site_log` of its "
+                    "model in `models`" % (member.variable,
+                                           member.site_log[-1]))
+
+    # ------------------------------------------------------------------ #
     # sites
     # ------------------------------------------------------------------ #
     @property
     def _has_sites(self):
+        if self.models is not None:
+            return any(m._has_sites for m in self.models)
         return type(self.likelihoods[0]) is not _lk.Gaussian
 
     @property
@@ -482,21 +760,41 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
 
     # the saved state: None for a model with no sites, which `persistence`
     # leaves out
+    # (several variables: the sites of the variables that have them, one
+    # after the other in the order of the variables)
     @property
     def _saved_lam(self):
+        if self.models is not None:
+            return self._saved_sites("_saved_lam")
         return None if self._lam is None else self._lam.numpy()
 
     @_saved_lam.setter
     def _saved_lam(self, value):
-        self._lam.assign(_np.asarray(value, dtype=float))
+        self._set_saved_sites("_saved_lam", value)
 
     @property
     def _saved_eta(self):
+        if self.models is not None:
+            return self._saved_sites("_saved_eta")
         return None if self._eta is None else self._eta.numpy()
 
     @_saved_eta.setter
     def _saved_eta(self, value):
-        self._eta.assign(_np.asarray(value, dtype=float))
+        self._set_saved_sites("_saved_eta", value)
+
+    def _saved_sites(self, name):
+        pieces = [getattr(m, name) for m in self._sited()]
+        return _np.concatenate(pieces) if pieces else None
+
+    def _set_saved_sites(self, name, value):
+        value = _np.asarray(value, dtype=float)
+        if self.models is None:
+            (self._lam if name == "_saved_lam" else self._eta).assign(value)
+            return
+        first = 0
+        for member in self._sited():
+            setattr(member, name, value[first:first + member._n_data])
+            first += member._n_data
 
     def sites(self):
         """
@@ -512,7 +810,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             Two `[n_data]` arrays, the precision `lambda` and the natural
             mean `eta` of each datum's site, in the order of the data that
             have a value; the pseudo-observation of a datum is
-            `eta / lambda`, of noise `1 / lambda`.
+            `eta / lambda`, of noise `1 / lambda`. With several variables, a
+            dictionary from each variable that has sites to its pair.
 
         Raises
         ------
@@ -521,6 +820,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         """
         if not self._has_sites:
             raise ValueError("a Gaussian likelihood has no sites")
+        if self.models is not None:
+            return {m.variable: m.sites() for m in self._sited()}
         return self._lam.numpy(), self._eta.numpy()
 
     def _refresh_site_neighbours(self):
@@ -604,12 +905,13 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 :, :self.leaves[0].root.size]
             / self.parent_model.leaves[0].parameters["ranges"].get_value()[0])
 
-    def _deep_gram(self, x_points, g_index):
-        """The child's expected kernel `[b, q, q]` at the locations
-        `x_points` `[b, q, d]` (in the child's ranges) over the parent's
-        joint law there, from a fresh solve of the parent on its sites
-        `g_index` `[b, g]` (indices into the parent's data; `n` marks an
-        empty place). The law is held fixed: no gradient goes through it."""
+    def _deep_law(self, x_points, g_index):
+        """The parent's joint law at the locations `x_points` `[b, q, d]`
+        (in the child's ranges), from a fresh solve of the parent on its
+        sites `g_index` `[b, g]` (indices into the parent's data; `n` marks
+        an empty place): the mean `[b, q]` and covariance `[b, q, q]` in the
+        child's ranges of the parent's output. Held fixed: no gradient goes
+        through the law."""
         parent = self.parent_model
         x_sites, lam, eta = self._parent_arrays()
         present = g_index < parent._n_data
@@ -619,20 +921,28 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             _tf.gather(x_sites, safe), _tf.gather(lam, safe),
             _tf.gather(eta, safe), present, 1.0, self.options.jitter)
         scale = self.leaves[0].parent_range()
-        return _sites.expected_gram(
-            self._kernel, x_points, _tf.stop_gradient(mean) / scale,
-            _tf.stop_gradient(cov) / scale ** 2)
+        return (_tf.stop_gradient(mean) / scale,
+                _tf.stop_gradient(cov) / scale ** 2)
+
+    def _deep_gram(self, x_points, g_index):
+        """The child's expected kernel `[b, q, q]` at the locations
+        `x_points` `[b, q, d]` (in the child's ranges) over the parent's
+        joint law there (`_deep_law`)."""
+        mean, cov = self._deep_law(x_points, g_index)
+        return _sites.expected_gram(self._kernel, x_points, mean, cov)
 
     def _deep_moments(self, x_rows, x_near, present, lam_near, eta_near,
                       g_index):
         """`site_moments` of a second layer's child: the mean and variance
         `[b, m]` at the rows `x_rows` `[b, m, d]` from their neighbours (in
         the child's ranges), under the expected kernel over the parent's law
-        on the rows and the neighbours together."""
-        gram = self._deep_gram(_tf.concat([x_rows, x_near], axis=1), g_index)
-        return _sites.gram_row_moments(
-            gram, int(x_rows.shape[1]), present, lam_near, eta_near,
-            self.options.jitter)
+        on the rows and the neighbours together, and the second moment of
+        the kernel's uncertain input (`second_moment_rows`)."""
+        x_points = _tf.concat([x_rows, x_near], axis=1)
+        mean, cov = self._deep_law(x_points, g_index)
+        return _sites.second_moment_rows(
+            self._kernel, x_points, mean, cov, int(x_rows.shape[1]),
+            present, lam_near, eta_near, self.options.jitter)
 
     def _marginals(self, rows, lam=None, eta=None):
         """The local marginals `(m, v)` `[b]` of the data `rows`, each from
@@ -759,6 +1069,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         if not self._has_sites:
             raise ValueError("a Gaussian likelihood has no sites: the model "
                              "is trained by `train_full`")
+        if self.models is not None:
+            return all([m.train_sites(max_sweeps, batch_size, tolerance)
+                        for m in self._sited()])
         if batch_size is not None and int(batch_size) < 1:
             raise ValueError("batch_size must be at least 1, got %r"
                              % (batch_size,))
@@ -829,6 +1142,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         """
         if not self._has_sites:
             raise ValueError("a Gaussian likelihood has no sites")
+        if self.models is not None:
+            return all([m.refit_sites(max_sweeps, batch_size, tolerance)
+                        for m in self._sited()])
         self._lam.assign(_tf.zeros([self._n_data], _tf.float64))
         self._eta.assign(_tf.zeros([self._n_data], _tf.float64))
         return self.train_sites(max_sweeps, batch_size, tolerance)
@@ -926,6 +1242,27 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         cached[key] = terms
         return terms
 
+    def _log_likelihood_terms(self, variables):
+        """A traced function of a batch of rows that returns their share of
+        the nearest-neighbour log likelihood (a Gaussian variable's) and its
+        gradient in `variables`: what `_objective_function` is for a
+        variable with sites. Kept by the variables it differentiates."""
+        key = tuple(id(v) for v in variables)
+        cached = self.__dict__.setdefault("_likelihood_terms", {})
+        if key in cached:
+            return cached[key]
+
+        @_tf.function
+        def terms(rows):
+            with _tf.GradientTape() as tape:
+                total = self._log_likelihood(rows, self.options.jitter) \
+                    * (_tf.cast(_tf.size(rows), _tf.float64) / self._n_data)
+            return total, tape.gradient(
+                total, variables,
+                unconnected_gradients=_tf.UnconnectedGradients.ZERO)
+        cached[key] = terms
+        return terms
+
     def _m_step(self, max_iter):
         """Maximise rule S's objective over the free parameters by
         L-BFGS-B with the autodiff gradient, at most `max_iter` iterations
@@ -975,6 +1312,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         return -float(result.fun)
 
     def __repr__(self):
+        if self.models is not None:
+            return "Site Gaussian process model of %d variables\n\n%s" % (
+                len(self.models), "\n\n".join(
+                    repr(m).split("\n\n", 1)[1] for m in self.models))
         s = "Site Gaussian process model\n\n"
         s += "Variable: %s (%s)\n" % (
             self.variable, type(self.likelihoods[0]).__name__)
@@ -996,6 +1337,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     @property
     def latent_network(self):
         """The tree's single leaf."""
+        if len(self.leaves) > 1:
+            raise AttributeError(
+                "this model has %d leaves, one per variable; read `leaves`"
+                % len(self.leaves))
         return self.leaves[0]
 
     def set_learning_rate(self, rate):
@@ -1038,8 +1383,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         Returns
         -------
         float
-            The radius, in ranges.
+            The radius, in ranges; with several variables a dictionary from
+            each to its own.
         """
+        if self.models is not None:
+            return {m.variable: m.neighbour_radius(n_near)
+                    for m in self.models}
         return _sites.neighbour_radius(
             self._transform(self._x).numpy(),
             self.n_near if n_near is None else n_near)
@@ -1155,6 +1504,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         NotImplementedError
             For a Student-t likelihood.
         """
+        if self.models is not None:
+            self._several_train_full(max_iter, batch_size, sweeps,
+                                     m_step_iterations)
+            return
         if not self._has_sites:
             if sweeps is not None or m_step_iterations is not None:
                 raise ValueError("sweeps and m_step_iterations are for a "
@@ -1340,6 +1693,10 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         the search ellipsoid are the shared code's. A continuous variable's
         cut-off shares (`proportions`) are not written.
         """
+        if self.models is not None:
+            for member in self.models:
+                member.predict(newdata, n_sim, n_near, tiles)
+            return
         if self._deep:
             if n_sim:
                 raise NotImplementedError(
