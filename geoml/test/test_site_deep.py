@@ -28,7 +28,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import tensorflow as tf
-from scipy import linalg, special
+from scipy import linalg, optimize, special
 
 import geoml
 import geoml.kernels as kr
@@ -582,6 +582,92 @@ def test_the_second_layer_is_the_vgp_network_with_the_second_moment():
     assert rms_z(reference, answer) <= 0.10
     assert 0.95 <= ratio.min() and ratio.max() <= 1.45
     assert abs(ratio.mean() - 1.0) <= 0.12
+
+
+def _bound(model, sites_):
+    """The bound `n_near = N` makes of rule S's objective, as a function of
+    the sites `sites_` (`lam` then `eta`, `[2 n]`), and its gradient in
+    them: the expected log-likelihood at the second-moment variance, the
+    term that is the expected log of the site at the Gaussian marginal's
+    variance (`gram_row_moments`), the Vecchia term exact. (The package's
+    `_objective_function` takes the second-moment variance in both.)"""
+    n = model._n_data
+    x = tf.constant(sites_)
+    rows = tf.constant(np.arange(n), tf.int64)
+    with tf.GradientTape() as tape:
+        tape.watch(x)
+        lam, eta = x[:n], x[n:]
+        z, noise = eta / lam, 1.0 / lam
+        earlier = tf.gather(model._earlier, rows)
+        present = earlier < n
+        safe = tf.where(present, earlier, 0)
+        width = int(model._earlier.shape[1])
+        x_near = tf.reshape(model._transform(tf.reshape(
+            tf.gather(model._x, safe), [-1, model._x.shape[1]])),
+            [n, width, -1])
+        x_rows = model._transform(model._x)
+        vecchia = tf.reduce_sum(sites.gram_log_density(
+            model._deep_gram(
+                tf.concat([x_rows[:, None, :], x_near], axis=1),
+                tf.gather(model._near_parent, rows)),
+            present, tf.gather(z, safe), tf.gather(noise, safe), z, noise,
+            JITTER))
+        mean, var = model._marginals(rows, lam, eta)
+        near = tf.gather(model._near_sites, rows)
+        there = near < n
+        keep = tf.where(there, near, 0)
+        x_n = tf.reshape(model._transform(tf.reshape(
+            tf.gather(model._x, keep), [-1, model._x.shape[1]])),
+            [n, int(model._near_sites.shape[1]), -1])
+        gram = model._deep_gram(
+            tf.concat([x_rows[:, None, :], x_n], axis=1),
+            tf.gather(model._near_parent, rows))
+        _, gauss = sites.gram_row_moments(
+            gram, 1, there, tf.gather(lam, keep), tf.gather(eta, keep),
+            JITTER)
+        gauss = tf.maximum(gauss[:, 0], 1e-12)
+        total = vecchia + sites.expected_log_lik(
+            model.likelihoods[0], model._y, mean, var) + tf.reduce_sum(
+                0.5 * tf.math.log(2.0 * np.pi / lam)
+                + 0.5 * lam * ((z - mean) ** 2 + gauss))
+    return float(total), tape.gradient(total, x).numpy()
+
+
+def test_the_sweeps_fixed_point_is_not_a_stationary_point_of_the_bound():
+    """Why the second layer's literal gate 3 is not met
+    (`subset-conditioning.md`, "The site fit"): with every datum a neighbour
+    the model's objective is the bound, so a direct ascent over the sites
+    from the sweeps' fixed point finds a higher one, and the sweeps' point
+    has a gradient of the bound that is not zero. The ascent's prediction is
+    the `VGPNetwork`'s (which also guards `_bound`'s moments: a wrong one
+    moves the maximum away from the network's); the sweeps' point is not."""
+    problem = deep_problem("gaussian", 1.0, 60, 0, case=99, n_test=60,
+                           side=1.34)
+    model = deep_model(problem, n_near=60, n_near_predict=60)
+    assert model.train_sites(max_sweeps=800, tolerance=1e-10)
+    model._refresh_neighbourhoods()
+    model._refresh_site_neighbours()
+    start = np.concatenate([model._lam.numpy(), model._eta.numpy()])
+    value, grad = _bound(model, start)
+    assert np.abs(grad).max() >= 0.02
+    before = predict_latent(model, problem["xt"])
+
+    def negative(x):
+        value, grad = _bound(model, x)
+        return -value, -grad
+    result = optimize.minimize(
+        negative, start, jac=True, method="L-BFGS-B",
+        bounds=[(1e-4, 100.0)] * 60 + [(-100.0, 100.0)] * 60,
+        options=dict(maxiter=200, ftol=1e-14, gtol=1e-8))
+    assert -result.fun - value >= 0.1
+    model._lam.assign(result.x[:60])
+    model._eta.assign(result.x[60:])
+    after = predict_latent(model, problem["xt"])
+    assert np.abs(_bound(model, result.x)[1]).max() <= 1e-3
+    assert rms_z(after, before) >= 0.05
+    reference = _vgp_network(problem, True)
+    assert rms_z(reference, after) <= 0.01
+    assert rms_z(reference, before) >= 0.04
 
 
 # --------------------------------------------------------------------------- #

@@ -1,0 +1,33 @@
+Claims of step V4c ("The site fit"), written before the full comparisons of
+docs/benchmarks/site_fit_quality.py were run (2026-12-15). Thresholds are those
+of the task; nothing below was changed after seeing the numbers.
+
+Gates (a candidate fit is adopted as a default only if it meets all of them):
+  G3     two-layer child against VGPNetwork with its defaults (inducing points
+         at all data, parent held, second moment on): N = 60 (fit 24 / predict
+         40), N = 100 and 300 (32 / 64): RMS z of the latent mean <= 0.05 and
+         mean variance ratio (site model over network) within 0.95 .. 1.05.
+  (c)    categorical variable against VGPNetwork, the four problems of
+         site_categorical_gates.py c (N = 150 and 300; 3 and 5 classes;
+         Matern-3/2 and 5/2; fit 64 / predict 128): probability RMS <= 0.02 and
+         agreement >= 97% on every one.
+  (e)    categorical kernel learning (train_full): range within 5% of the dense
+         optimum from 0.5x and 2x the truth, N = 300 and 1024.
+  no regression: the probit / Laplace / Huber / Student-t gates of V2 and gate
+         4 of V3 still pass; Gaussian paths, NearestGP and GP bit-identical to
+         1d96e5f.
+
+Hypotheses of the diagnosis (each is refuted or kept by a number in the log):
+  H1  the categorical gap to VGPNetwork is the sign constraint on the
+      precisions: a dense signed solution (n_near = N) is within 0.01 of the
+      network in probability RMS on all four problems, the projected one is not.
+  H2  mean-field across the latents loses nothing: the likelihood is a sum over
+      latents of a function of that latent's marginal and the prior is
+      independent, so the exact posterior of the family factorizes.
+  H3  the two-layer gap is the sweep's fixed point, not the formula: at
+      n_near = N a direct ascent of the bound over the sites (with the
+      Gaussian marginal variance in the KL and the second-moment variance in
+      the expected log-likelihood) reaches RMS z <= 0.001 of the network, and
+      the sweep's point is not a stationary point of that bound.
+  H4  a candidate that needs the neighbourhoods to be the whole data set (N)
+      does not count as meeting a gate set at 24..64 neighbours.

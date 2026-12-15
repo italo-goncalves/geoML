@@ -352,6 +352,81 @@ def test_the_sites_are_a_vgp_network_with_inducing_points_at_the_data():
     assert 0.9 <= np.mean(b["var"] / a["var"]) <= 1.1
 
 
+def _signed_bound(k, y, sol, derivatives=True):
+    """The bound of one latent as a function of its signed sites `sol` (`lam`
+    then `eta`, `[2 n]`): `sum ell - E_q log t + log Z`, `q` the Gaussian of
+    precision `K^-1 + diag(lam)`; NaN where that is not positive definite.
+    Returns it with its autodiff gradient and Hessian (None unless
+    `derivatives`)."""
+    n = len(y)
+    kj = tf.constant(k + JITTER * np.eye(n))
+    x = tf.constant(sol)
+    with tf.GradientTape() as outer:
+        outer.watch(x)
+        with tf.GradientTape() as inner:
+            inner.watch(x)
+            lam, eta = x[:n], x[n:]
+            chol = tf.linalg.cholesky(
+                tf.linalg.inv(kj) + tf.linalg.diag(lam))
+            cov = tf.linalg.cholesky_solve(chol, tf.eye(n, dtype=tf.float64))
+            m, v = tf.linalg.matvec(cov, eta), tf.linalg.diag_part(cov)
+            z = (tf.constant(y) * m - TOL) / tf.sqrt(v + 1e-6)
+            ell = tf.reduce_sum(
+                tf.math.log(0.5 * tf.math.erfc(-z / np.sqrt(2.0))))
+            log_z = 0.5 * tf.reduce_sum(eta * m) - 0.5 * (
+                2 * tf.reduce_sum(tf.math.log(tf.linalg.diag_part(chol)))
+                + tf.linalg.logdet(kj))
+            bound = ell - (tf.reduce_sum(eta * m) - 0.5 * tf.reduce_sum(
+                lam * (m ** 2 + v))) + log_z
+        grad = inner.gradient(bound, x)
+    if not derivatives:
+        return float(bound), None, None
+    hess = outer.jacobian(grad, x).numpy()
+    return float(bound), grad.numpy(), 0.5 * (hess + hess.T)
+
+
+def test_the_bounds_optimum_has_negative_precisions_the_sites_hold_at_the_floor():
+    """Where `VGPNetwork` differs from the sites at the design density
+    (`subset-conditioning.md`, "The site fit"): the sites' fixed point is the
+    maximum of the bound over precisions of at least the floor, and the
+    unconstrained maximum, which a dense Newton iteration on the bound finds,
+    is higher by some nats, with negative precisions. The likelihood is a sum
+    over the latents and their priors are independent, so the bound is a sum
+    over latents of one latent's: a mean-field posterior across them gives up
+    nothing."""
+    problem = make_problem(60, 3, seed=2)
+    model = indicator_model(problem, n_near=60, n_near_predict=60)
+    assert model.train_sites(max_sweeps=600, tolerance=1e-12)
+    lam, eta = model.sites()
+    assert (lam <= 2 * FLOOR).sum() >= 10
+    x = problem["x"]
+    k = _kernel("matern32", _dist(x, x))
+    y = indicators(problem, model.data)
+    held = signed = 0.0
+    negative = 0
+    for c in range(3):
+        sol = np.concatenate([lam[:, c], eta[:, c]])
+        held += _signed_bound(k, y[:, c], sol, False)[0]
+        ridge = 1e-6
+        for _ in range(60):
+            value, grad, hess = _signed_bound(k, y[:, c], sol)
+            if np.abs(grad).max() < 1e-8:
+                break
+            # Levenberg: the ridge grows until the bound rises
+            while ridge < 1e8:
+                step = np.linalg.solve(-hess + ridge * np.eye(120), grad)
+                if _signed_bound(k, y[:, c], sol + step, False)[0] > value:
+                    break
+                ridge *= 10.0
+            sol = sol + step
+            ridge = max(ridge / 10.0, 1e-6)
+        assert np.abs(grad).max() < 1e-3
+        signed += value
+        negative += (sol[:60] < 0).sum()
+    assert signed - held >= 2.0
+    assert negative >= 10
+
+
 # --------------------------------------------------------------------------- #
 # (f) minibatch sweeps, persistence
 # --------------------------------------------------------------------------- #

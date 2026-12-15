@@ -1029,10 +1029,17 @@ approximation in blocks. The assessment:
   category, sites `[n_data, n]`; `train_full` refused, the kernel is set and
   `train_sites` fits the sites; `docs/subset-conditioning.md`, "Categorical
   variables").
+  Step V4c measured on 2026-12-15, same branch, and changed no code: the
+  categorical gap to `VGPNetwork` is the sign constraint on the precisions
+  (a dense signed solution is 0.004 to 0.009 from it), a guarded signed local
+  solve reaches that on two of four problems and diverges on the other two,
+  and the two-layer child's gap is the sweeps' fixed point not being the
+  bound's maximum (`docs/subset-conditioning.md`, "The site fit").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; correlated latents, the
   other categorical likelihoods, the compositional and the joint-draw
-  likelihoods, a signed-precision local solve and a trained kernel for a
+  likelihoods, a signed-precision local solve that stays stable below
+  `n_near = N` and a trained kernel for a
   categorical variable (the entry's "model change"
   for `VGPNetwork`, option B of the record; step V4 of the plan, on
   `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with

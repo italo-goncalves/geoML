@@ -1236,7 +1236,8 @@ definite.
 *What it does not do.* `train_full` raises `NotImplementedError` for a
 categorical variable: rule S (the pseudo-observations' Vecchia density) puts
 the range 13% off the dense bound's optimum at N = 300 (0.676 from 0.5 and
-0.687 from 2.0, against about 0.60), and at 160 neighbours it collapsed to the
+0.687 from 2.0, against about 0.60; step V4c found that 0.60 is the optimum
+with non-negative precisions and the signed one is 0.672, "The site fit"), and at 160 neighbours it collapsed to the
 bound's lower limit from 2.0. Set the ranges (and the transform) and call
 `train_sites`. `HierarchicalGaussianIndicator`, `CategoryMapIndicator`,
 `OrderedGaussianIndicator`, `CensoredSimplex` and a categorical child in a
@@ -1298,11 +1299,202 @@ run on the CPU unless said.
   bb2f608 open and predict identically. The Student-t was not in that
   comparison (it is in `test_site_fit`).
 
-*Not done:* a signed-precision local solve (closes the gap to `VGPNetwork`),
-a trained kernel for a categorical variable, the other indicators (the
+*Not done:* a signed-precision local solve (closes the gap to `VGPNetwork`;
+measured in step V4c, "The site fit": stable on two of the four problems, not
+built), a trained kernel for a categorical variable, the other indicators (the
 targets are per latent only for the likelihoods that sum over columns; the
 others need their own derivatives), `CensoredSimplex` and a categorical child
 in a second layer.
+
+### The site fit (2026-12-15, step V4c)
+
+Three gates of `SiteVGP` failed for what looked like one reason, where the
+sweeps settle, and this step measured it. **Nothing was adopted: no default
+changed and the package's code is as it was at 1d96e5f.** What is new is the
+diagnosis below, two tests (`test_the_bounds_optimum_has_negative_precisions_the_sites_hold_at_the_floor`
+in `test_site_categorical.py`, `test_the_sweeps_fixed_point_is_not_a_stationary_point_of_the_bound`
+in `test_site_deep.py`) and `docs/benchmarks/site_fit_quality.py`, whose log is
+`docs/benchmarks/site_fit_quality.log`. The thresholds and hypotheses are in
+`docs/benchmarks/site_fit_quality_claims.txt`; they were written after some
+exploratory runs and before the full runs (the file is older than the log, no
+other frozen copy exists). Figures are one run on the CPU (4 BLAS threads,
+other work on the machine, so times are indicative). Figures with no line in
+the log or the script (the guarded prototype's sweeps and times, the margin,
+damping, minibatch and clip variants, the L-BFGS-B on rule S, the cavity share,
+the precisions 13% larger, "5 million", "4 of 450 solves") come from
+exploratory runs of the reverted prototype, were not logged and are not
+reproducible from the repository;
+`VGPNetwork` references are cached and a second training of the same network
+differs by about 0.004 in probability RMS (the V4b table, 0.0295 / 0.0389 /
+0.0291 / 0.0166, is another run of the same four problems; the log's
+references give 0.0258 / 0.0326 / 0.0221 / 0.0138).
+
+**What the fixed point is.** At `n_near = N` the sweeps' fixed point is a
+stationary point of the bound over the sites, with the sign constraint for
+the categorical variable (V4b) and with the second moment left out of the
+two-layer child (V3). Below `N` it is the fixed point of a per-datum map (each
+site moved from the marginal of its own neighbourhood) and of no single
+objective: the Vecchia objective of rule S, which is the bound at `n_near = N`,
+is not one below it (it ran away in the sites in the runs made, below; not proved unbounded).
+
+#### Categorical variables: the sign, not the mean-field
+
+*The family loses nothing across the latents.* The likelihood is a sum over
+the categories of a function of that category's marginal and the priors are
+independent, so the exact posterior of the family factorizes and the bound is
+a sum over latents. The gap is the constraint on the precisions: with
+`n_near = N` (`site_fit_quality.py cat`; a dense Newton iteration on the bound
+over signed sites, autodiff Hessian), probability RMS against `VGPNetwork`,
+agreement, and the bound:
+
+| problem | package sites (64 / 128) | dense, precisions >= 0 | dense, signed | bound, >= 0 / signed | negative |
+|---|---|---|---|---|---|
+| N 150, 3 classes, Matern32 | 0.0258, 98.0% | 0.0258 | **0.0086**, 100% | -144.95 / -141.80 | 8.4%, min -2.57 |
+| N 150, 5, Matern52 | 0.0326, 98.0% | 0.0333 | **0.0047**, 100% | -155.60 / -149.73 | 3.7%, min -4.44 |
+| N 300, 3, Matern52 | 0.0221, 100% | 0.0216 | **0.0040**, 100% | -174.91 / -161.85 | 3.7%, min -4.20 |
+| N 300, 5, Matern32 | 0.0138, 100% | 0.0134 | **0.0047**, 100% | -295.25 / -283.59 | 3.8%, min -5.17 |
+
+The package's sites equal the dense non-negative solution to 0.001 (the
+neighbourhood is not the gap, as V4b found), and the signed solution is within
+the references' own 0.004 of the network on all four: the sign constraint is the
+whole gap (the latent RMS z falls from 0.10 .. 0.33 to 0.035 .. 0.069 and the
+variance ratio from 0.78 .. 0.88 to 1.02 .. 1.04). A site at the optimum keeps
+at least a third of its cavity's precision (the marginal's precision over the
+cavity's: 0.34 at N 150, 5 classes; 0.44 at 3 classes).
+
+*Candidate A, signed local solves with a guard* (`site_fit_quality.py local`
+in NumPy, and a prototype in the package, not kept, that put the same step
+behind `train_sites`: the non-negative fixed point first, then the signed
+sweeps, local solves factorized signed `I + L' diag(lam) L` and, where that
+fails, with the neighbourhood's negative precisions scaled by the largest share
+that keeps a margin (the exact largest generalized eigenvalue, one symmetric
+eigenproblem a failing row)). **Unguarded, V4b's finding is reproduced**: from
+the non-negative fixed point, 300 damped sweeps (0.1) of the signed step leave
+the local factor not positive definite in a few of the neighbourhoods (4 of 450
+solves at the last sweep of the first problem), those rows are not updated
+and the sites are wrong (probability RMS 0.25 .. 0.55 on all four). With the
+guard (NumPy `local`: damping 0.1, 300 sweeps; prototype: damping 0.1 for 10
+sweeps and then 0.5 with Anderson acceleration of memory 5, memory 2 being
+slow):
+
+| problem | outcome |
+|---|---|
+| N 150, 3, Matern32 | NumPy 0.0089, 100%, ratio 1.024 (change still 1e-3 at 300 sweeps); prototype converged in 162 sweeps, 11 s: **0.0091** |
+| N 300, 5, Matern32 | NumPy 0.0057, 100%, ratio 1.032; prototype converged in 170 sweeps, 37 s: **0.0053** |
+| N 150, 5, Matern52 | **diverges** (NumPy after 26 sweeps; prototype 28 sweeps into the signed stage) |
+| N 300, 3, Matern52 | **diverges** (NumPy after 28 sweeps; prototype likewise) |
+
+The divergence does not go with the guard (on the 5-class problem, prototype):
+margins 0.05, 0.3 and 0.6, plain damping 0.05, 0.1 and 0.2 (it diverges in
+under 30 sweeps), random minibatches of 15 and 30 (damping 0.2 to 0.5, which
+is Gauss-Seidel), a lower bound on the new precision of 0.8 of the cavity's
+and absolute lower bounds of -4 and -8 on it delayed it by tens of sweeps at
+most; the iterate with the smallest change before it blows up scores 0.017 ..
+0.023. It goes with the truncation: the same iteration on `n_near = N` = 150
+converges on that problem (200 sweeps, change 0.02 and falling, probability RMS
+0.0047). A line search on
+the natural-parameter form of rule S (`log Z` of the earlier data and the datum
+minus `log Z` of the earlier data, the likelihood's term at the signed local
+marginal) as the merit function stalls after two sweeps, and L-BFGS-B on the
+same objective from the non-negative point gains 2.9 nats and leaves the
+accuracy where it was (0.0320). **Candidate A meets gate (c) on two problems
+of four and is unstable on the other two, so it was not built** (the task's
+rule: a fit that diverges on a problem of the gate is not a default; a
+fallback to the non-negative fixed point would leave gate (c) failing on the
+same two and cost a failed fit before it).
+
+*Gate (e), the kernel.* V4b's refusal measured rule S against the optimum of the bound with the
+precisions held non-negative (0.597 on this grid, the "about 0.60"), and that is not
+`VGPNetwork`'s: the network's posterior is free, so its optimum is the signed
+bound's. On the same problem (N 300, three classes, Matern32, seed 5; dense
+Newton at each of seven ranges from 0.4 to 1.2, `site_fit_quality.py range`)
+the bound over the range peaks at **0.672 with signed sites** (bound -313.9 at
+0.693 against -319.2 with non-negative ones) and at 0.597 with non-negative ones.
+Rule S's 0.676 from a start of 0.5 and 0.687 from 2.0 (V4b, `n_near` 64 / 128)
+are then **0.6% and 2.2% from the signed optimum** (the optima are interpolated from a
+7-point grid about 20% apart, one seed, so the percentages are finer than the
+grid supports), inside the 5%, not 13% off. The refusal stays: the sill was not profiled, N = 1024 was not run
+(a signed Newton step there costs hours on this machine), and V4b's collapse
+of rule S to the lower limit of the range at 160 neighbours from 2.0 was not
+revisited, so gate (e) is not met on the evidence the task asks for (range
+and sill within 5% from half and double the truth at 300 and 1024). The next
+step is to run rule S's M-step on those four starts against the signed
+optimum and lift the refusal if they hold.
+
+*What is left:* a local solve that stays stable below `n_near = N` where the
+dense one does, which needs either the neighbourhood's posterior to be
+corrected for the sites outside it (a cavity from the whole fit, not the
+truncated one) or a different parameterisation of the negative part. Not
+tried: larger fit neighbourhoods for the signed stage only (a run at 100 on the
+5-class problem was not read), a trust region on the precisions' change.
+
+#### The two-layer child: the missing term
+
+Gate 3 compared the child with `VGPNetwork`'s defaults (second moment on) and
+found the sweeps 0.07 to 0.12 sd away (V4a). The V4a record put the cause on the
+fixed point, and the measurement confirms it and says what the term is
+(`site_fit_quality.py deep 60`, `deep 300`; N 60 is the gate's problem).
+
+*The sweeps' point is not stationary in the bound.* With the second moment the
+variance of the child's field at a datum depends on the sites beyond the
+Gaussian marginal (through `alpha = M eta / lam` and `M`, `E max(1 - k' M k, 0)`),
+and CVI's step takes `d ell / d (m, v)` as if `(m, v)` were the posterior's mean
+parameters. At `n_near = N` a direct L-BFGS-B ascent of the bound over the
+sites (the Vecchia term exact; the expected log-likelihood at the second-moment
+variance, and **the expected log of the site at the Gaussian marginal's
+variance**: the package's rule-S objective takes the second-moment variance in
+both, which makes it run away in the sites in the runs made, 5 million at N 60 before the
+correction, and is, with `n_near = N`, not the bound) reaches the network:
+
+| N, fit / predict | sweeps: RMS z, variance ratio mean (min .. max) | ascent of the bound over the sites |
+|---|---|---|
+| 60, 60 / 60 | 0.0683, 1.091 (1.007 .. 1.283) | **0.0000, 1.000 (1.000 .. 1.000)**; bound -40.987 to -40.828, 164 iterations, 10 s |
+| 60, 24 / 40 | 0.0674, 1.099 (1.009 .. 1.290) | no bound found: the objective ran to +11 814 in 300 iterations |
+| 300, 32 / 64 | 0.0840, 1.083 (1.020 .. 1.198) | no bound found: +67 785 |
+
+So the formula is the network's (as V4a found: 0.0000 at `n_near = N`), the
+sweeps' fixed point is 0.16 nats below the bound's maximum at N 60 and moving
+to the maximum moves the prediction by 0.068 sd (the test: gradient of the bound
+at the sweeps' point 0.02 or more, gone after the ascent; 50 sweeps from the
+ascent's point return to the sweeps' point, RMS z 0.0683). The polished
+precisions are 13% larger on average and differ site by site (ratio 0.38 to
+2.03, sd 0.27): there is no rescaling that closes it. The exact correction is
+the natural gradient of the bound, `Fisher^-1` times the gradient in the
+sites, a dense matrix in the sites; no neighbourhood form of it was found.
+
+*Below `n_near = N` there is no safe objective.* The Vecchia objective is the
+bound only when every earlier datum is a neighbour; with the local marginals of
+the nearest sites (which include later data) its rows disagree, `lam
+((z - m)^2 + v) / 2` is unpaired with the Vecchia conditional, and the
+objective grows without limit in `lam` and `eta`. Boxed to a relative distance
+of the sweeps' point it gives partial results that depend on the box, not on
+the bound:
+
+| N, fit / predict | box 0.1 | box 0.3 |
+|---|---|---|
+| 60, 60 / 60 | 0.0074, 1.023 | 0.0004, 1.004 |
+| 60, 24 / 40 | 0.0430, 1.053 (0.998 .. 1.169) | 0.0458, 1.038 |
+| 300, 32 / 64 | 0.0511, 1.046 (0.998 .. 1.166) | 0.0630, 1.053 |
+
+The box is arbitrary (a looser one is worse in the third row), the best
+cells are at the edge of the 5% (RMS z 0.043 / ratio 1.053; 0.051 / 1.046),
+and the objective being optimized is not a bound, so **no polish was built**.
+The literal gate 3 stays unmet at 0.07 to 0.12 sd and a variance ratio of 1.08
+to 1.10 (V4a's table); with the neighbourhood the whole data it is met by a
+polish of 164 iterations, which is not a use of a neighbourhood model.
+
+#### Verdicts on the claims
+
+H1 (the sign is the gap): kept (dense signed 0.0040 .. 0.0086 on all four,
+non-negative 0.0134 .. 0.0333). H2 (mean-field loses nothing): kept, by the
+form of the likelihood and the same numbers. H3 (the two-layer gap is the
+sweeps' fixed point): kept at `n_near = N` (RMS z 0.0000, gradient not zero at
+the sweeps' point); not carried below `N`. H4: applied, nothing below `N` met a
+gate. Gates: G3 literal not met (0.067 .. 0.084, ratio 1.08 .. 1.10); (c) not
+met (0.0138 .. 0.0326 against 0.02; agreement 98 .. 100%); (e) not met as stated (range 0.6% and 2.2% off the signed optimum at N 300, interpolated; sill and N 1024 not run; the refusal stays); no regression because
+nothing in the package changed: the V2 gates and V3 gate 4 were not re-run, and
+the test modules test_site_fit, test_site_model, test_site_deep and
+test_site_categorical pass.
 
 ### What the case studies use (2026-12-15, step V4a)
 
@@ -1454,7 +1646,7 @@ scores or memory at equal time), then B's site machinery if it pays.
   search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
   parent's hyperparameters trained through the child, a site fixed point that
   is the variational optimum with the second moment: Gate 3 stays at 0.07 to
-  0.12 sd). `SiteVGP` has, since step
+  0.12 sd, step V4c measured why and built nothing: "The site fit"). `SiteVGP` has, since step
   V2, the probit, Laplace, Huber, epsilon-insensitive and Student-t
   likelihoods of one component, and, since step V4a, several variables of
   independent latents and the second moment of a second layer's input;

@@ -302,6 +302,21 @@ set the ranges and call `train_sites`. The other categorical likelihoods,
 `NotImplementedError`. `SiteGP(size=n)` with `n` above one is now built (it
 raised `NotImplementedError` naming step V4); a second layer of more than one
 latent still raises it. Every other model is identical to the last bit.
+* **The site fit measured (step V4c), no behaviour change.** What keeps
+`SiteVGP` from `VGPNetwork` in a second layer's child (mean 0.07 to 0.12 sd,
+variance ratio about 1.1) and in a categorical variable's probabilities
+(0.014 to 0.033) was measured on small dense problems: the sweeps' fixed point
+is not the bound's maximum in the child, and the non-negative precisions are
+the whole gap in the categorical case. A guarded signed local solve and a
+direct ascent of the bound were tried and diverge or ran away below
+`n_near = N`, so no fit and no default changed; the measurements are in
+`docs/subset-conditioning.md` ("The site fit"), `docs/benchmarks/site_fit_quality.py`
+and its log, and two tests record the two diagnoses
+(`test_site_categorical`, `test_site_deep`). The refusal of `train_full` for a
+categorical variable stays, but its reason changed: the range optimum it was
+measured against (0.60) is the non-negative bound's, the signed one is 0.672
+and rule S's 0.676 and 0.687 are within 2.2% of it (interpolated from a 7-point grid, one seed). Every model is identical
+to the last bit.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

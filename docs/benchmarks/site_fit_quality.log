@@ -1,0 +1,63 @@
+=== python docs/benchmarks/site_fit_quality.py deep 60 (17:38)
+N 60, fit 60 / predict 60
+  sweeps (42, 3 s)                             RMS z 0.0683  variance ratio mean 1.091 (1.007 .. 1.283)
+  ascent of the bound, box None (164 it, 10 s; -40.987 -> -40.828) RMS z 0.0000  variance ratio mean 1.000 (1.000 .. 1.000)
+    ... and 50 sweeps more                     RMS z 0.0683  variance ratio mean 1.091 (1.007 .. 1.283)
+  ascent of the bound, box 0.1 (73 it, 6 s; -40.987 -> -40.844) RMS z 0.0074  variance ratio mean 1.023 (1.005 .. 1.089)
+  ascent of the bound, box 0.3 (104 it, 7 s; -40.987 -> -40.831) RMS z 0.0004  variance ratio mean 1.004 (0.994 .. 1.038)
+N 60, fit 24 / predict 40
+  sweeps (42, 1 s)                             RMS z 0.0674  variance ratio mean 1.099 (1.009 .. 1.290)
+  ascent of the bound, box None (300 it, 6 s; -40.916 -> 11814.505) RMS z 18.7300  variance ratio mean 86.758 (0.208 .. 461.839)
+  ascent of the bound, box 0.1 (49 it, 3 s; -40.916 -> -40.777) RMS z 0.0430  variance ratio mean 1.053 (0.998 .. 1.169)
+  ascent of the bound, box 0.3 (107 it, 3 s; -40.916 -> -40.702) RMS z 0.0458  variance ratio mean 1.038 (0.976 .. 1.175)
+=== python docs/benchmarks/site_fit_quality.py deep 300 (17:39)
+N 300, fit 32 / predict 64
+  sweeps (45, 4 s)                             RMS z 0.0840  variance ratio mean 1.083 (1.020 .. 1.198)
+  ascent of the bound, box None (300 it, 34 s; -190.805 -> 67785.135) RMS z 18.0479  variance ratio mean 92.747 (0.252 .. 1107.308)
+  ascent of the bound, box 0.1 (48 it, 8 s; -190.805 -> -189.869) RMS z 0.0511  variance ratio mean 1.046 (0.998 .. 1.166)
+  ascent of the bound, box 0.3 (160 it, 19 s; -190.805 -> -189.084) RMS z 0.0630  variance ratio mean 1.053 (0.969 .. 1.231)
+=== python docs/benchmarks/site_fit_quality.py cat (17:40)
+150_3: N 150, 3 classes, matern32
+  package sites, fit 64 / predict 128 prob RMS 0.0258  agreement 0.980  RMS z 0.105  variance ratio mean 0.848 min 0.327
+  dense, precisions >= 0             prob RMS 0.0258  agreement 0.980  RMS z 0.104  variance ratio mean 0.848 min 0.329
+  dense, signed                      prob RMS 0.0086  agreement 1.000  RMS z 0.035  variance ratio mean 1.023 min 0.905
+  bound: precisions >= 0 -144.949, signed -141.801 (18 s); negative precisions 8.4%, smallest -2.57
+150_5: N 150, 5 classes, matern52
+  package sites, fit 64 / predict 128 prob RMS 0.0326  agreement 0.980  RMS z 0.188  variance ratio mean 0.832 min 0.128
+  dense, precisions >= 0             prob RMS 0.0333  agreement 0.980  RMS z 0.187  variance ratio mean 0.825 min 0.128
+  dense, signed                      prob RMS 0.0047  agreement 1.000  RMS z 0.044  variance ratio mean 1.025 min 0.840
+  bound: precisions >= 0 -155.599, signed -149.731 (54 s); negative precisions 3.7%, smallest -4.44
+300_3: N 300, 3 classes, matern52
+  package sites, fit 64 / predict 128 prob RMS 0.0221  agreement 1.000  RMS z 0.328  variance ratio mean 0.785 min 0.064
+  dense, precisions >= 0             prob RMS 0.0216  agreement 1.000  RMS z 0.330  variance ratio mean 0.783 min 0.062
+  dense, signed                      prob RMS 0.0040  agreement 1.000  RMS z 0.069  variance ratio mean 1.040 min 0.960
+  bound: precisions >= 0 -174.914, signed -161.853 (427 s); negative precisions 3.7%, smallest -4.20
+300_5: N 300, 5 classes, matern32
+  package sites, fit 64 / predict 128 prob RMS 0.0138  agreement 1.000  RMS z 0.171  variance ratio mean 0.884 min 0.164
+  dense, precisions >= 0             prob RMS 0.0134  agreement 1.000  RMS z 0.174  variance ratio mean 0.880 min 0.163
+  dense, signed                      prob RMS 0.0047  agreement 1.000  RMS z 0.062  variance ratio mean 1.029 min 0.916
+  bound: precisions >= 0 -295.245, signed -283.585 (372 s); negative precisions 3.8%, smallest -5.17
+=== python docs/benchmarks/site_fit_quality.py local (17:55)
+150_3: N 150, 3 classes, matern32
+  signed, guard False, 300 sweeps, 4 s (change 1.4e-03) prob RMS 0.3767  agreement 0.690  RMS z 22.350  variance ratio mean 13.032 min 0.000
+  signed, guard True, 300 sweeps, 9 s (change 1.4e-03) prob RMS 0.0089  agreement 1.000  RMS z 0.033  variance ratio mean 1.024 min 0.808
+150_5: N 150, 5 classes, matern52
+  signed, guard False, 300 sweeps, 7 s (change 2.1e-03) prob RMS 0.5530  agreement 0.160  RMS z 380.223  variance ratio mean 0.870 min 0.000
+  signed, guard True  diverged after 26 sweeps (2 s)
+300_3: N 300, 3 classes, matern52
+  signed, guard False, 300 sweeps, 8 s (change 9.8e-04) prob RMS 0.3853  agreement 0.740  RMS z 4.338  variance ratio mean 0.851 min 0.000
+  signed, guard True  diverged after 28 sweeps (3 s)
+300_5: N 300, 5 classes, matern32
+  signed, guard False, 300 sweeps, 16 s (change 2.5e-05) prob RMS 0.2474  agreement 0.780  RMS z 8.834  variance ratio mean 1.113 min 0.000
+  signed, guard True, 300 sweeps, 34 s (change 7.7e-05) prob RMS 0.0057  agreement 1.000  RMS z 0.058  variance ratio mean 1.032 min 0.699
+=== python docs/benchmarks/site_fit_quality.py range (17:57)
+  range 0.400: bound, precisions >= 0 -324.869, signed -323.321
+  range 0.480: bound, precisions >= 0 -320.151, signed -317.631
+  range 0.577: bound, precisions >= 0 -318.315, signed -314.538
+  range 0.693: bound, precisions >= 0 -319.166, signed -313.863
+  range 0.832: bound, precisions >= 0 -322.276, signed -315.234
+  range 0.999: bound, precisions >= 0 -327.121, signed -318.177
+  range 1.200: bound, precisions >= 0 -333.128, signed -322.202
+  optimum of the bound, precisions >= 0: range 0.597
+  optimum of the bound, signed: range 0.672
+=== done 18:15
