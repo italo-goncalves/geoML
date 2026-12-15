@@ -271,12 +271,24 @@ and on nothing else: no inducing points, no experts, no blend. The mean and
 variance are simple kriging in a moving neighbourhood, a realization is one
 prior draw corrected on the neighbourhood, and the kernel is trained on a
 nearest-neighbour likelihood. One variable, a Gaussian likelihood; not a
-network node. `GP` is the same model with every datum in the
+network node (`site_models.SiteVGP` is the same model in `VGPNetwork`'s form,
+with nodes of its own). `GP` is the same model with every datum in the
 neighbourhood, and its predictions and realizations follow the same rules.
 Design record `docs/subset-conditioning.md`.
 _Avoid_: local model, local GP (a local model is a different thing for each
 reader; here the model is one GP and only its conditioning is local),
 moving-window kriging (the same rule, without the trained kernel)
+
+**Site** (`site_models.SiteVGP`):
+What stands for one datum's likelihood in the posterior of a latent variable:
+the pair of a precision and a natural mean, one pair for each datum and each
+latent variable it feeds. A site is state, saved with the model and tied to
+the rows of its data, not a trained parameter, and it belongs to its datum;
+nothing is chosen or placed. With a Gaussian likelihood the datum is its own
+site (its value and noise variance) and the model keeps none; sites appear
+with the other likelihoods, step V2 of `docs/subset-conditioning.md`.
+_Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
+master site and dense site (research terms the package does not use)
 
 **Neighbourhood**:
 The data a location conditions on, chosen by count and optionally limited

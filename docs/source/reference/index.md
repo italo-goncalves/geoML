@@ -10,6 +10,7 @@ without notice.
 :maxdepth: 1
 
 models
+site_models
 latent
 kernels
 transform

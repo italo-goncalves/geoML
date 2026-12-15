@@ -174,6 +174,28 @@ spread of `g(f + eps)` over the noise `eps`, averaged over the
 realizations. With no realizations (`n_sim=0`) it is that spread averaged
 over the latent field's normal law by quadrature (64 nodes on `f`, 8 on
 `eps`). `uncertainty` is not written for a continuous variable.
+* **`site_models.SiteVGP`, step V1 of the per-datum site model**: the
+construction of `VGPNetwork` (data, a variable, a likelihood, a tree of
+latent nodes) with no inducing points, every location conditioned on its
+nearest data. The tree is `latent.sites.SiteInput(data, transform)` and
+`latent.sites.SiteGP(parent, kernel=, fix_range=, isotropic=)` (new,
+`geoml.latent.sites`; not nodes of `VGPNetwork`, which is untouched), the
+likelihood a `likelihood.Gaussian`, and for it there are no sites: the model
+is `NearestGP`, equal to it to the last bit in the log likelihood, its
+gradient, the parameters after training and every field `predict` writes
+(rows, tiles, blocks, search ellipsoid, realizations), and equal to `GP`
+with every datum in the neighbourhood (fields to 3e-14). `train_full` is
+`NearestGP.train`; `predict` is `NearestGP.predict` with `n_near_predict`
+(128) where `NearestGP` has `n_near`; the model trains on `n_near=64`.
+`NearestGP`'s defaults are unchanged. Any other likelihood, several
+variables, a node of several latents, directional data, a support or
+uncertain locations are refused, the likelihoods naming step V2.
+`SiteVGP.neighbour_radius()` reports how many ranges a neighbourhood reaches.
+Internally `NearestGP`'s training likelihood, `train` and `predict` moved,
+unchanged, into the mixin `models._NearestConditioning` that both models use;
+`NearestGP` and `GP` give the same results as before to the last bit. The
+catalogue lists the model under the workflow `sites`; `CONTEXT.md` defines
+the site.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

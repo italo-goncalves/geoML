@@ -8,7 +8,9 @@ follows `NearestGP`'s conventions (section 3, "GP as the reference"), and
 both write `noise_variance`. Since 2026-12-15 `NearestGP.predict` takes
 tiles on regular grids and block support (section 3, "Tiles and blocks"), and
 `NearestGP` takes an optional search ellipsoid with octants (section 3,
-"Search ellipsoid").
+"Search ellipsoid"). Since 2026-12-15 (step V1) `site_models.SiteVGP` builds
+the same model in `VGPNetwork`'s form, ready for per-datum sites (section 3,
+"The site model").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -562,6 +564,107 @@ maximum-likelihood ones (a Matern32 kernel, the warping fixed), 400
 full-batch steps in about 10 s on one CPU; with 200 conditionals a step,
 within 6% after 600.
 
+### The site model (2026-12-15, step V1)
+
+`site_models.SiteVGP` is the second model of this record, and the first step
+(V1) of the variational model that will carry per-datum *sites*. It is built
+the way `VGPNetwork` is -- data, a variable, a likelihood, a tree of latent
+nodes -- and conditions every location on its nearest data instead of on
+inducing points:
+
+```python
+root = geoml.latent.sites.SiteInput(walker, transform)
+gp = geoml.latent.sites.SiteGP(root, kernel=geoml.kernels.Matern32())
+model = geoml.site_models.SiteVGP(walker, "V", geoml.likelihood.Gaussian(), gp)
+model.train_full(max_iter=400)
+model.predict(grid, n_sim=20)
+```
+
+`SiteInput(data, transform)` is `BasicInput` with the data where it has
+inducing points; `SiteGP(parent, size, kernel, fix_range, isotropic)` is
+`BasicGP` without the variational state: a kernel of unit variance and the
+`ranges` that divide the transformed coordinates. The neighbourhoods are
+searched in the coordinates `SiteGP.in_ranges` gives, which follow both the
+transform and the ranges as training moves them. The field's variance is one,
+as a `BasicGP`'s is: the scale of the data is the likelihood's warping and
+noise (a trained sill is the `Scale` node, step V4). The nodes subclass
+`network._RootLatentVariable` and `_FunctionalLatentVariable` for naming,
+wiring and saving, and are not nodes of `VGPNetwork`; `network.py` and its
+nodes are untouched.
+
+**A Gaussian likelihood has no sites.** It is the only likelihood V1 takes
+(any other, a likelihood of several components, several variables or a node
+of several latent variables raise `NotImplementedError` naming step V2), and
+the model is then `NearestGP`: `NearestGP`'s training likelihood, `train`
+and `predict` were moved, unchanged, into the private mixin
+`models._NearestConditioning`, which both classes use, so the algebra of
+`latent/nearest.py` and the search of `data/neighbours.py` are written once.
+The mixin asks its class for `_transform`, `_noise`, `_field_variance`,
+`_predict_neighbours` and the data (`_x`, `_y`, `_kernel`, `warping`,
+`search`); `NearestGP` answers from its covariance, `SiteVGP` from its tree
+and likelihood. `train_full` is `train`; `predict` is `NearestGP.predict`
+with the model's `n_near_predict` where `n_near` is left out.
+
+**Defaults.** `SiteVGP` trains on `n_near=64` and predicts on
+`n_near_predict=128` (plan 14.2), both constructor arguments (not
+`GPOptions` fields, which would be read by every other model). `NearestGP`'s
+own are as they were, 32 for both. On Walker (470 data, Matern32 of fixed
+range 30, one CPU, median of three) a training step takes 0.027 s at 32
+neighbours and 0.098 s at 64; predicting the 78 000-cell grid takes 0.44 s at
+32 and 1.0 s at 128 with `n_sim=0`, and 0.80 s and 1.5 s with `n_sim=20`.
+The cost of the larger neighbourhood is the `n_near^3` of the Cholesky.
+
+**The neighbour radius.** `SiteVGP.neighbour_radius(n_near=None)` is the
+median over the data of the distance to the `n_near`-th nearest other datum
+in the coordinates the kernel reads: how many ranges a neighbourhood
+reaches, where plan 14.2 wants at least half a range. On the same Walker
+model (range 30, not trained) it is 1.16, 1.73 and 2.45 ranges at 32, 64 and
+128. It ignores the search ellipsoid. A test checks it against five points on
+a line worked by hand.
+
+**Measured against `NearestGP`** with the same kernel, transform, warping
+(`Arcsinh`), noise, data, `n_near` and seed (150 points, `n_near=12`, with
+and without a search ellipsoid of at most two data per octant): the largest
+difference is 0.0 in the log likelihood, its gradient, the training log and
+parameters after 35 Adam steps (25 full batch and 10 in minibatches of 40),
+and every field `predict` writes -- `latent_mean`, `latent_variance`,
+`prediction`, `noise_variance`, `unconditioned`, `dispersion` and the
+realizations -- at points, on a grid with and without tiles, and on blocks,
+at `n_sim` 0 and 3. Against `GP` with every datum in the neighbourhood: the
+fields differ by 2.6e-14, the realizations draw for draw by 0.0, and the log
+likelihood by 5.6e-8 (8e-10 relative), the jitter of 1e-9 that `NearestGP`
+carries too (gate 2 is read as 1e-9 relative, and the jitter stays, since
+changing it would end the equality with `NearestGP`). The equality with
+`NearestGP` holds without declustering weights in the data's metadata:
+`SiteVGP` starts the warping with them, as `VGPNetwork` does, and `NearestGP`
+does not. A `SiteGP` has no range prior, where `BasicGP` has one of 2.0, as
+the objective of `NearestGP` has none; and free ranges beside an `Isotropic`
+transform are the same scale twice, so fix one of the two. Moving the methods did not change `NearestGP` or `GP`: 166
+arrays (log likelihoods, gradients, twelve training steps, every field of
+`predict` in all the modes above, a saved model's likelihood) are identical
+bit for bit to those of the commit before (2fd02a1).
+
+**Seams for the next steps** (nothing of them is built):
+
+- *Sites (V2).* A site is the pair (precision `lambda`, natural mean `eta`) of
+  a datum and a latent variable; it is state, not a parameter. A model with
+  sites reads, in the two places where the Gaussian case reads the datum's
+  warped value and the noise variance -- the `y_warped` and `noise` of
+  `_NearestConditioning._log_likelihood` and of `predict` -- the
+  pseudo-observation `eta / lambda` with noise `1 / lambda` instead, which
+  `latent.nearest` already takes per neighbour (`y_near`, `noise_near`): the
+  local marginal of plan 13.1 is its `tile_moments`. The arrays `[n_data, L]`
+  would be listed in `_SAVED_STATE`, which `persistence` writes beside the
+  model's arguments and puts back once the model is rebuilt, and are indexed
+  by the rows the model kept, as `_x` is; replacing the data invalidates
+  them. `variables`, `likelihoods` and `leaves` are lists
+  of one already, so that several of each is a longer list; `size` of
+  `SiteGP` is the argument that stays 1 until then.
+- *A second layer (V3).* `SiteGP` takes only a `SiteInput` as parent; a
+  `SiteGP` child would read `(x, P(x))`, so `in_ranges` and the mixin's
+  `_transform` are where the input of a node is decided, and the neighbours
+  stay in the geographic coordinates (`_x`).
+
 ## 4. Where it attaches: A, built
 
 Three ways, in the order of how much they change; A was chosen and built.
@@ -606,7 +709,10 @@ scores or memory at equal time), then B's site machinery if it pays.
 - `_TILE_REACH` is one value from one 3-D case.
 - Non-Gaussian likelihoods (the sites of B), several variables, deep
   networks, sample support, and a trend or directional data in
-  `NearestGP` (`GP` has them).
+  `NearestGP` (`GP` has them). `SiteVGP` (step V1) has the Gaussian
+  likelihood only: sites, several variables or latents and a second layer
+  are steps V2 and V3 of the plan, and a trained sill, a range prior,
+  `cross_validate` and `open(path, data=...)` are not there either.
 - Random features for `Spherical` and `Cubic` (none exist today either).
 - A data container edited after construction: the data are read once.
 - The change to `BasicGP`'s whitened prior that section 2 describes.

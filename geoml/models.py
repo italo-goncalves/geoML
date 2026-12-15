@@ -1256,108 +1256,19 @@ class GP(_GPModel):
             print("\n")
 
 
-class NearestGP(_GPModel):
+class _NearestConditioning:
     """
-    Gaussian process conditioned on the nearest data.
+    What a model of nearest-data conditioning does once it holds its data:
+    the training likelihood, `train` and `predict` (tiles, blocks, search
+    ellipsoid, realizations), written once for `NearestGP` and `SiteVGP`.
 
-    One continuous variable, a Gaussian likelihood and no inducing points:
-    each prediction row conditions on the `n_near` data nearest it, its
-    *neighbourhood*, which is simple kriging in a moving neighbourhood.
-    The kernel, the noise and the warping are trained on the
-    nearest-neighbour (Vecchia 1988) likelihood, each datum given its
-    `n_near` nearest earlier data in a coarse-to-fine *ordering*. Design
-    record: `docs/subset-conditioning.md`.
-
-    The latent model is the one of `GP`: `warping.forward(V)` is a noisy
-    observation of a field with zero mean and the covariance given, with
-    one noise variance for every datum.
-
-    Parameters
-    ----------
-    data
-        A `PointData` object from the `data` module. Rows with no value of
-        `variable` are left out.
-    variable
-        The name of the variable to be modelled. Must be continuous.
-    covariance
-        A `kernels.Covariance`, alone or under `kernels.Scale`, whose
-        kernel depends on the distance alone: `Exponential`, `Matern32`,
-        `Matern52`, `Gaussian`, `RationalQuadratic`, `Spherical` or
-        `Cubic`. A neighbourhood is the nearest data in the coordinates the
-        covariance's transform gives. The training neighbourhoods are found
-        again at the start of each call of `train` (and by
-        `log_likelihood`) in the coordinates the transform has then, when
-        it has changed them by more than a scale; `predict` uses the
-        transform as trained.
-    warping
-        An object from the `warping` module; `ZScore` if left out.
-    n_near
-        The size of a neighbourhood, for training and, unless `predict` is
-        given another, for prediction. 32 to 64 serve both (see
-        `docs/subset-conditioning.md`). With `n_near` at least the number of
-        data everything is exact and the cost is that of `GP`.
-    options
-        Additional configurations; only `verbose`, `jitter`,
-        `prediction_batch_size` and `seed` are read.
-    interpolation
-        If `True`, the noise is fixed at a small value (1e-6, latent
-        units squared) and not trained, as in `GP`: the prediction honours
-        the data.
-    search
-        A `geoml.data.neighbours.SearchEllipsoid` that limits a
-        neighbourhood to the data inside an ellipsoid centred on the row,
-        at most a given number in each octant of the ellipsoid's axes, and
-        at most `n_near` in all. It is the model's, used by `train` and by
-        every `predict`, and saved with it; `predict` cannot replace it.
-        `None`, the default, is the `n_near` nearest data. A neighbourhood
-        then holds fewer than `n_near` data, or none: see `predict`.
-
-    Attributes
-    ----------
-    training_log : list of float
-        The nearest-neighbour log likelihood at each training step. With
-        `batch_size` it is the minibatch estimate of it.
-
-    Raises
-    ------
-    ValueError
-        At construction, for `n_near` below 1, fewer than two data with a
-        value, a covariance or kernel that is not supported, a `search`
-        that does not fit the data's dimension, or one whose `min_data` is
-        more than `n_near`.
-
-    Notes
-    -----
-    Cost: a step of `train` is `O(N n_near^3)` for all the data, and a
-    prediction row `O(n_near^3)` plus `O(log N)` to find its neighbourhood,
-    whatever the number of data; on a regular grid the rows of a tile share
-    one neighbourhood and factorization (`predict`). Memory is
-    `O(N n_near)` for the neighbourhoods of the training data. With a
-    `search` a row's neighbourhood costs `O(2^d max_per_octant log N)` while
-    every octant holds that many data inside the ellipsoid, and `O(c)` for
-    the `c` data inside it where one holds fewer (`SearchEllipsoid`).
-
-    The **Gaussian kernel is not served**: its smoothness makes a
-    neighbourhood a poor stand-in for all the data, and more neighbours
-    help little: it wants a global set of inducing points. Prefer the Matern
-    kernels or the exponential. The rational quadratic is untested.
-
-    The data are read when the model is built. Realizations need random
-    features, which `Spherical` and `Cubic` do not have: `predict` refuses
-    them with `n_sim` above zero, and the mean and variance still work.
-
-    References
-    ----------
-    Vecchia, A. V. (1988). Estimation and model identification for
-    continuous spatial processes. *Journal of the Royal Statistical
-    Society B* 50(2), 297-312.
-
-    Guinness, J. (2018). Permutation and grouping methods for sharpening
-    Gaussian process approximations. *Technometrics* 60(4), 415-429.
-
-    Wilson, J. T., Borovitskiy, V., Terenin, A., Mostowsky, P. and
-    Deisenroth, M. P. (2021). Pathwise conditioning of Gaussian processes.
-    *Journal of Machine Learning Research* 22(105), 1-47.
+    A class that mixes it in sets `data`, `variable`, `n_near`, `warping`,
+    `options`, `optimizer`, `training_log`, `_x` and `_y` (the data with a
+    value, `[n, d]` and `[n, 1]`), `_n_data` and `_kernel`; has a callable
+    `_transform` from coordinates to ranges; calls `_check_neighbours`
+    before and `_build_neighbourhoods` after those are set; and defines
+    `_noise`, `_field_variance` and, where it differs from `n_near`,
+    `_predict_neighbours`.
     """
     # kernels that are a function of the distance alone, which is what a
     # neighbourhood measures
@@ -1373,12 +1284,9 @@ class NearestGP(_GPModel):
     _TILE_NEIGHBOURS = 2
     _TILE_REACH = 0.6
 
-    def __init__(self, data: _data.PointData, variable: str,
-                 covariance: _kr.Covariance,
-                 warping: "_warp._Warping | None" = None,
-                 n_near: int = 32, options: "GPOptions | None" = None,
-                 interpolation: bool = False,
-                 search: "_neighbours.SearchEllipsoid | None" = None):
+    @staticmethod
+    def _check_neighbours(n_near, search):
+        """Refuses a neighbourhood size or a search that cannot be used."""
         if int(n_near) != n_near or n_near < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
                              "%r" % (n_near,))
@@ -1390,50 +1298,10 @@ class NearestGP(_GPModel):
                 raise ValueError("the search wants at least %d data in a "
                                  "neighbourhood, which holds %d at most"
                                  % (search.min_data, n_near))
-        base = covariance.base_covariance \
-            if isinstance(covariance, _kr.Scale) else covariance
-        if not isinstance(base, _kr.Covariance) \
-                or not isinstance(base.kernel, self._KERNELS):
-            raise ValueError(
-                "NearestGP takes a Covariance, alone or under Scale, of one "
-                "of %s; got %s" % (
-                    ", ".join(k.__name__ for k in self._KERNELS),
-                    covariance.pretty_print().splitlines()[0]))
-        if variable not in data.variables:
-            raise ValueError("%r is not a variable of the data" % variable)
-        measured = data.variables[variable].measurements.values.to_numpy()
-        keep = ~_np.isnan(measured)
-        if keep.sum() < 2:
-            raise ValueError("NearestGP needs at least 2 data with a value "
-                             "of %r, got %d" % (variable, keep.sum()))
 
-        super().__init__(options)
-
-        self.data = data
-        self.variable = variable
-        self.n_near = int(n_near)
-        self.covariance = self._register(covariance)
-        self.covariance.set_limits(data)
-        if warping is None:
-            warping = _warp.ZScore(1)
-        self.warping = self._register(warping)
-        self.warping.initialize(measured[keep, None])
-        self._add_parameter("noise", _gpr.PositiveParameter(0.1, 1e-6, 10))
-        if interpolation:
-            self.parameters["noise"].set_value(1e-6)
-            self.parameters["noise"].fix()
-
-        self.training_log = []
-        self.optimizer = _tf.keras.optimizers.Adam(
-            _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
-            amsgrad=True
-        )
-
-        self._kernel = base.kernel
-        self._transform = base.transform
-        self._n_data = int(keep.sum())
-        self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
-        self._y = _tf.constant(measured[keep, None], _tf.float64)
+    def _build_neighbourhoods(self, search):
+        """Takes the search and builds the table of training
+        neighbourhoods."""
         # the search's metric is the ellipsoid's, not the kernel's: its k-d
         # tree is of the data in the ellipsoid's units (and this is where a
         # search that does not fit the data's dimension is refused)
@@ -1451,24 +1319,19 @@ class NearestGP(_GPModel):
         self._built = None
         self._refresh_neighbourhoods()
 
-    def __repr__(self):
-        s = "Nearest-data Gaussian process model\n\n"
-        s += "Variable: " + self.variable + "\n"
-        s += "Neighbourhood: %d data\n" % self.n_near
-        if self.search is not None:
-            s += "Search: %r\n" % (self.search,)
-        s += "\n"
-        s += "Kernel:\n"
-        s += str(self.covariance)
-        s += "\nWarping:\n"
-        s += str(self.warping)
-        return s
+    def _noise(self):
+        """The noise variance of every datum, a scalar, latent units
+        squared."""
+        raise NotImplementedError
 
-    def set_learning_rate(self, rate):
-        self.optimizer = _tf.keras.optimizers.Adam(
-            _tf.keras.optimizers.schedules.ExponentialDecay(rate, 1, 0.999),
-            amsgrad=True
-        )
+    def _field_variance(self):
+        """The field's variance, a scalar, latent units squared."""
+        raise NotImplementedError
+
+    def _predict_neighbours(self):
+        """The neighbourhood size `predict` takes where it is not given
+        one."""
+        return self.n_near
 
     def _refresh_neighbourhoods(self):
         """Order the data and find each one's earlier neighbours in the
@@ -1508,8 +1371,8 @@ class NearestGP(_GPModel):
                                         [-1, self._x.shape[1]])),
             [_tf.size(rows), width, -1])
         x_rows = self._transform(_tf.gather(self._x, rows))
-        noise = self.parameters["noise"].get_value()
-        variance = self.covariance.point_variance(self._x[:1])[0]
+        noise = self._noise()
+        variance = self._field_variance()
 
         terms = _nearest.conditional_log_density(
             self._kernel, x_near, _tf.gather(y_warped, safe),
@@ -1788,7 +1651,7 @@ class NearestGP(_GPModel):
             raise ValueError("NearestGP predicts at points and at the blocks "
                              "of a grid, not on a support set with "
                              "`set_support`")
-        k = self.n_near if n_near is None else n_near
+        k = self._predict_neighbours() if n_near is None else n_near
         if int(k) != k or k < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
                              "%r" % (n_near,))
@@ -1812,8 +1675,8 @@ class NearestGP(_GPModel):
         x_data = self._transform(self._x).numpy()
         tree = _spatial.cKDTree(x_data)
         y_data = self.warping.forward(self._y)[0][:, 0]
-        noise = self.parameters["noise"].get_value()
-        variance = self.covariance.point_variance(self._x[:1])[0]
+        noise = self._noise()
+        variance = self._field_variance()
         jitter = self.options.jitter
         if n_sim > 0:
             # the prior draw's weights, once for every row of the call
@@ -1978,6 +1841,189 @@ class NearestGP(_GPModel):
                 "prior, their realizations are unconditioned draws of it, "
                 "and `unconditioned` is 1 there"
                 % (n_unconditioned, newdata.n_data), stacklevel=2)
+
+
+class NearestGP(_NearestConditioning, _GPModel):
+    """
+    Gaussian process conditioned on the nearest data.
+
+    One continuous variable, a Gaussian likelihood and no inducing points:
+    each prediction row conditions on the `n_near` data nearest it, its
+    *neighbourhood*, which is simple kriging in a moving neighbourhood.
+    The kernel, the noise and the warping are trained on the
+    nearest-neighbour (Vecchia 1988) likelihood, each datum given its
+    `n_near` nearest earlier data in a coarse-to-fine *ordering*. Design
+    record: `docs/subset-conditioning.md`.
+
+    The latent model is the one of `GP`: `warping.forward(V)` is a noisy
+    observation of a field with zero mean and the covariance given, with
+    one noise variance for every datum.
+
+    Parameters
+    ----------
+    data
+        A `PointData` object from the `data` module. Rows with no value of
+        `variable` are left out.
+    variable
+        The name of the variable to be modelled. Must be continuous.
+    covariance
+        A `kernels.Covariance`, alone or under `kernels.Scale`, whose
+        kernel depends on the distance alone: `Exponential`, `Matern32`,
+        `Matern52`, `Gaussian`, `RationalQuadratic`, `Spherical` or
+        `Cubic`. A neighbourhood is the nearest data in the coordinates the
+        covariance's transform gives. The training neighbourhoods are found
+        again at the start of each call of `train` (and by
+        `log_likelihood`) in the coordinates the transform has then, when
+        it has changed them by more than a scale; `predict` uses the
+        transform as trained.
+    warping
+        An object from the `warping` module; `ZScore` if left out.
+    n_near
+        The size of a neighbourhood, for training and, unless `predict` is
+        given another, for prediction. 32 to 64 serve both (see
+        `docs/subset-conditioning.md`). With `n_near` at least the number of
+        data everything is exact and the cost is that of `GP`.
+    options
+        Additional configurations; only `verbose`, `jitter`,
+        `prediction_batch_size` and `seed` are read.
+    interpolation
+        If `True`, the noise is fixed at a small value (1e-6, latent
+        units squared) and not trained, as in `GP`: the prediction honours
+        the data.
+    search
+        A `geoml.data.neighbours.SearchEllipsoid` that limits a
+        neighbourhood to the data inside an ellipsoid centred on the row,
+        at most a given number in each octant of the ellipsoid's axes, and
+        at most `n_near` in all. It is the model's, used by `train` and by
+        every `predict`, and saved with it; `predict` cannot replace it.
+        `None`, the default, is the `n_near` nearest data. A neighbourhood
+        then holds fewer than `n_near` data, or none: see `predict`.
+
+    Attributes
+    ----------
+    training_log : list of float
+        The nearest-neighbour log likelihood at each training step. With
+        `batch_size` it is the minibatch estimate of it.
+
+    Raises
+    ------
+    ValueError
+        At construction, for `n_near` below 1, fewer than two data with a
+        value, a covariance or kernel that is not supported, a `search`
+        that does not fit the data's dimension, or one whose `min_data` is
+        more than `n_near`.
+
+    Notes
+    -----
+    Cost: a step of `train` is `O(N n_near^3)` for all the data, and a
+    prediction row `O(n_near^3)` plus `O(log N)` to find its neighbourhood,
+    whatever the number of data; on a regular grid the rows of a tile share
+    one neighbourhood and factorization (`predict`). Memory is
+    `O(N n_near)` for the neighbourhoods of the training data. With a
+    `search` a row's neighbourhood costs `O(2^d max_per_octant log N)` while
+    every octant holds that many data inside the ellipsoid, and `O(c)` for
+    the `c` data inside it where one holds fewer (`SearchEllipsoid`).
+
+    The **Gaussian kernel is not served**: its smoothness makes a
+    neighbourhood a poor stand-in for all the data, and more neighbours
+    help little: it wants a global set of inducing points. Prefer the Matern
+    kernels or the exponential. The rational quadratic is untested.
+
+    The data are read when the model is built. Realizations need random
+    features, which `Spherical` and `Cubic` do not have: `predict` refuses
+    them with `n_sim` above zero, and the mean and variance still work.
+
+    References
+    ----------
+    Vecchia, A. V. (1988). Estimation and model identification for
+    continuous spatial processes. *Journal of the Royal Statistical
+    Society B* 50(2), 297-312.
+
+    Guinness, J. (2018). Permutation and grouping methods for sharpening
+    Gaussian process approximations. *Technometrics* 60(4), 415-429.
+
+    Wilson, J. T., Borovitskiy, V., Terenin, A., Mostowsky, P. and
+    Deisenroth, M. P. (2021). Pathwise conditioning of Gaussian processes.
+    *Journal of Machine Learning Research* 22(105), 1-47.
+    """
+
+    def __init__(self, data: _data.PointData, variable: str,
+                 covariance: _kr.Covariance,
+                 warping: "_warp._Warping | None" = None,
+                 n_near: int = 32, options: "GPOptions | None" = None,
+                 interpolation: bool = False,
+                 search: "_neighbours.SearchEllipsoid | None" = None):
+        self._check_neighbours(n_near, search)
+        base = covariance.base_covariance \
+            if isinstance(covariance, _kr.Scale) else covariance
+        if not isinstance(base, _kr.Covariance) \
+                or not isinstance(base.kernel, self._KERNELS):
+            raise ValueError(
+                "NearestGP takes a Covariance, alone or under Scale, of one "
+                "of %s; got %s" % (
+                    ", ".join(k.__name__ for k in self._KERNELS),
+                    covariance.pretty_print().splitlines()[0]))
+        if variable not in data.variables:
+            raise ValueError("%r is not a variable of the data" % variable)
+        measured = data.variables[variable].measurements.values.to_numpy()
+        keep = ~_np.isnan(measured)
+        if keep.sum() < 2:
+            raise ValueError("NearestGP needs at least 2 data with a value "
+                             "of %r, got %d" % (variable, keep.sum()))
+
+        super().__init__(options)
+
+        self.data = data
+        self.variable = variable
+        self.n_near = int(n_near)
+        self.covariance = self._register(covariance)
+        self.covariance.set_limits(data)
+        if warping is None:
+            warping = _warp.ZScore(1)
+        self.warping = self._register(warping)
+        self.warping.initialize(measured[keep, None])
+        self._add_parameter("noise", _gpr.PositiveParameter(0.1, 1e-6, 10))
+        if interpolation:
+            self.parameters["noise"].set_value(1e-6)
+            self.parameters["noise"].fix()
+
+        self.training_log = []
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
+            amsgrad=True
+        )
+
+        self._kernel = base.kernel
+        self._transform = base.transform
+        self._n_data = int(keep.sum())
+        self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
+        self._y = _tf.constant(measured[keep, None], _tf.float64)
+        self._build_neighbourhoods(search)
+
+    def __repr__(self):
+        s = "Nearest-data Gaussian process model\n\n"
+        s += "Variable: " + self.variable + "\n"
+        s += "Neighbourhood: %d data\n" % self.n_near
+        if self.search is not None:
+            s += "Search: %r\n" % (self.search,)
+        s += "\n"
+        s += "Kernel:\n"
+        s += str(self.covariance)
+        s += "\nWarping:\n"
+        s += str(self.warping)
+        return s
+
+    def set_learning_rate(self, rate):
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(rate, 1, 0.999),
+            amsgrad=True
+        )
+
+    def _noise(self):
+        return self.parameters["noise"].get_value()
+
+    def _field_variance(self):
+        return self.covariance.point_variance(self._x[:1])[0]
 
 
 @_dataclasses.dataclass

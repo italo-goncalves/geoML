@@ -22,6 +22,7 @@ __all__ = [
     'metrics',
     'models',
     'plots',
+    'site_models',
     'stats',
     'transform',
     'viz',

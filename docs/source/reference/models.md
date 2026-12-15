@@ -5,8 +5,13 @@
    :members: VGPNetwork, GPOptions, refine, cross_validate,
              score_measurements, search_throw,
              conformalize,
-             ConformalCalibration, GP, NearestGP, StructuralField, GPEnsemble,
+             ConformalCalibration, GP, StructuralField, GPEnsemble,
              ProjectedVGP, Normalizer
+   :show-inheritance:
+
+.. autoclass:: geoml.models.NearestGP
+   :members:
+   :inherited-members: _GPModel
    :show-inheritance:
 ```
 
