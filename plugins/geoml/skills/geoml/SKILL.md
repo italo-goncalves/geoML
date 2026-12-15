@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.0.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.1.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -195,7 +195,9 @@ in the catalogue.
   linearly, where a trained exponent of zero makes `BoxCox` an exponential
   that, compounded by a spline's steep tail and a projection, put block
   realizations at 1e7 times the data's maximum. The model warns before
-  training when a chain would do that.
+  training when a chain would do that. Since 0.12.1 a prediction also warns
+  where its values pass the whole their unit measures (above 100 for
+  `"%"`, 1e6 for `"ppm"`), so declare a grade's unit.
 - **Noise law.** For a skewed grade under a log-like link, prefer a
   Gaussian likelihood: a heavy-tailed law (`Laplace`, `EpsilonInsensitive`)
   pushed back through the link can have an unbounded variance in data units
