@@ -1303,6 +1303,14 @@ class NearestGP(_GPModel):
         If `True`, the noise is fixed at a small value (1e-6, latent
         units squared) and not trained, as in `GP`: the prediction honours
         the data.
+    search
+        A `geoml.data.neighbours.SearchEllipsoid` that limits a
+        neighbourhood to the data inside an ellipsoid centred on the row,
+        at most a given number in each octant of the ellipsoid's axes, and
+        at most `n_near` in all. It is the model's, used by `train` and by
+        every `predict`, and saved with it; `predict` cannot replace it.
+        `None`, the default, is the `n_near` nearest data. A neighbourhood
+        then holds fewer than `n_near` data, or none: see `predict`.
 
     Attributes
     ----------
@@ -1314,7 +1322,9 @@ class NearestGP(_GPModel):
     ------
     ValueError
         At construction, for `n_near` below 1, fewer than two data with a
-        value, or a covariance or kernel that is not supported.
+        value, a covariance or kernel that is not supported, a `search`
+        that does not fit the data's dimension, or one whose `min_data` is
+        more than `n_near`.
 
     Notes
     -----
@@ -1322,7 +1332,10 @@ class NearestGP(_GPModel):
     prediction row `O(n_near^3)` plus `O(log N)` to find its neighbourhood,
     whatever the number of data; on a regular grid the rows of a tile share
     one neighbourhood and factorization (`predict`). Memory is
-    `O(N n_near)` for the neighbourhoods of the training data.
+    `O(N n_near)` for the neighbourhoods of the training data. With a
+    `search` a row's neighbourhood costs `O(2^d max_per_octant log N)` while
+    every octant holds that many data inside the ellipsoid, and `O(c)` for
+    the `c` data inside it where one holds fewer (`SearchEllipsoid`).
 
     The **Gaussian kernel is not served**: its smoothness makes a
     neighbourhood a poor stand-in for all the data, and more neighbours
@@ -1364,10 +1377,19 @@ class NearestGP(_GPModel):
                  covariance: _kr.Covariance,
                  warping: "_warp._Warping | None" = None,
                  n_near: int = 32, options: "GPOptions | None" = None,
-                 interpolation: bool = False):
+                 interpolation: bool = False,
+                 search: "_neighbours.SearchEllipsoid | None" = None):
         if int(n_near) != n_near or n_near < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
                              "%r" % (n_near,))
+        if search is not None:
+            if not isinstance(search, _neighbours.SearchEllipsoid):
+                raise ValueError("search must be a SearchEllipsoid or None, "
+                                 "got %s" % type(search).__name__)
+            if search.min_data > n_near:
+                raise ValueError("the search wants at least %d data in a "
+                                 "neighbourhood, which holds %d at most"
+                                 % (search.min_data, n_near))
         base = covariance.base_covariance \
             if isinstance(covariance, _kr.Scale) else covariance
         if not isinstance(base, _kr.Covariance) \
@@ -1412,6 +1434,13 @@ class NearestGP(_GPModel):
         self._n_data = int(keep.sum())
         self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
         self._y = _tf.constant(measured[keep, None], _tf.float64)
+        # the search's metric is the ellipsoid's, not the kernel's: its k-d
+        # tree is of the data in the ellipsoid's units (and this is where a
+        # search that does not fit the data's dimension is refused)
+        self.search = search
+        if search is not None:
+            self._search_tree = _spatial.cKDTree(
+                search.unit_coordinates(self._x.numpy()))
         # the training neighbourhoods are a table of fixed shape that a
         # compiled likelihood reads through a variable, so that rebuilding
         # it (`_refresh_neighbourhoods`) needs no retracing
@@ -1425,7 +1454,10 @@ class NearestGP(_GPModel):
     def __repr__(self):
         s = "Nearest-data Gaussian process model\n\n"
         s += "Variable: " + self.variable + "\n"
-        s += "Neighbourhood: %d data\n\n" % self.n_near
+        s += "Neighbourhood: %d data\n" % self.n_near
+        if self.search is not None:
+            s += "Search: %r\n" % (self.search,)
+        s += "\n"
         s += "Kernel:\n"
         s += str(self.covariance)
         s += "\nWarping:\n"
@@ -1453,8 +1485,10 @@ class NearestGP(_GPModel):
                         <= 1e-9 * _np.abs(x_now).max():
                     return
         order = _neighbours.coarse_to_fine(x_now, seed=self.options.seed)
+        # with a search the ellipsoid is in the data's own coordinates
         self._earlier.assign(_neighbours.earlier_nearest(
-            x_now, order, int(self._earlier.shape[1])))
+            x_now if self.search is None else self._x.numpy(), order,
+            int(self._earlier.shape[1]), self.search))
         self._built = x_now
 
     @_tf.function
@@ -1579,8 +1613,10 @@ class NearestGP(_GPModel):
         the step along each axis at the grid's middle, and no wider than
         `_TILE_REACH` of the distance to the `k`-th nearest datum (the
         median over a sample of cells), so that a tile's neighbourhood
-        covers it however dense the data. All ones where a tile would be no
-        larger than a cell."""
+        covers it however dense the data. With a `search` that distance is
+        to the farthest datum of the row's neighbourhood, over the sampled
+        rows that have one. All ones where a tile would be no larger than a
+        cell."""
         size = _np.asarray(grid.grid_size)
         base = _np.minimum(size // 2, _np.maximum(size - 2, 0))
         cells = _np.vstack([base, _np.minimum(base + _np.eye(
@@ -1591,9 +1627,22 @@ class NearestGP(_GPModel):
         step = _np.linalg.norm(x[1:] - x[:1], axis=1)
         sample = _np.linspace(0, grid.n_data - 1,
                               min(512, grid.n_data)).astype(_np.int64)
-        near = tree.query(self._transform(_tf.constant(
-            grid.coordinates[sample], _tf.float64)).numpy(), k=k)[0]
-        reach = _np.median(_np.reshape(near, (len(sample), -1))[:, -1])
+        x_sample = self._transform(_tf.constant(
+            grid.coordinates[sample], _tf.float64)).numpy()
+        if self.search is None:
+            near = tree.query(x_sample, k=k)[0]
+            reach = _np.median(_np.reshape(near, (len(sample), -1))[:, -1])
+        else:
+            found = _neighbours.nearest(
+                self._x.numpy(), grid.coordinates[sample], k,
+                self._search_tree, self.search)
+            present = found < self._n_data
+            far = _np.where(present, _np.linalg.norm(
+                tree.data[_np.minimum(found, self._n_data - 1)]
+                - x_sample[:, None, :], axis=2), -1.0).max(axis=1)
+            # no row has data: no tile is wider than a cell
+            reach = _np.median(far[present.any(axis=1)]) \
+                if present.any() else 0.0
         side = min(self._TILE_SIDE,
                    2.0 * self._TILE_REACH * reach / _np.sqrt(len(size)))
         with _np.errstate(divide="ignore"):
@@ -1601,7 +1650,7 @@ class NearestGP(_GPModel):
         return _np.maximum(whole, 1).astype(_np.int64)
 
     def predict(self, newdata, n_sim: int = 0, n_near: "int | None" = None,
-                tiles: bool = True):
+                tiles: "bool | None" = None):
         """
         Makes a prediction on the specified coordinates.
 
@@ -1634,6 +1683,29 @@ class NearestGP(_GPModel):
         with `tiles=False`, has a neighbourhood per row, or per block. A
         row's answer depends on its tile alone, never on the blocks the
         call is split into.
+
+        **Search ellipsoid.** With a `search` a row's neighbourhood is the
+        data inside the ellipsoid centred on it, at most `max_per_octant`
+        of them nearest it in each octant of the ellipsoid's axes, and at
+        most `n_near` of all, nearest first, the distances being the
+        ellipsoid's (`SearchEllipsoid`). A tile's neighbourhood is the one
+        of its centre with the ellipsoid enlarged by the tile's
+        half-diagonal (the farthest of its rows from the centre, in the
+        ellipsoid's own units: the radius is `1 + half-diagonal`), the
+        octants taken about the centre, twice `n_near` data and twice
+        `max_per_octant` in each octant, as without a search. A block, with
+        `tiles` off, is treated as a tile of its sub-points. So a row of a
+        tile may condition on data a little outside its own ellipsoid, and
+        a row may be given data or none by the tile it falls in. The tile's
+        size follows from the distance to the farthest datum of a row's
+        neighbourhood, over the rows that have one. A neighbourhood with
+        no data (or fewer than the search's `min_data`) leaves a row at the
+        prior: `latent_mean` 0, `latent_variance` the prior variance plus
+        the noise, `prediction` and `noise_variance` accordingly, and each
+        realization the draw of the random-feature prior, unconditioned. Such
+        rows are flagged in `unconditioned` (1.0 where the row had no data,
+        0.0 where it had, missing where not predicted), and one warning
+        per call says how many.
 
         **Blocks.** A container whose locations are blocks (`Blocks1D`,
         `Blocks2D`, `Blocks3D`, `RotatedBlocks3D`, `BlockSet3D`) is read
@@ -1684,19 +1756,31 @@ class NearestGP(_GPModel):
         n_sim
             The number of realizations to store; none by default.
         n_near
-            The size of a row's neighbourhood; the model's `n_near` if left
-            out, and at most the number of data. Larger is more accurate
-            and costs `O(n_near^3)` a row, or a tile.
+            The size of a row's neighbourhood, at most; the model's `n_near`
+            if left out, and at most the number of data. Larger is more
+            accurate and costs `O(n_near^3)` a row, or a tile.
         tiles
-            Whether a regular grid is predicted in tiles (the default); with
-            `False` each row, or each block, has a neighbourhood of its own.
+            Whether a regular grid is predicted in tiles; with `False` each
+            row, or each block, has a neighbourhood of its own. Left out, it
+            is `True` for a model without a `search` and `False` for a model
+            with one: only row by row is a row's neighbourhood within its own
+            ellipsoid, and its flag its own. `True` with a `search` trades
+            that for speed.
 
         Raises
         ------
         ValueError
-            For `n_near` below 1, a negative `n_sim`, a container with a
+            For `n_near` below 1 or below the search's `min_data`, a negative
+            `n_sim`, a container with a
             support set, or realizations under a kernel with no random
             features (`Spherical`, `Cubic`).
+
+        Warns
+        -----
+        UserWarning
+            Once per call, when the model has a `search` and some rows have
+            no data inside it: they are the prior, and `unconditioned` says
+            which.
         """
         if self.data.n_dim != newdata.n_dim:
             raise ValueError("dimension of newdata is incompatible with model")
@@ -1708,6 +1792,10 @@ class NearestGP(_GPModel):
         if int(k) != k or k < 1:
             raise ValueError("n_near must be an integer of at least 1, got "
                              "%r" % (n_near,))
+        if self.search is not None and self.search.min_data > k:
+            raise ValueError("the search wants at least %d data in a "
+                             "neighbourhood, n_near=%d holds fewer"
+                             % (self.search.min_data, k))
         k = min(int(k), self._n_data)
         if int(n_sim) != n_sim or n_sim < 0:
             raise ValueError("n_sim must be an integer, 0 or more, got %r"
@@ -1737,6 +1825,10 @@ class NearestGP(_GPModel):
         dim = x_data.shape[1]
         n_sub = newdata.rows_per_location
         shape, cells, n_tile = [newdata.n_data], _np.ones(1, _np.int64), k
+        if tiles is None:
+            # a tile's rows share the data of the tile's enlarged ellipsoid,
+            # so a search is only honoured row by row
+            tiles = self.search is None
         if tiles and isinstance(newdata, _data.grids._GriddedData):
             grid_cells = self._tile_cells(newdata, tree, k)
             n_big = min(self._TILE_NEIGHBOURS * k, self._n_data)
@@ -1760,6 +1852,7 @@ class NearestGP(_GPModel):
             self.options.prediction_batch_size // n_rows))
         n_tiles = _neighbours.tile_count(shape, cells)
         n_blocks = -(-n_tiles // tiles_per_block)
+        n_unconditioned = 0
         for i, first in enumerate(range(0, n_tiles, tiles_per_block)):
             if self.options.verbose:
                 print("\rProcessing batch %s of %s       "
@@ -1774,9 +1867,26 @@ class NearestGP(_GPModel):
             # a tile's neighbourhood is that of its centre: the mean of its
             # rows that lie inside the grid
             inside = _np.repeat(valid, n_sub, axis=1)[:, :, None]
-            centre = (x_rows.numpy() * inside).sum(axis=1) \
-                / inside.sum(axis=1)
-            found = _neighbours.nearest(x_data, centre, n_tile, tree)
+            if self.search is None:
+                centre = (x_rows.numpy() * inside).sum(axis=1) \
+                    / inside.sum(axis=1)
+                found = _neighbours.nearest(x_data, centre, n_tile, tree)
+            else:
+                # the search's own coordinates are the data's, and the
+                # ellipsoid grows by how far the tile's rows are from its
+                # centre, in the ellipsoid's units
+                here = rows.reshape(n_here, n_rows, dim)
+                centre = (here * inside).sum(axis=1) / inside.sum(axis=1)
+                unit = self.search.unit_coordinates(rows).reshape(
+                    n_here, n_rows, dim)
+                half = _np.where(inside[:, :, 0], _np.linalg.norm(
+                    unit - self.search.unit_coordinates(centre)[:, None],
+                    axis=2), 0.0).max(axis=1)
+                cap = self.search.max_per_octant
+                found = _neighbours.nearest(
+                    self._x.numpy(), centre, n_tile, self._search_tree,
+                    self.search, 1.0 + half,
+                    None if cap is None else cap * max(1, n_tile // k))
             present = found < self._n_data
             safe = _np.where(present, found, 0)
             y_near = _tf.gather(y_data, safe)
@@ -1834,6 +1944,18 @@ class NearestGP(_GPModel):
                                                axis=1)[:, 0],
                 "noise_variance": _tf.reduce_mean(by_location(spread),
                                                   axis=1)[:, 0]}
+            if self.search is not None:
+                # a tile with no data leaves every one of its locations at
+                # the prior
+                empty = _np.broadcast_to(~present.any(axis=1)[:, None],
+                                         valid.shape)[valid]
+                n_unconditioned += int(empty.sum())
+                output["unconditioned"] = _tf.constant(empty, _tf.float64)
+            else:
+                # a flag left by an earlier prediction with a search is stale
+                output["unconditioned"] = _tf.fill(
+                    [int(_np.sum(valid))],
+                    _tf.constant(_np.nan, _tf.float64))
             if n_sim > 0:
                 within = by_location(draws)                 # [loc, sub, s]
                 output["simulations"] = _tf.reduce_mean(within, axis=1)
@@ -1849,6 +1971,13 @@ class NearestGP(_GPModel):
 
         if self.options.verbose:
             print("\n")
+        if n_unconditioned:
+            warnings.warn(
+                "%d of %d rows have no data inside the search ellipsoid "
+                "(or fewer than its min_data): their prediction is the "
+                "prior, their realizations are unconditioned draws of it, "
+                "and `unconditioned` is 1 there"
+                % (n_unconditioned, newdata.n_data), stacklevel=2)
 
 
 @_dataclasses.dataclass

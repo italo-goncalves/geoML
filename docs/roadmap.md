@@ -999,8 +999,11 @@ approximation in blocks. The assessment:
   (`NearestGP.predict(tiles=True)`, the default), ten times cheaper in the
   moments and 3 to 4 times in the whole call on Walker, a million 3-D cells
   in 6 s, with the tile edges' effect measured against the exact GP; and
-  block support as `VGPNetwork` reads it, with `dispersion`. Not done, so
-  the entry stays open: the search ellipsoid (E6); block support and tiles
+  block support as `VGPNetwork` reads it, with `dispersion`. Step E6 built
+  on 2026-12-15, same branch: `neighbours.SearchEllipsoid`, an optional
+  search ellipsoid with octants for training and prediction, with rows that
+  find no data returned as the prior and flagged (`docs/subset-conditioning.md`).
+  Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; non-Gaussian likelihoods and
   several variables (the entry's "model change" for `VGPNetwork`, option B of the
   record); deep networks; sample support; the Gaussian kernel, which a

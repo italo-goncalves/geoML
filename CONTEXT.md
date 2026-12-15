@@ -279,14 +279,29 @@ reader; here the model is one GP and only its conditioning is local),
 moving-window kriging (the same rule, without the trained kernel)
 
 **Neighbourhood**:
-The `n_near` data nearest a location, measured in the coordinates the
-covariance's transform gives. A prediction row has one among all the data
+The data a location conditions on, chosen by count and optionally limited
+by a search ellipsoid with a maximum per octant: the `n_near` data nearest
+the location, measured in the coordinates the covariance's transform gives,
+or, with a search ellipsoid, at most `n_near` of the nearest inside it, so
+that it may hold fewer or none. A prediction row has one among all the data
 (on a regular grid, the rows of a tile share one, of twice the data);
 a datum has one among the data before it in the ordering, which is what
 the training likelihood conditions on.
-_Avoid_: search ellipsoid (a neighbourhood is a count, not a volume),
-window, patch, subset (the research's word; the package says
+_Avoid_: window, patch, subset (the research's word; the package says
 neighbourhood)
+
+**Search ellipsoid** (`neighbours.SearchEllipsoid`):
+The optional volume that limits a neighbourhood, as a kriging plan states
+it: radii in the data's own coordinates and angles stated as the
+`Anisotropy` transforms state them, and a maximum number of data in each
+octant of the ellipsoid's own axes (quadrants in two dimensions, halves in
+one). Only data inside the ellipsoid centred on the location are
+candidates; distances are the ellipsoid's, not the kernel's. A location with
+no data inside takes the prior and is marked `unconditioned`. It is not the
+kernel's range: the transform of the covariance says how far data are
+correlated, the search ellipsoid says which data are used.
+_Avoid_: search neighbourhood, search window, search radius (an ellipsoid
+has three), the kernel's anisotropy
 
 **Tile** (`NearestGP.predict` on a regular grid):
 A box of grid cells, about half a range on a side in the coordinates the

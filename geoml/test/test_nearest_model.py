@@ -16,6 +16,7 @@
 """NearestGP: the model of nearest-data conditioning."""
 import os
 import tempfile
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -1014,3 +1015,260 @@ def test_the_sub_points_of_a_block_have_the_joint_law_of_the_field():
                                 + np.trace(sigma) / 9 - sigma.sum() / 81))
     got = _field(model, blocks, "dispersion")
     assert np.allclose(got, want, rtol=0.08), (got, want)
+
+
+# --------------------------------------------------------------------------- #
+# (h) a search ellipsoid with octants
+# --------------------------------------------------------------------------- #
+def _search(**kwargs):
+    kwargs.setdefault("maxrange", 10.0)
+    return neighbours.SearchEllipsoid(**kwargs)
+
+
+def _caught(call):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        call()
+    return [str(w.message) for w in caught]
+
+
+def test_a_search_wide_enough_changes_nothing():
+    """With every datum inside the ellipsoid and no limit per octant, in the
+    kernel's own metric, the model is the one without a search: the
+    training likelihood, rows, tiles, realizations."""
+    plain = _model(data=_cloud(150, 4, 2), n_near=12)
+    wide = _model(data=_cloud(150, 4, 2), n_near=12,
+                  search=neighbours.SearchEllipsoid(1e6))
+    assert np.array_equal(plain._earlier.numpy(), wide._earlier.numpy())
+    assert abs(float(plain.log_likelihood())
+               - float(wide.log_likelihood())) < 1e-10
+    grid = geoml.data.Grid2D(start=[0, 0], n=[23, 17], step=[4, 5])
+    other = geoml.data.Grid2D(start=[0, 0], n=[23, 17], step=[4, 5])
+    for tiles in (True, False):
+        plain.predict(grid, n_sim=3, tiles=tiles)
+        assert not _caught(lambda: wide.predict(other, n_sim=3, tiles=tiles))
+        for name in ("latent_mean", "latent_variance", "prediction",
+                     "noise_variance"):
+            assert np.allclose(_field(plain, grid, name),
+                               _field(wide, other, name), atol=1e-10), name
+        assert np.allclose(_simulations(grid), _simulations(other),
+                           atol=1e-5)
+        assert np.all(_field(wide, other, "unconditioned") == 0.0)
+    # and the plain model leaves the flag missing, as it was
+    assert np.all(np.isnan(_field(plain, grid, "unconditioned")))
+
+
+def test_a_row_with_no_data_inside_is_the_prior_and_is_flagged():
+    model = _model(n_near=12, search=_search(max_per_octant=2))
+    places = _points(150, 6, values=False)
+    n_sim = 4
+    seen = _caught(lambda: model.predict(places, n_sim=n_sim))
+    flag = _field(model, places, "unconditioned")
+    empty = flag == 1.0
+    assert set(np.unique(flag)) == {0.0, 1.0}
+    assert 10 < empty.sum() < 140
+    # one warning, with the number of rows
+    assert len(seen) == 1 and seen[0].startswith("%d of 150 rows"
+                                                  % empty.sum())
+
+    # the rows with no data in their ellipsoid, by looking at every datum
+    near = np.linalg.norm(
+        places.coordinates[:, None] - model.data.coordinates[None], axis=-1)
+    assert np.array_equal(empty, np.all(near > model.search.maxrange, axis=1))
+
+    variance = float(model.covariance.point_variance(model._x[:1])[0])
+    noise = float(model.parameters["noise"].get_value())
+    assert np.all(_field(model, places, "latent_mean")[empty] == 0.0)
+    assert np.allclose(_field(model, places, "latent_variance")[empty],
+                       variance + noise)
+    assert np.all(_field(model, places, "latent_variance")[~empty]
+                  < variance + noise)
+    # the realization there is the unconditioned draw of the prior
+    mixture = md._kernel_mixture(model._kernel)
+    x = model._transform(tf.constant(places.coordinates))
+    draw = md._prior_draw(mixture, 2, n_sim, model.options.seed)
+    prior = md._prior_at(x, draw, tf.constant(variance, tf.float64)).numpy()
+    assert np.allclose(_simulations(places)[empty],
+                       _raw(model, prior[empty]), atol=1e-4)
+    assert not np.allclose(_simulations(places)[~empty],
+                           _raw(model, prior[~empty]), atol=1e-2)
+    # and the prediction is what the prior says through the warping
+    assert np.allclose(_field(model, places, "prediction")[empty],
+                       _brute_expectation(
+                           model, np.zeros([empty.sum(), 1]),
+                           np.full([empty.sum(), 1], variance + noise),
+                           64).ravel(), rtol=1e-4)
+
+    # no warning where every row has data
+    full = _model(n_near=12, search=_search(maxrange=80.0))
+    assert not _caught(lambda: full.predict(_points(30, 6, values=False)))
+
+
+def test_a_search_selects_by_octant():
+    """Data crowded on one side of a row do not crowd out the other sides:
+    with a limit per octant the neighbourhood reaches across them."""
+    rng = np.random.default_rng(8)
+    df = pd.DataFrame({"X": np.concatenate([rng.uniform(40, 45, 40),
+                                            rng.uniform(56, 60, 4)]),
+                       "Y": np.concatenate([rng.uniform(48, 52, 40),
+                                            rng.uniform(48, 52, 4)])})
+    df["V"] = np.sin(df.X / 10) + 0.1 * rng.normal(size=len(df))
+    data = geoml.data.PointData(df, ["X", "Y"])
+    data.add_continuous_variable("V", df["V"].values)
+    place = geoml.data.PointData(pd.DataFrame({"X": [50.0], "Y": [50.0]}),
+                                 ["X", "Y"])
+    answers = []
+    for cap in (None, 2):
+        model = _model(data=data, n_near=6, search=_search(
+            maxrange=30.0, max_per_octant=cap))
+        found = neighbours.nearest(model._x.numpy(), np.array([[50., 50.]]),
+                                   6, model._search_tree, model.search)[0]
+        x = model._x.numpy()[found[found < len(df)]]
+        answers.append(np.sum(x[:, 0] > 50.0))
+        model.predict(place)
+    # without the limit the six nearest are all on the crowded side
+    assert answers == [0, 2]
+
+
+def test_rows_and_tiles_with_a_search():
+    """A tile has the neighbourhood of its centre, enlarged: a row it
+    leaves with no data has none in the tile's either, and rows and tiles
+    stay near each other where both have data."""
+    data = _cloud(200, 5, 2)
+    model = _model(data=data, n_near=12, search=_search(
+        maxrange=9.0, minrange=5.0, azimuth=40.0, max_per_octant=3))
+    grid = geoml.data.Grid2D(start=[0, 0], n=[40, 40], step=[2.5, 2.5])
+    model.predict(grid, n_sim=2, tiles=True)
+    tiled = _answer(grid), _field(model, grid, "unconditioned").copy()
+    model.predict(grid, n_sim=2, tiles=False)
+    rows = _answer(grid), _field(model, grid, "unconditioned").copy()
+    # left out, `tiles` is off for a model with a search
+    model.predict(grid, n_sim=2)
+    assert np.array_equal(
+        _field(model, grid, "unconditioned"), rows[1], equal_nan=True)
+    assert _cells(model, grid).max() > 1
+    # a tile's ellipsoid holds the row's, so a flagged tile row is flagged
+    # by rows too, and there are rows of both kinds
+    assert np.all(rows[1][tiled[1] == 1.0] == 1.0)
+    assert 0 < (tiled[1] == 1.0).sum() <= (rows[1] == 1.0).sum() \
+        < grid.n_data
+    both = (tiled[1] == 0.0) & (rows[1] == 0.0)
+    diff = _answer_difference(tiled[0][0], rows[0][0], both)
+    assert diff < 0.35, diff
+
+
+def _answer_difference(a, b, where):
+    """The RMS difference of two means, in units of their spread."""
+    d = a["latent_mean"][where] - b["latent_mean"][where]
+    return float(np.sqrt(np.mean(d ** 2)) / np.std(b["latent_mean"][where]))
+
+
+def test_a_block_has_the_search_of_its_sub_points():
+    model = _model(n_near=10, search=_search(max_per_octant=3))
+    blocks = geoml.data.Blocks2D(start=[0, 0], n=[19, 14], step=[5, 7],
+                                 discretization=[2, 2])
+    seen = _caught(lambda: model.predict(blocks, n_sim=3, tiles=False))
+    flag = _field(model, blocks, "unconditioned")
+    assert len(seen) == 1 and set(np.unique(flag)) == {0.0, 1.0}
+    assert np.all(_field(model, blocks, "latent_variance")[flag == 1.0]
+                  > _field(model, blocks, "latent_variance")[flag == 0.0]
+                  .min())
+
+
+def test_the_search_trains_on_ragged_neighbourhoods():
+    model = _model(data=_cloud(200, 5, 2), n_near=10,
+                   search=_search(maxrange=14.0, max_per_octant=2))
+    count = (model._earlier.numpy() < model._n_data).sum(axis=1)
+    assert count.min() == 0 and count.max() == 8 and count.mean() > 3
+    assert len(model._earlier.numpy()) == model._n_data
+
+    # the likelihood, written out: each datum's term from its own parents
+    x, y = model._x.numpy(), model._y.numpy()[:, 0]
+    mean = float(model.warping.parameters["mean"].get_value()[0])
+    std = float(model.warping.parameters["std"].get_value()[0])
+    z = (y - mean) / std
+    noise = float(model.parameters["noise"].get_value())
+    kernel = lambda a, b: model._kernel.kernelize(tf.constant(
+        np.linalg.norm(a[:, None] - b[None], axis=-1) / RANGE)).numpy()
+    total = -len(y) * np.log(std)
+    for i, near in enumerate(model._earlier.numpy()):
+        near = near[near < model._n_data]
+        m, v = 0.0, 1.0
+        if len(near):
+            w = np.linalg.solve(
+                kernel(x[near], x[near]) + noise * np.eye(len(near)),
+                kernel(x[near], x[i:i + 1])[:, 0])
+            m, v = w @ z[near], 1.0 - w @ kernel(x[near], x[i:i + 1])[:, 0]
+        total += -0.5 * ((z[i] - m) ** 2 / (v + noise) + np.log(v + noise)
+                         + np.log(2 * np.pi))
+    assert abs(float(model.log_likelihood()) - total) < 1e-7
+
+    # training works, moves the likelihood, and a batch estimates it
+    before = float(model.log_likelihood())
+    model.set_learning_rate(0.05)
+    model.train(8)
+    assert np.all(np.isfinite(model.training_log))
+    assert float(model.log_likelihood()) > before
+    model.train(2, batch_size=50)
+    assert np.isfinite(model.training_log[-1])
+
+
+def test_a_model_with_a_search_is_saved_with_it():
+    model = _model(n_near=12, search=_search(
+        maxrange=20.0, minrange=12.0, azimuth=40.0, max_per_octant=3,
+        min_data=2))
+    model.train(3)
+    before = _points(60, 6, values=False)
+    model.predict(before, n_sim=3)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model")
+        model.save(path)
+        loaded = md.NearestGP.open(path)
+    assert repr(loaded.search) == repr(model.search)
+    assert abs(float(loaded.log_likelihood())
+               - float(model.log_likelihood())) < 1e-9
+    after = _points(60, 6, values=False)
+    loaded.predict(after, n_sim=3)
+    for name in ("prediction", "latent_mean", "latent_variance",
+                 "unconditioned"):
+        assert np.allclose(_field(model, before, name),
+                           _field(loaded, after, name), atol=1e-10), name
+    assert np.allclose(_simulations(before), _simulations(after), atol=1e-5)
+
+
+def test_what_a_search_refuses():
+    _raises(ValueError, lambda: _model(search=3.0), "SearchEllipsoid")
+    _raises(ValueError, lambda: _model(n_near=2, search=_search(min_data=3)),
+            "at least 3")
+    _raises(ValueError, lambda: _model(search=neighbours.SearchEllipsoid(
+        10.0, 8.0, 5.0)), "midrange")
+    _raises(ValueError, lambda: _model(search=neighbours.SearchEllipsoid(
+        10.0, dip=20.0)), "dip")
+    model = _model(search=_search())
+    try:
+        model.predict(_points(5, 1), search=_search())
+    except TypeError:
+        return
+    raise AssertionError("predict took a search")
+
+
+def test_the_search_leaves_the_parameters_as_they_were():
+    plain, searched = _model(), _model(search=_search())
+    assert [p.variable.shape for p in plain.all_parameters] \
+        == [p.variable.shape for p in searched.all_parameters]
+
+
+def test_a_later_prediction_without_a_search_clears_the_flag():
+    places = _points(60, 8, values=False)
+    searched = _model(n_near=12, search=_search(max_per_octant=2))
+    searched.predict(places)
+    assert np.any(_field(searched, places, "unconditioned") == 1.0)
+    plain = _model(n_near=12)
+    assert not _caught(lambda: plain.predict(places))
+    assert np.all(np.isnan(_field(plain, places, "unconditioned")))
+
+
+def test_predict_refuses_a_neighbourhood_smaller_than_min_data():
+    model = _model(n_near=12, search=_search(min_data=2))
+    _raises(ValueError, lambda: model.predict(
+        _points(10, 9, values=False), n_near=1), "at least 2 data")

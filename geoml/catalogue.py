@@ -76,6 +76,7 @@ FUNCTIONS = {
     "geoml.models.NearestGP.predict": "workflow",
     "geoml.models.NearestGP.save": "workflow",
     "geoml.models.NearestGP.open": "workflow",
+    "geoml.data.neighbours.SearchEllipsoid": "workflow",
     "geoml.models.refine": "workflow",
     "geoml.models.cross_validate": "workflow",
     "geoml.models.score_measurements": "workflow",
@@ -143,6 +144,9 @@ WORKFLOW = {
     "nearest": {
         "model": "geoml.models.NearestGP",
         "options": "geoml.models.GPOptions",
+        # limits a neighbourhood to an ellipsoid, with a most per octant;
+        # given to the model's `search`
+        "search": "geoml.data.neighbours.SearchEllipsoid",
         "seed": "geoml.stats.random.set_seed",
         "train": "geoml.models.NearestGP.train",
         "predict": "geoml.models.NearestGP.predict",

@@ -6,7 +6,9 @@ legacy `GP` and with nothing of `VGPNetwork` or `BasicGP` touched. Measured
 on Walker Lake (section 3). Not released. Since 2026-12-14 `GP` itself
 follows `NearestGP`'s conventions (section 3, "GP as the reference"), and
 both write `noise_variance`. Since 2026-12-15 `NearestGP.predict` takes
-tiles on regular grids and block support (section 3, "Tiles and blocks").
+tiles on regular grids and block support (section 3, "Tiles and blocks"), and
+`NearestGP` takes an optional search ellipsoid with octants (section 3,
+"Search ellipsoid").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -370,6 +372,176 @@ halves the error again for 10 to 20% more time; not adopted, so as to
 follow the research. `_TILE_REACH` was not swept: 0.6 gave a better 3-D
 result than none, which is its only evidence.
 
+### Search ellipsoid (2026-12-15, step E6)
+
+`neighbours.SearchEllipsoid(maxrange, midrange, minrange, azimuth, dip,
+rake, max_per_octant, min_data)` is the new last constructor argument of
+`NearestGP`, `search=None`; `None` is exactly the behaviour above.
+
+**Definition.** A datum is a candidate for a row if it lies inside the
+ellipsoid centred on the row. The ellipsoid's own axes cut the candidates
+into sectors (octants, quadrants in 2-D, halves in 1-D, by the sign of the
+datum's coordinate along each axis; a datum on the boundary takes the positive
+side); in each sector the `max_per_octant` nearest are kept, then the
+`n_near` nearest of those, nearest first. The neighbourhood may hold fewer
+than `n_near` data, or none; with fewer than `min_data` it is none. Radii
+are in the data's coordinates; the angles are the `Anisotropy2D` and
+`Anisotropy3D` conventions (azimuth clockwise from north aligned with the
+longest axis; in 3-D dip and rake, the longest radius on the second axis
+as the transform has it), tested equal to those transforms.
+
+**Which metric.** "Nearest" is measured in the ellipsoid's own metric (the
+distance in units of its radii), as GSLIB's `kt3d` and `sgsim` search does,
+and not in the kernel's. The alternative, ranking the candidates by the
+kernel's transformed distance, would keep the most correlated data, but the
+sectors and the boundary are the ellipsoid's anyway and one metric keeps one
+k-d tree (built on the data in the ellipsoid's units, where the ellipsoid is
+the unit ball and the octants are the signs of the coordinates). With the
+ellipsoid wide, no limit per sector and an isotropic kernel the two agree
+(tested: the model equals the one without a search).
+
+**One place.** `nearest` and `earlier_nearest` both choose with `_within`.
+A row's query asks the tree for the `max(2 n_near + 1, 2 * 2^d *
+max_per_octant)` nearest points inside the ball, keeps by sector with
+vectorized cumulative counts (a loop over the 2^d sectors, none over rows),
+and is certified exact when it holds `n_near` kept points or reaches the
+ball's edge (every point not yet seen is farther than all those seen); the
+rows that are not certified ask again with twice as many, up to all the
+data. So nothing is truncated. Cost per row `O(2^d max_per_octant log N)`
+while every sector holds that many candidates; a row near the edge of the
+data, with an empty sector, looks at all `c` data inside its ellipsoid,
+`O(c)`, a bound that is the same for GSLIB's scan. Memory: a block of
+queries holds at most about 4 million numbers (`_BUDGET`), whatever the number of
+rows.
+How often the query is repeated depends on the data, not on a bound:
+on the 480 clustered data below (12 holes), 1 200 places, 2 per octant and
+`n_near` 16, a radius of 60 took passes of 33, 66, 132, 264 and 480 points
+asked for 1 200, 1 200, 1 163, 761 and 65 of the places, and a radius
+beyond the domain took 849 of them to all the data; a radius of 25 stopped
+at 132 points for 27 places. Any place with an octant that holds fewer than
+`max_per_octant` data inside the ellipsoid (the places near the edge of the
+data) must see every datum inside to be sure, so on a large data set a very
+large ellipsoid with a limit per octant costs `O(N)` a place there, as a
+scan does; size the ellipsoid to the kriging plan, not to the domain. When
+the query reaches all the data, a pass holds so few places at once (the
+`_BUDGET` divided by the data) that the loop over passes becomes a loop over
+places: a reviewer's 3-D uniform case of 100 000 data and 5 000 places with
+an ellipsoid covering all of them, 4 per octant, took 96 s (0.14 s at a radius
+a tenth of the domain, 2.95 s at 0.3, 0.01 s for plain nearest). Also,
+`n_near` 32 with 4 per octant is capped at 16 in 2-D (four quadrants).
+
+**Padding.** An empty place is already a masked slot (`present`): its
+covariance entries are zero, its diagonal one, its cross term zero. A test
+compares means, variances, weights, realizations and likelihood terms of
+neighbourhoods with 0 to 8 data against NumPy solving each on its present
+data alone: 1e-11, and a row with none has mean 0 and variance the
+prior's. The likelihood term of a datum with no parent is its marginal
+density.
+
+**Rows, tiles, blocks.** A tile's neighbourhood is the one of its centre (the
+mean of its rows inside the grid) with the ellipsoid enlarged to radius `1 +
+h`, `h` being the farthest row of the tile from the centre in the
+ellipsoid's units, the octants about the centre, and twice the limits
+(`2 n_near` data, `2 max_per_octant` per octant), as without a search. A
+block with `tiles=False` is a tile of its sub-points. A row therefore may
+take data a little outside its own ellipsoid, and a tile with none leaves all
+its rows empty; a row flagged in tile mode is flagged in row mode, not the
+other way (tested). With tiles on, the default for a grid, the radius a
+user typed is therefore not the whole rule: use `tiles=False` where the
+flags and the data a row sees must follow its own ellipsoid. Measured
+by a reviewer against rows mode, where both have data (latent sd about 1):
+no search rms 0.020, max 0.09; circle of radius 25 with 4 per octant rms 0.025,
+max 0.13; ellipse 40 by 15 at azimuth 30 rms 0.051, max 0.54; circle of
+radius 10 rms 0.064, max 0.55, and in that last case 21 cells empty in row
+mode have data in tile mode. The tile's size cap (`_tile_cells`) takes the distance
+to the farthest datum of the row's own neighbourhood, over the sampled rows
+that have one, in place of the `n_near`-th nearest.
+
+**Empty rows.** A row with no data (or fewer than `min_data`) is the prior:
+`latent_mean` 0, `latent_variance` prior variance plus noise, `prediction`
+and `noise_variance` from that normal, realizations the unconditioned
+random-feature prior draw (tested equal to it). Each is flagged in the new
+column `unconditioned` of `ContinuousVariable`, and one `UserWarning` per
+`predict` says how many rows. The column holds 1.0 flagged, 0.0 conditioned
+and NaN where never written. It is a float and not a `bool` because the
+container's attributes use NaN for missing, and a bool column cannot
+be missing: an all-False column would enter every export of every
+continuous variable. Without a `search` it is never written.
+
+**Not in `predict`.** `predict` takes no `search`: the ellipsoid is part of
+what the model was trained on and what it is saved as, and `None` could not
+say "no search" against "the model's". To try another, build a second model.
+
+Measurements (CPU, one machine with other work on it; warm; median of three,
+the whole experiment run twice, the two within 3%). Walker Lake, 470 data,
+the 78 000-cell grid, Matern32 range 30, `n_near=32`, untrained, `ZScore`,
+`n_sim=0`, a circular ellipsoid of radius 45 (about 38 data inside on
+average; no row without data):
+
+| | rows | tiles | training, s per full-batch step |
+|---|---|---|---|
+| no search | 2.23 and 2.28 s | 0.52 and 0.54 s | 0.036 |
+| ellipsoid only | 2.43 and 2.44 s | 0.53 and 0.54 s | 0.036 |
+| ellipsoid, 4 per octant (at most 16) | 2.86 and 2.92 s | 0.55 and 0.57 s | 0.036 |
+
+(The search costs 9% and 29% of the rows' time, the extra being the
+cap by sector and the sparser tile reach, and 2 to 6% of the tiles'; the
+table of earlier neighbours takes 0.01 s in all three, the likelihood
+reading the same `[N, n_near]` table.)
+
+*Accuracy against the exact GP, clustered 3-D data.* 12 holes, 3 of them
+inclined, a sample every 2.5 over 100 (480 data in a cube of side 100), a draw of
+a Matern32 GP of range 30 with noise 0.1, 1 200 random places in the cube
+(more than 800 of them farther than 10 from any datum), parameters fixed at
+the generating ones, rows mode, three seeds, mean over seeds. Error of the
+latent mean in the exact posterior's field sd, RMS over places (and over those
+farther than 10 from the data), and the ratio of the field variance to the
+exact one, median and maximum:
+
+| neighbours | RMS error | RMS far | variance ratio, median / max |
+|---|---|---|---|
+| plain, 16 nearest | 0.196 | 0.184 | 1.029 / 1.33 |
+| octants, 2 per octant, 8 octants (16) | 0.234 | 0.212 | 1.033 / 1.25 |
+| plain, 32 nearest | 0.119 | 0.119 | 1.010 / 1.17 |
+| octants, 4 per octant (32) | 0.159 | 0.145 | 1.013 / 1.18 |
+
+**The octants did not improve the answer in this case** (sample spacing 2.5
+against a range of 30; the result depends on the regime, see the next
+paragraph): at equal neighbour count
+they err 19% (16) and 33% (32) more than the plain nearest data, in two seeds of
+three; in the third (32 neighbours) they tie, and at 16 they lose in all three.
+The variance is over-stated alike (the maximum ratio 1.25 against 1.33 at 16, 1.18
+against 1.17 at 32). The nearest data, crowded along the hole, carry
+more of the information than the farther ones the octants swap them
+for. The octants' reason is the classical one, to spread the weights
+around the row and keep one hole's samples from screening the others, and
+this test, which scores the error against the exact GP at the same
+parameters, does not credit it. A wider test (other
+ranges, anisotropy, noise, a trained fit) was not run here. An independent
+check of the same kind (isotropic Matern32, range 40 before the clamp, noise
+0.1, 3 seeds, truth the exact GP, mean RMS error in field sd, in
+rows mode) found the octants' effect to depend on the sampling: with 14
+holes sampled every 2 the octants tie at 16 neighbours (0.169 against 0.171)
+and lose at 32 (0.132 against 0.110, in 3 seeds of 3), and with 12 holes
+sampled every 0.5 (720 data) they win at both, in every seed (16: 0.107 against
+0.123; 32: 0.096 against 0.102). The variance ratio's median was 1.00 to 1.03
+in all arms. So the octants help where samples along a hole are much closer
+than the range, and hurt or tie where they are not; that check is the
+reviewer's and was not rerun for this note. A radius of 60 gave
+the same answers as no radius where it left a row with data, and flagged 1
+of the 1 200 places in one seed.
+
+*Rows against tiles with a search*, synthetic 2-D (200 data in a square of
+100, Matern32 range 40, an ellipsoid 9 by 5 at azimuth 40, 3 per quadrant,
+`n_near` 12, 1 600 cells in tiles of 2 by 2): 36 cells without data in tile
+mode against 148 in row mode (every tile-empty cell is row-empty; 112 row-empty
+cells take the data of their tile's enlarged ellipsoid); where both have data
+the means differ by 0.135 of their sd RMS (0.85 at most, at a cell that
+reaches its tile's data across the ellipsoid's edge). With a search and sparse
+data rows mode is the faithful one; the tile rule trades the faithful
+ellipsoid, a row's own, for speed. For that reason `tiles` left out is off for
+a model with a search; `tiles=True` asks for the tile rule.
+
 ### Walker Lake
 
 The roadmap's gate, run before the model (470 data, `V`, the 78 000-cell
@@ -423,13 +595,14 @@ scores or memory at equal time), then B's site machinery if it pays.
 
 ## 5. Not done
 
-- A search ellipsoid with octants (step E6): `nearest` is where it goes.
+- A search ellipsoid with octants (step E6): built, see "Search ellipsoid".
+  Not done: a search in `GP`; a tile rule that keeps a row's own ellipsoid
+  (a row mask on the tile's data); a `predict` argument to replace it; a
+  wider accuracy test of the octants.
 - Block support and tiles in `GP`; `dispersion` without realizations.
 - A support set (`PointData.set_support`) in `NearestGP.predict`: refused with
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
   `_support_weights`.
-- `_tile_cells` queries the tree for its own reach; the search ellipsoid
-  (E6) must change it with `nearest`.
 - `_TILE_REACH` is one value from one 3-D case.
 - Non-Gaussian likelihoods (the sites of B), several variables, deep
   networks, sample support, and a trend or directional data in

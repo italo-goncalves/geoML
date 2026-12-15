@@ -73,6 +73,34 @@ otherwise, as for points. There is no `predict` argument for it: `VGPNetwork`
 has none either, the support is the container's. `GP` does not read blocks.
 A container with a support set (`PointData.set_support`) raises a
 `ValueError` in `NearestGP.predict`, as its sub-points are not read.
+* **A search ellipsoid for `NearestGP`** (step E6): `neighbours.SearchEllipsoid`
+(`geoml.data.neighbours`, catalogued under the workflow `nearest`), given as
+the new last constructor argument `search=None`, so every call and saved
+model that does not pass it is exactly as before. Its radii (`maxrange`,
+`midrange`, `minrange`, in the data's own coordinates) and angles (`azimuth`,
+`dip`, `rake`) are stated as `Anisotropy2D` and `Anisotropy3D` state
+a kernel's (tested equal to them), with `max_per_octant` (quadrants in two
+dimensions, halves in one) and `min_data`. A row's neighbourhood is the
+data inside the ellipsoid centred on it, at most `max_per_octant` nearest in
+each octant of the ellipsoid's axes, then at most `n_near` nearest, the
+distances being the ellipsoid's. It applies to training (a datum with no
+parent inside its ellipsoid has the marginal density as its term) and to every
+`predict`; it is the model's, saved with it, and `predict` takes no other.
+A tile takes the neighbourhood of its centre with the ellipsoid enlarged by
+the tile's half-diagonal and twice the limits. A row with no data inside is
+the prior (latent mean 0, variance the prior's plus the noise, realization the
+unconditioned prior draw) and is flagged in the new column
+`unconditioned` of a continuous variable (a float, not a bool: 1.0 flagged,
+0.0 conditioned, missing where never written, so no export changes; it shows in the variable's
+`tree()`), with one warning per
+`predict` call that counts them. The neighbourhood is found by one function
+for rows, tiles and training, exact however many data lie inside an ellipsoid, at a cost per row of
+the data inside when an octant is short (a Python loop over rows once the
+query reaches all the data).
+With a `search`, `predict` goes row by row unless `tiles=True` is given
+(`tiles` left out is on only for a model without one), because a tile's rows
+share the data of the tile's enlarged ellipsoid.
+`geoml.data.neighbours` is now reachable as an attribute of `geoml.data`.
 * `NearestGP`'s and `GP`'s noise quadrature squares with `tf.square` rather
 than `** 2` (the same numbers, a quarter less time at `n_sim=0` on a
 tiled grid).

@@ -20,8 +20,9 @@ paths, traversal, the attribute), `variables` the variable family,
 `meshes` the triangulated surfaces and solids, `blocks` the block models,
 `io` the Zarr persistence, `meshsets` every contour of a column as one
 set, `geoh5` the Geoscience ANALYST interchange,
-`drillhole` the drilling databases and `inducing` the inducing-point
-helpers.
+`drillhole` the drilling databases, `inducing` the inducing-point
+helpers and `neighbours` the neighbourhoods of nearest-data conditioning,
+with the `SearchEllipsoid` that limits them.
 
 This facade re-exports everything `geoml.data` held when it was one
 module, so `geoml.data.PointData` keeps resolving -- in user code and in
@@ -46,5 +47,5 @@ from geoml.data.containers import _SpatialData
 # would only resolve after some `to_geoh5` call had imported it first.
 from geoml.data import (base, variables, containers, grids, meshes, blocks,
                         io, meshsets, geoh5, drillhole, inducing,
-                        contacts)
+                        contacts, neighbours)
 from geoml.data.drillhole import DrillholeData, IntervalTable

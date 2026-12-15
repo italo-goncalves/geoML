@@ -903,6 +903,13 @@ class ContinuousVariable(_Variable):
         with the noise integrated out, so this is what has to be added back to
         compare against an assay. Missing where the prediction was made with
         `include_noise=False`, there being no integration to read it from.
+    unconditioned : _Attribute
+        Whether the prediction here is the prior alone: 1 where a
+        `NearestGP` with a search ellipsoid found no data inside it and
+        reports the prior (its latent mean 0, its variance the prior's plus
+        the noise), 0 where it conditioned on some, missing where it did not
+        say. A number rather than a boolean, so that it stays missing, and
+        out of every export, until a model writes it.
     simulations : ArrayStore
         Draws from the variable's posterior distribution, in a single
         `(n_data, n_sim)` array. Use `simulation()` to get one of them as an
@@ -927,7 +934,7 @@ class ContinuousVariable(_Variable):
     """
     _ZARR_ATTRS = ("measurements", "censoring", "latent_mean",
                    "latent_variance", "prediction", "dispersion",
-                   "noise_variance")
+                   "noise_variance", "unconditioned")
     _PREDICTED_MARKER = "prediction"
     _ZARR_HAS_SIMS = True
     # a mixture of likelihoods' population per realization, beside them
@@ -943,6 +950,8 @@ class ContinuousVariable(_Variable):
         "prediction": ("value", "unit"),
         "dispersion": ("uncertainty", "unit_squared"),
         "noise_variance": ("uncertainty", "unit_squared"),
+        # 1 where the prediction is the prior's, for want of data
+        "unconditioned": ("value", "flag"),
         "quantiles": ("value", "unit"),
         # the share of the realizations at or below a cut-off
         "probabilities": ("value", "unit_interval"),
@@ -977,6 +986,7 @@ class ContinuousVariable(_Variable):
     prediction: _Attribute
     dispersion: _Attribute
     noise_variance: _Attribute
+    unconditioned: _Attribute
     simulations: _storage.ArrayStore | None
     cutoffs: list[float] | None
     unit: "str | float | None"
@@ -1023,6 +1033,12 @@ class ContinuousVariable(_Variable):
         # integrates that noise out, so this is the piece to add back before
         # comparing with an assay.
         self.noise_variance = self._Attribute(coordinates)
+
+        # Where a model that limits its neighbourhoods by a search ellipsoid
+        # found no data and reports the prior: 1 there, 0 elsewhere it was
+        # predicted. A number, not a boolean, because a boolean cannot be
+        # missing and an all-False column would then enter every export.
+        self.unconditioned = self._Attribute(coordinates)
 
         # A single (n_data, n_sim) store (NumPy or Zarr by size); None until
         # ``allocate_simulations`` is called.
@@ -1276,6 +1292,9 @@ class ContinuousVariable(_Variable):
 
         if "noise_variance" in kwargs.keys():
             self.noise_variance.values[idx] = column("noise_variance")
+
+        if "unconditioned" in kwargs.keys():
+            self.unconditioned.values[idx] = column("unconditioned")
 
         for key, target in (("proportions", self.proportions),
                             ("divided", self.divided)):
