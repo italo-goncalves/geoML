@@ -1543,11 +1543,13 @@ class _NearestConditioning:
 
     def _tile_realizations(self, x_data, safe, present, x_rows, n_here,
                            n_rows, n_sim, dim, variance, prior, weights,
-                           y_near, noise_near):
+                           y_near, noise_near, seed=None):
         """The latent realizations `[tiles, rows, n_sim]` of a block of
         tiles by Matheron's rule (`geoml.latent.nearest.tile_draws`), with
         one prior draw and one noise draw per datum, shared by every row
-        that uses it."""
+        that uses it. The noise draws are a function of `seed`, the
+        model's if left out (the prior's is the `prior` given)."""
+        seed = self.options.seed if seed is None else seed
         # the data the block's neighbourhoods use, once each
         used, back = _np.unique(safe, return_inverse=True)
         back = back.reshape(safe.shape)
@@ -1555,7 +1557,7 @@ class _NearestConditioning:
         # one noise draw per datum, a function of its number
         normals_used = _latent.network._location_normals(
             _tf.constant(used[:, None], _tf.float64), n_sim,
-            [self.options.seed, 3], _NOISE_KEY)
+            [seed, 3], _NOISE_KEY)
         return _nearest.tile_draws(
             weights, y_near, noise_near, _tf.constant(present),
             _tf.reshape(_prior_at(

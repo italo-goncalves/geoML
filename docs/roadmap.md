@@ -1024,10 +1024,16 @@ approximation in blocks. The assessment:
   default, and several variables of independent latents on `SiteVGP`
   (`docs/subset-conditioning.md`, "What the case studies use" for what is
   next).
+  Step V4b built on 2026-12-15, same branch: a categorical variable on
+  `SiteVGP` (`CategoricalGaussianIndicator`, a `SiteGP` of one latent a
+  category, sites `[n_data, n]`; `train_full` refused, the kernel is set and
+  `train_sites` fits the sites; `docs/subset-conditioning.md`, "Categorical
+  variables").
   Not done, so the entry stays open: block support and tiles
-  in `GP`; `dispersion` without realizations; several latents of one
-  variable, correlated latents
-  and the categorical and joint-draw likelihoods (the entry's "model change"
+  in `GP`; `dispersion` without realizations; correlated latents, the
+  other categorical likelihoods, the compositional and the joint-draw
+  likelihoods, a signed-precision local solve and a trained kernel for a
+  categorical variable (the entry's "model change"
   for `VGPNetwork`, option B of the record; step V4 of the plan, on
   `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with
   realizations, tiles or a non-`Bernoulli` child; sample support; the Gaussian kernel in

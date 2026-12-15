@@ -15,6 +15,6 @@ Its tree is built of the nodes of `geoml.latent.sites`, not of
 
 ```{eval-rst}
 .. automodule:: geoml.latent.sites
-   :members: SiteInput, SiteGP, neighbour_radius
+   :members: SiteInput, SiteGP, neighbour_radius, indicator_targets
    :show-inheritance:
 ```

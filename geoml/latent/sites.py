@@ -34,7 +34,7 @@ __all__ = ["SiteInput", "SiteGP", "neighbour_radius", "site_moments",
            "gram_moments", "gram_row_moments", "second_moment_rows",
            "parent_law",
            "expected_gram", "gram_log_density", "site_targets",
-           "expected_log_lik", "site_step", "SITE_FLOOR"]
+           "expected_log_lik", "indicator_targets", "site_step", "SITE_FLOOR"]
 
 import types as _types
 
@@ -135,8 +135,11 @@ class SiteGP(_network._FunctionalLatentVariable):
             `geoml.latent.Concatenate` of a `SiteInput` and a `SiteGP` that
             reads it.
         size
-            Number of output latent variables; one, until the model takes
-            several (design record, step V4).
+            Number of output latent variables: one, or, for a categorical
+            variable, the number of its categories, as in `BasicGP`. The
+            latents are independent, with one kernel and one set of ranges
+            between them; a site model of them is `SiteVGP`'s indicator
+            likelihoods. Not for a second layer.
         kernel
             A `kernels` kernel that is a function of the distance alone
             (the model refuses the others). A fresh `Matern32` if omitted:
@@ -150,17 +153,21 @@ class SiteGP(_network._FunctionalLatentVariable):
             A name for this node, shown in the printed network and accepted
             by `get_node`. Numbered automatically if omitted.
         """
-        if size != 1:
-            raise NotImplementedError(
-                "SiteGP: a node of %r latent variables; the site model "
-                "serves one latent variable until step V4 of "
-                "docs/subset-conditioning.md" % (size,))
+        if int(size) != size or size < 1:
+            raise ValueError("SiteGP: size must be an integer of at least "
+                             "1, got %r" % (size,))
         deep = isinstance(parent, _network.Concatenate)
+        if deep and size != 1:
+            raise NotImplementedError(
+                "SiteGP: a second layer of %r latent variables; the "
+                "second layer serves one (step V4 of "
+                "docs/subset-conditioning.md)" % (size,))
         if deep:
             joined = parent.parents
             if len(joined) != 2 or not isinstance(joined[0], SiteInput) \
                     or not isinstance(joined[1], SiteGP) \
-                    or joined[1].deep or joined[1].parent is not joined[0]:
+                    or joined[1].deep or joined[1].parent is not joined[0] \
+                    or joined[1].size != 1:
                 raise ValueError(
                     "SiteGP: a second layer reads Concatenate(root, inner), "
                     "the SiteInput and a SiteGP of one layer that reads it; "
@@ -693,6 +700,38 @@ def site_targets(likelihood, y, m, v):
     return g, dv
 
 
+def indicator_targets(likelihood, y, m, v):
+    """
+    `site_targets` of an indicator likelihood: `g = d ell / d m` and
+    `d ell / d v` of `ell(m, v) = log_lik(m, v)` at the local marginals of
+    each of its latents.
+
+    The likelihood is a sum over the categories of a function of that
+    category's latent alone, so each derivative is that of one latent's
+    term and a site of a datum moves from its own latent's marginal.
+    `log_lik` is the likelihood's own function of the mean and variance
+    (it already integrates the latent out), differentiated by autodiff.
+
+    Parameters
+    ----------
+    likelihood
+        A `geoml.likelihood.CategoricalGaussianIndicator`.
+    y
+        `[n, L]`, the indicators as the variable holds them.
+    m, v
+        `[n, L]`, the means and variances.
+
+    Returns
+    -------
+    g, dv
+        `[n, L]` and `[n, L]`.
+    """
+    with _tf.GradientTape() as tape:
+        tape.watch([m, v])
+        total = likelihood.log_lik(m, v, y, _tf.ones_like(y))
+    return tape.gradient(total, [m, v])
+
+
 def expected_log_lik(likelihood, y, m, v):
     """
     `sum_i ell_i(m_i, v_i)`, a scalar whose gradient in `m` and `v` is
@@ -715,7 +754,8 @@ def expected_log_lik(likelihood, y, m, v):
         + _tf.reduce_sum(_tf.stop_gradient(dv) * (v - _tf.stop_gradient(v)))
 
 
-def site_step(lam, eta, m, g, dv, damping=0.5, signed=False):
+def site_step(lam, eta, m, g, dv, damping=0.5, signed=False,
+              projected=False):
     """
     One damped step of the sites towards the fixed point of the
     conditional-variational-inference (natural-gradient) updates: with
@@ -737,6 +777,13 @@ def site_step(lam, eta, m, g, dv, damping=0.5, signed=False):
     signed
         Leave a negative precision as it comes; otherwise it is held at
         `SITE_FLOOR`.
+    projected
+        For a likelihood whose `h` can be negative where it is not concave
+        in the variance (the indicators'), hold `h` itself at `SITE_FLOOR`
+        before both updates: the natural mean then agrees with the
+        precision. Without it the natural mean takes the unheld `h m`,
+        which is unbounded where the mean is on the wrong side of a datum
+        and makes the sweeps diverge.
 
     Returns
     -------
@@ -744,6 +791,8 @@ def site_step(lam, eta, m, g, dv, damping=0.5, signed=False):
         `[n]`, the new sites.
     """
     h = -2.0 * dv
+    if projected:
+        h = _tf.maximum(h, SITE_FLOOR)
     new_lam = (1.0 - damping) * lam + damping * h
     new_eta = (1.0 - damping) * eta + damping * (g + h * m)
     if not signed:

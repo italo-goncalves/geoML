@@ -177,6 +177,9 @@ WORKFLOW = {
         "search": "geoml.data.neighbours.SearchEllipsoid",
         "seed": "geoml.stats.random.set_seed",
         "train": "geoml.site_models.SiteVGP.train_full",
+        # the sites of every datum, for the likelihoods that have them
+        # (a categorical variable's are fitted with this alone)
+        "fit_sites": "geoml.site_models.SiteVGP.train_sites",
         # a second layer (two variables): the parent is trained first
         "train_parent": "geoml.site_models.SiteVGP.train_parent",
         "predict": "geoml.site_models.SiteVGP.predict",

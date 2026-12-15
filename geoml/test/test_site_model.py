@@ -409,9 +409,13 @@ def test_what_the_site_model_refuses():
     data = _points(80, 3)
     leaf = sites.SiteGP(sites.SiteInput(data), kernel=kr.Constant())
     _raises(ValueError, lambda: _build(data=data, leaf=leaf), "Constant")
-    _raises(NotImplementedError,
-            lambda: sites.SiteGP(sites.SiteInput(data), size=2),
-            "step V4")
+    # a node of several latent variables is built (a categorical variable's,
+    # `test_site_categorical.py`), for the likelihood of as many
+    _raises(ValueError, lambda: sites.SiteGP(sites.SiteInput(data), size=0),
+            "at least 1")
+    _raises(ValueError, lambda: _build(
+        data=data, leaf=sites.SiteGP(sites.SiteInput(data), size=2)),
+        "one latent to each category")
     _raises(ValueError, lambda: sites.SiteGP(object()), "SiteInput")
     # a search wants more data than a neighbourhood holds
     _raises(ValueError, lambda: _build(

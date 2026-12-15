@@ -292,7 +292,10 @@ negative) and a natural mean, found by damped sweeps of conditional-variational
 inference over the datum's nearest sites (`train_sites`), and a prediction row
 conditions on its nearest sites as Gaussian data of value natural mean over
 precision and noise variance one over precision (a pseudo-observation, a word
-for this one use). Step V2 of `docs/subset-conditioning.md`.
+for this one use). A categorical variable has a pair for each of its
+categories' latents, one precision no smaller than 1e-8 for each, found by
+sweeps that keep the precision from going negative (step V4b). Step V2 of
+`docs/subset-conditioning.md`.
 _Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
 master site and dense site (research terms the package does not use)
 
@@ -319,6 +322,9 @@ objectives; the root's transform is shared, nothing else is. Two variables
 where one leaf reads the other are a second layer instead; latents that
 share nodes (a `LinearCombination`) are not independent and are not built.
 Step V4a of `docs/subset-conditioning.md`.
+A categorical variable is the other case of several latents: one variable, a
+`CategoricalGaussianIndicator`, and a `SiteGP` of one latent a category, which
+are independent a priori and mean-field in the posterior (step V4b).
 _Avoid_: multi-output site model, multitask (the variables share no latent)
 
 **Neighbourhood**:

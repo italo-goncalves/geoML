@@ -280,6 +280,28 @@ whose leaves are a parent and its child are still a second layer. Three
 variables with one leaf, which raised `NotImplementedError` naming step V4,
 now raise `ValueError`. `NearestGP`, `GP` and a one-variable `SiteVGP` are
 identical to the last bit to what they were.
+* **`site_models.SiteVGP`, step V4b: categorical variables.** A
+`CategoricalGaussianIndicator` on a categorical variable, with a leaf
+`SiteGP(root, size=n, ...)` of a latent for each category (the construction
+`VGPNetwork` writes with `BasicGP(size=n)`: independent latents, one kernel
+and one set of ranges). A datum has a site for each latent (`sites()` gives
+`[n_data, n]` arrays), mean-field across the latents; the targets are the
+derivatives of the likelihood's own `log_lik` in each latent's marginal mean
+and variance (new `latent.sites.indicator_targets`, by autodiff, equal to
+central differences and to the closed form to 1e-6), precisions are held at
+or above 1e-8, and `train_sites` runs the damped sweeps with Anderson
+acceleration. The fixed point is the bound's maximum over non-negative site
+precisions, not `VGPNetwork`'s optimum where a datum disagrees with its
+neighbours (`docs/subset-conditioning.md`, "Categorical variables", for the
+measured difference). `predict` writes the fields `VGPNetwork` writes; with
+`n_sim` the latents' realizations are independent, latent `l` drawing from the
+seed `options.seed + 1000 l`. `train_full` raises `NotImplementedError` for a
+categorical variable (the rule-S M-step lands 13% off the range's optimum);
+set the ranges and call `train_sites`. The other categorical likelihoods,
+`CensoredSimplex` and a categorical child in a second layer raise
+`NotImplementedError`. `SiteGP(size=n)` with `n` above one is now built (it
+raised `NotImplementedError` naming step V4); a second layer of more than one
+latent still raises it. Every other model is identical to the last bit.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

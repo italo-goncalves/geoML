@@ -1197,6 +1197,113 @@ variables (they are each variable's own). A single `models[v]` is
 a model on its own and could be used for diagnostics (`site_log`), but a
 call to its `train_full` trains its parameters alone.
 
+### Categorical variables (2026-12-15, step V4b)
+
+`SiteVGP` takes a `CategoricalGaussianIndicator` on a categorical variable,
+written as `VGPNetwork` writes it, with a leaf of one latent a category:
+
+| `VGPNetwork` | `SiteVGP` |
+|---|---|
+| `BasicGP(root, size=n, ...)` | `SiteGP(root, size=n, ...)` |
+| `{"C": CategoricalGaussianIndicator(n)}` | the same |
+
+*What is held.* The latents are independent a priori and share one kernel
+and one set of ranges, as `BasicGP(size=n)`'s do, with the field variance at
+one. A datum has a precision and a natural mean for each latent (`sites()`
+returns two `[n_data, n]` arrays), so the posterior is mean-field across the
+latents. The likelihood's `log_lik` is a sum over the latents, so a latent's
+site depends on its own local marginal alone; the targets `g = d ell / d m`
+and `dv = d ell / d v` are the derivatives of that `log_lik`
+(`latent.sites.indicator_targets`, by autodiff, and `site_step` does the
+damped update). Predictions write every field `VGPNetwork` writes.
+
+*The sites are projected.* `log_lik` is the log of a probability, not an
+expectation of a log density, so `h = -2 dv` is negative for a datum on the
+wrong side of its neighbours, and the plain damped step then blows up (it
+did at 64 data in a squared range, for the dense problem as well). The step
+holds `h` at `SITE_FLOOR` (1e-8) before both updates, so a precision is never
+below it. The fixed point of that step is the maximum of the bound over
+sites of non-negative precision, which is *not* the unconstrained optimum:
+at N = 150 with three classes about 9% of the unconstrained sites are
+negative, and the bound is -153.87 against -150.21 (`VGPNetwork`, trained by
+Adam, reaches -151.01). The damped step with damping one half is not a
+contraction, so a full sweep runs ten sweeps at damping 0.1 and then
+Anderson acceleration of type II (memory two, the damping one half step as
+the map); minibatch sweeps use damping 0.1. A signed local solve was tried and
+dropped: with truncated neighbourhoods the local factor was not positive
+definite.
+
+*What it does not do.* `train_full` raises `NotImplementedError` for a
+categorical variable: rule S (the pseudo-observations' Vecchia density) puts
+the range 13% off the dense bound's optimum at N = 300 (0.676 from 0.5 and
+0.687 from 2.0, against about 0.60), and at 160 neighbours it collapsed to the
+bound's lower limit from 2.0. Set the ranges (and the transform) and call
+`train_sites`. `HierarchicalGaussianIndicator`, `CategoryMapIndicator`,
+`OrderedGaussianIndicator`, `CensoredSimplex` and a categorical child in a
+second layer raise `NotImplementedError` naming the step.
+
+*Realizations.* Per latent, Matheron's rule with its own prior draw and its
+own noise draws; latent `l` takes the seed `options.seed + 1000 l`, latent 0
+the seed it would have as a one-latent variable.
+
+*Measured.* Gates run by `geoml/test/test_site_categorical.py` (fast) and
+`docs/benchmarks/site_categorical_gates.py` (the rest); every figure is one
+run on the CPU unless said.
+
+- (a) At `n_near = N` (N = 60 and 80, three and five classes) the sites
+  equal the dense mean-field reference to 1e-12 and every field of `predict`
+  to 1e-6 (the reference carries the model's jitter).
+- (b) The targets equal central differences and the closed form to 1e-6.
+- (c) Against `VGPNetwork` with inducing points at all the data (3000 Adam
+  iterations; `n_near = min(64, N)`, `n_near_predict = min(128, N)`, held-out
+  grid): probability RMS 0.0295, 0.0389, 0.0291 and 0.0166, agreement 96.5%,
+  97.2%, 99.3% and 99.3% for N = 150 (3 classes, Matern32), 150 (5, Matern52),
+  300 (3, Matern52) and 300 (5, Matern32). **The 0.02 and 97% targets are met
+  by only one of the four (the last), and the agreement by three.** The
+  difference is the posterior's family, not locality: the same 0.0295 at
+  `n_near = N`, and a signed dense solution is 0.0051 from `VGPNetwork` (98.6%
+  agreement, variance ratio 1.02). The latent mean RMS z is 0.07 to 0.32 and the
+  variance ratio 0.7 to 1.0 (smallest 0.23), the sites being the
+  non-negative-precision optimum, which under-states uncertainty where a datum
+  disagrees with its neighbours' reading. `VGPNetwork`'s posterior is a full
+  covariance across the `M` inducing points, per latent, and not constrained in
+  sign. At N = 40 on a small field the 0.02 is met. Time: `VGPNetwork` 20 to
+  144 s, the sites 1.6 to 5.4 s.
+- (d) Against the dense mean-field fixed point of the same projected family
+  at fixed kernel (Matern32, 3 classes, `n_near = 64`, predict 128), N = 1024:
+  regular, probability RMS 0.0020 (max 0.0116), agreement 100%, latent RMS z
+  0.014; clustered 0.0025 (max 0.0215), 100%, z 0.019; hole 0.0026 (max
+  0.0243), 100%, z 0.014; smallest variance ratio 0.90 to 0.95; 68, 284 and 65
+  sweeps, 5.8, 19.7 and 5.5 s for the fit (dense reference 19 to 74 s).
+  Memory two of the acceleration was chosen on the clustered layout, where
+  memory eight did not converge and four did only on some problems (a
+  reviewer's own implementation of memory four diverged to NaN there): the
+  acceleration is tuned and fragile on clustered data, and the clustered fit
+  needs 284 sweeps, more than the 200 of `train_sites`' default.
+  **N = 4096 was not measured:** the dense reference costs about 1e11 flops
+  a latent and sweep (some 30 s a sweep here, with other work on the
+  machine) and several hundred sweeps, and three attempts were stopped
+  after an hour without a result (some of them run twice by mistake, which
+  made them slower still). The model's fit itself is linear in N (5.8 s at
+  1024); `docs/benchmarks/site_categorical_gates.py d 4096 <layout>` runs the
+  comparison, with a reference at tolerance 1e-6.
+- (e) Not run at N = 1024: `train_full` is refused (above).
+- (f) Sites and fields are saved and opened exactly, and a refit reproduces
+  the fixed point; a minibatch sweep (batch 40, damping 0.1) reaches the full
+  sweep's fixed point to 1e-6.
+- (g) Sixty arrays of the existing models (`NearestGP`, probit `train_sites`,
+  `train_full` and `predict` with realizations, several independent
+  variables with save and open, Laplace and Huber sites, a two-layer model)
+  are bit-identical to those of bb2f608, and models of four kinds saved at
+  bb2f608 open and predict identically. The Student-t was not in that
+  comparison (it is in `test_site_fit`).
+
+*Not done:* a signed-precision local solve (closes the gap to `VGPNetwork`),
+a trained kernel for a categorical variable, the other indicators (the
+targets are per latent only for the likelihoods that sum over columns; the
+others need their own derivatives), `CensoredSimplex` and a categorical child
+in a second layer.
+
 ### What the case studies use (2026-12-15, step V4a)
 
 A count of what the package's own networks are made of, to decide what
@@ -1260,15 +1367,12 @@ uses it.
 is the design record's test of the site mechanism: V0c/e/f one latent with a
 probit, V0b/d the other likelihoods of one component, V0g a second layer):
 
-1. *Categorical and compositional variables*
-   (`CategoricalGaussianIndicator`, `HierarchicalGaussianIndicator`,
-   `CategoryMapIndicator`, `OrderedGaussianIndicator`, `CensoredSimplex`;
-   39 files with categorical data, 23 + 12 + 6 for the likelihoods, both
-   case studies that have a categorical variable). One likelihood on several
-   latents: the sites become `[n_data, L]`, a block-diagonal precision per
-   datum, and a datum's local marginals are taken per latent with the
-   likelihood's joint expectation over them (mean-field in the latents).
-   V0 evidence: none (plan 14.2).
+1. *Categorical and compositional variables*: **built for
+   `CategoricalGaussianIndicator`** (step V4b, "Categorical variables").
+   What remains: `HierarchicalGaussianIndicator`, `CategoryMapIndicator`,
+   `OrderedGaussianIndicator`, `CensoredSimplex` (23 + 12 + 6 + 1 + 7 files
+   for the likelihoods, both case studies that have a categorical
+   variable), a trained kernel, and a signed local solve.
 2. *`GPWalk` and `SelectInput`* (30 and 14 files; both Walker Lake and the
    folded vein). A node that moves the coordinates by a field read again at
    each step: the neighbourhood is no longer a neighbourhood in the root's
@@ -1356,7 +1460,8 @@ scores or memory at equal time), then B's site machinery if it pays.
   independent latents and the second moment of a second layer's input;
   correlated latents, categories, joint draws and several latents of one
   variable are later parts of step V4 (ranked in "What the case studies
-  use"), and a
+  use"; the categorical variable of the indicator is built, step V4b, without a
+  trained kernel), and a
   trained sill beyond the Bernoulli's slope, a range prior, `train_svi`,
   the likelihood parameters of the kinked likelihoods, the Student-t's
   parameters, `cross_validate` and `open(path, data=...)` are not there
