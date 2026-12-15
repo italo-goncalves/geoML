@@ -211,6 +211,8 @@ def test_the_pass_is_traced_once_whatever_its_batches(monkeypatch):
     batch, and on the CPU compiled and kept each with XLA."""
     model, walker = _walker_model(1234)
     model.options.prediction_batch_size = 97          # five batches
+    # batches of the size asked for: on a card they are measured instead
+    monkeypatch.setattr(geoml.latent.network, "_device_limit", lambda: None)
     leaf = model.leaves[0]
     entries = []
     original = type(leaf).predict
@@ -237,6 +239,8 @@ def test_the_pass_is_compiled_with_xla_on_the_cpu_only(monkeypatch):
     whatever the option says."""
     model, walker = _walker_model(1234)
     model.options.jit_predict = True
+    # where TensorFlow sees no GPU, which is what the first half asks
+    monkeypatch.setattr(geoml.latent.network, "_gpu_visible", lambda: False)
 
     def measure_keys():
         return {key for key in model._compiled

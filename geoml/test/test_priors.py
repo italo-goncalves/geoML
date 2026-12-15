@@ -239,9 +239,12 @@ def test_a_per_component_combination_predicts_end_to_end():
     combined = geoml.latent.LinearCombination(first, second,
                                               per_component=True)
 
+    # without XLA: on a card its compilation of this prediction ran past
+    # 25 minutes (roadmap), and the broadcasting is what is tested here
     model = geoml.models.VGPNetwork(
         walker_point, "V", geoml.likelihood.Gaussian(), combined,
-        options=geoml.models.GPOptions(verbose=False, training_samples=4))
+        options=geoml.models.GPOptions(verbose=False, training_samples=4,
+                                       jit_predict=False))
     model.train_full(max_iter=5)
     assert np.all(np.isfinite(model.training_log))
 

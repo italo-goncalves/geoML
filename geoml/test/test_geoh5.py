@@ -582,12 +582,23 @@ def test_rewriting_a_name_replaces_the_object(tmp_path):
 
 
 def test_replace_false_keeps_both_and_says_so(tmp_path):
+    """Both are kept. geoh5py 0.14 names the second with a suffix; under
+    0.13 the two share the name and a read must say which."""
     file = str(tmp_path / "project.geoh5")
     mesh = _tetrahedron()
     mesh.to_geoh5(file, name="ore")
     mesh.to_geoh5(file, name="ore", replace=False)
-    with pytest.raises(ValueError, match="pass `name=`"):
-        geoml.data.Mesh3D.from_geoh5(file, name="ore")
+    import geoh5py
+    with geoh5py.workspace.Workspace(file, mode="r") as workspace:
+        names = sorted(o.name for o in workspace.objects
+                       if type(o).__name__ == "Surface")
+    if names == ["ore", "ore"]:
+        with pytest.raises(ValueError, match="pass `name=`"):
+            geoml.data.Mesh3D.from_geoh5(file, name="ore")
+    else:
+        assert len(names) == 2 and names[0] == "ore"
+        for name in names:
+            geoml.data.Mesh3D.from_geoh5(file, name=name)
 
 
 def test_a_replacement_in_an_open_workspace_leaves_no_ghost(tmp_path):

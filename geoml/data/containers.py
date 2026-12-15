@@ -1868,8 +1868,9 @@ class PointData(_PointBased):
         replace
             Whether an existing Points object of this name, in this
             folder, makes way — what a re-run export script means.
-            `False` keeps both, and reading that name back then requires
-            saying which.
+            `False` keeps both: geoh5py 0.14 names the newcomer
+            with a suffix (`ore(1)`), and under 0.13 they share the name,
+            reading it back then requiring saying which.
         folder
             Where the object sits in ANALYST's project tree, as a path —
             `"Data/Assays"` — each segment a group, created when it does

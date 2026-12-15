@@ -34,6 +34,13 @@ def _grid(n=10):
     return geoml.data.Grid2D(start=[10, 10], n=[n, n], step=[20, 20])
 
 
+@pytest.fixture(autouse=True)
+def _plain_batches(monkeypatch):
+    # every count here is of the batches asked for, which a card would
+    # measure and resize instead
+    monkeypatch.setattr(geoml.latent.network, "_device_limit", lambda: None)
+
+
 @pytest.fixture(scope="module")
 def trained():
     model = _model()

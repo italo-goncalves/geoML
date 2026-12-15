@@ -1460,6 +1460,21 @@ def _logged_holes():
     return holes
 
 
+def test_an_unlogged_stretch_makes_no_contact():
+    """A class meeting an interval logged with no category makes no
+    contact, as a gap makes none; the model could not score one with a
+    side missing (its indicator sums to a half). H1's rock runs into an
+    unlogged stretch and out of it; H2's rocks are apart."""
+    holes = _logged_holes()
+    with pytest.raises(geoml.data.NoDataError):
+        holes.get_contacts(("log", "rock"))
+    point = holes.get_contacts(("log", "alt"))
+    assert np.array_equal(point.get_metadata(DEPTH), [2.0, 8.0])
+
+    classes = holes.as_classification_input(("log", "rock"))
+    assert not np.any(classes.get_metadata(LENGTH) == 0)
+
+
 def test_contacts_are_added_where_a_logged_class_changes():
     point = _logged_holes().as_point_data(contacts=True)
 

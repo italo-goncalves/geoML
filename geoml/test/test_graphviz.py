@@ -197,6 +197,32 @@ def test_a_likelihood_with_no_warping_keeps_a_single_arrow():
     assert _double(dot) == set()
 
 
+class _Packed(geoml.likelihood._Likelihood):
+    """Given three latent values, reads a five-column vector variable: an
+    observation with flags and support ids packed beside it."""
+
+    def __init__(self):
+        super().__init__(3)
+
+    def log_lik(self, mu, var, y, has_value, *args, **kwargs):
+        raise NotImplementedError
+
+
+def test_the_arrow_into_a_variable_counts_what_arrives_not_its_columns():
+    point = _points()
+    point.add_vector_variable("packed", labels=list("abcde"),
+                              measurements=np.zeros((30, 5)))
+    model = geoml.models.VGPNetwork(
+        point, "packed", _Packed(), _network(),
+        options=geoml.models.GPOptions(verbose=False))
+
+    dot = model.to_dot()
+    boxes = _boxes(dot)
+    sizes = {(a[0], a[1]): a[2] for a in _arrows(dot)}
+    assert sizes[(boxes["Concatenate_1"][0],
+                  boxes["packed\\n_Packed"][0])] == "3"
+
+
 def test_a_warping_that_does_nothing_is_left_out():
     network = _network()
     model = geoml.models.VGPNetwork(

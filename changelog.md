@@ -1,3 +1,50 @@
+## version 0.12.1
+* **A diagram's arrow into a variable counts the values that arrive**, as
+every other arrow does, not the variable's columns. A likelihood that reads a
+vector variable wider than what the network gives it -- data, flags and
+support ids packed beside the observations -- was drawn with the variable's
+width (19 for a model given 4 latent values).
+* **`cross_validate(refit="leaves")` forgets a `GradientConstrainedInput`.**
+The terminal nodes it re-initializes were found by walking down from each
+leaf to the first GP node, and every root counted as stateless; a
+gradient-constrained root carries `alpha_white`, `delta` and `bias` of its
+own, conditioned on its directions, and kept what it had learned from the
+held-out rows. A root with variational state now counts.
+* **A prediction warns where its values pass the whole their unit
+measures.** A continuous variable, or a component of a vector one, whose
+unit is in `UNITS` (`"%"`, `"ppm"`, `"g/t"`, ...) is checked batch by batch
+as it is predicted: values above 100 %, 1e6 ppm and so on are counted, and
+one warning at the end gives the count, the largest and the remedies
+(`linear_tails=True`, a `MassFractionVariable`). Corta Atalaya's Run 4 had
+blocks at 4e7 % Cu with nothing said. A free-text unit, or none, is not
+checked, compositions are closed already, and no value changes.
+* **A `Mixture`'s measurement samples are five times faster to draw.** The
+mixture quantile was sixty bisections over every rotated node of a batch:
+13.6 s for 20 000 rows at the defaults on the CPU. It is now settled once on
+a grid and each node finished by Newton steps inside its grid interval: 2.8
+s, to the same values within the CDF's own conditioning (1e-10 at most, in
+the tails).
+* **`get_contacts` makes no contact against an unlogged interval.** A
+class meeting an interval logged with no category made a contact with one
+side empty, which the model could not score (its indicator summed to a
+half) and `as_classification_input` carried along. Now it makes none there,
+as across a gap, agreeing with `as_point_data(contacts=True)` and
+`contact_graph`; `as_classification_input` works on a log with no contacts
+at all.
+* **geoh5py 0.14 names a kept duplicate with a suffix.** `to_geoh5(...,
+replace=False)` still keeps both objects; geoh5py 0.14.0 calls the newcomer
+`ore(1)` where 0.13 gave both one name. The docstrings say so and the test
+holds either.
+* **The test suite passes on a GPU.** Eleven tests in seven files assumed
+the CPU's batching, branches or float64 quadrature; each now says what it
+means. A per-component `LinearCombination`'s prediction is not compiled by
+XLA on a card in finite time, which is on the roadmap.
+* **Roadmap.** Closed entries moved to `docs/roadmap-archive.md` under a
+Done section; a reader's whitened prior and the quadrature under a mixing
+`Linear` measured (`docs/benchmarks/whitened_prior.py`,
+`wide_linear_kernel.py`) and resized to M; the XLA walk refusal not
+reproduced on 0.12.0.
+
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
 directions, and the censored likelihood in a quarter of the GPU memory
