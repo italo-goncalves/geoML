@@ -984,6 +984,23 @@ approximation in blocks. The assessment:
   edges, the long-lag variogram against the exhaustive field, held-out
   rmse/CRPS/goodness, memory and time per realization. It goes on only if
   it beats the blend on scores or memory at equal time.
+- **Built in part, 2026-12-14** (`feat/subset-conditioning`, not released;
+  design record `docs/subset-conditioning.md`). The conditioning sets were
+  cut to the nearest data, and the experts dropped altogether rather than
+  made blocks: `models.NearestGP`, a model of its own for one variable with
+  a Gaussian likelihood, trained on a nearest-neighbour (Vecchia)
+  likelihood, predicting and drawing realizations on each row's
+  neighbourhood. The gate's Walker 2-D arms passed: against the exact GP at
+  equal parameters the 4- and 9-expert blends err by 0.11 to 0.30 standard
+  deviations and their realizations' increments by 21% to 79%; nearest 32
+  errs by 0.03 to 0.10 in less time, nearest 64 by under 0.02, increments
+  by 4% or less. Not done, so the entry stays open: tiles of rows sharing
+  one neighbourhood on grids; non-Gaussian likelihoods and several
+  variables (the entry's "model change" for `VGPNetwork`, option B of the
+  record); deep networks; sample support; the Gaussian kernel, which a
+  neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
+  one-block-at-a-time conditioning proposed above, which the nearest-data
+  rule replaces and which was not built.
 
 **S–M — Network presets** (requested 2026-10-14). Common patterns that
 today take several nodes wired by hand, offered as one:
@@ -3200,6 +3217,21 @@ that stops earlier is the point. A new default changes how every re-run
 script trains, so it goes in the changelog, and the old settings should
 stay reachable: today `set_learning_rate` takes a rate only, so the
 outcome may also be an option for the decay and the optimizer.
+- **First measurement, 2026-12-14** (`GP`, Walker V, 470 points, a
+  spherical isotropic kernel and a noise, from one start; CPU). The rates
+  sum to at most 1e-2 / (1 - 0.999) = 10 (9.93 after 5 000 steps, the rate
+  then 6.7e-5), and the default stalls short of the optimum: the log
+  likelihood is -3201.01, -3200.57 and -3200.45 after 500, 2 000 and 5 000
+  steps, against -3198.02, -3195.06 and -3194.46 for
+  `set_learning_rate(0.1)` and -3192.44 for L-BFGS-B from the same start
+  (33 iterations; the noise 0.206 against 0.259). So the default ends 8 nats
+  short, and 5 000 steps did not close it, but the sum is no hard wall: the
+  parameters live in transformed space, where 10 is a long way, so the
+  stall reads as the rate decaying before the way along the flat valley
+  between the range and the noise is walked (not tested). The schedule is the same in `GP`,
+  `VGPNetwork`, `NearestGP`, `StructuralField` and the by-expert state
+  (`ExponentialDecay(1e-2, 1, 0.999)` in each constructor and
+  `set_learning_rate`, read in `models.py`); `VGPNetwork` was not run.
 
 ---
 
@@ -3654,6 +3686,96 @@ assume the CPU:
   [3/5] 3211 s, `test_batched_experts.py` [6/8] 3874 s.
 Not a release gate (CI and the release runs use the CPU), but the user
 runs on the GPU.
+
+**M — Findings on the exact GP model, 2026-12-14** (filed while building
+`NearestGP`, on branch `feat/subset-conditioning`; each reproduced on
+small synthetic data or Walker, CPU, `models.py` as of that day). `GP` is
+the legacy closed-form model, which `NearestGP`'s gates compare against.
+None is fixed; what a fix would change for users is flagged in each item.
+- **S — The log likelihood's fit term is wrong whenever the covariance's
+  diagonal is not 1** (`GP.log_likelihood`, `models.py:854`). `refresh`
+  normalizes the covariance by its diagonal's square root `scale` and
+  stores `alpha = (C + noise / scale²)⁻¹ (y / scale)`, but the fit term
+  reads `sum(y_warped * alpha)` where it needs `sum((y_warped / scale) *
+  alpha)`; the determinant term does carry `scale`. Against an independent
+  NumPy Gaussian log density (same parameters, same warping Jacobian), on
+  40 points: no `kernels.Scale`, difference 1.4e-5 (round-off);
+  `Scale(Covariance)` at amplitude 1, 1.5e-5; at 0.25, +14.81 nats; at 4,
+  -2.89; at 9, -2.63. Over the amplitude from 0.1 to 10 the model's
+  likelihood peaks at the grid's lower edge (0.1) where the true one peaks
+  at 0.56, so training drives the amplitude to its lower bound. The same
+  cause bites a directional `GP`, whose derivative rows have a variance
+  other than 1 (0.0028 there): +0.11 nats on 30 points and 6 gradients.
+  Prediction is right (mean and variance against NumPy at amplitude 4,
+  6e-10), so it is the *fitted* amplitude and range that are wrong, not the
+  formulas for a given set of parameters. The fix is the one factor,
+  `y_warped / scale` in the fit term. It changes the log likelihood, the
+  trained parameters and so the predictions of every `GP` with a `Scale`
+  or directional data; a saved one keeps predicting as it did and needs
+  refitting to profit. `GP` without either is untouched.
+- **S — Realizations are one normal draw shared by all rows**
+  (`GP.predict_raw`, `models.py:925`). `rnd = stateless_normal([1, n_sim],
+  seed=[0, 0])` is drawn once and broadcast, so `simulations[i] = rnd *
+  sd_i + mu_i` pushed through the warping: every row is a monotone
+  function of the same `n_sim` numbers. On synthetic data
+  (60 points, 41 rows along a line, 50 realizations) the Spearman rank
+  correlation between any two rows is 1.0000, rows 100 apart included,
+  where the posterior correlation there is 0.00; 2.5 apart it is 0.67
+  against the stored 1.00. The marginals are right (they integrate the noise,
+  as `VGPNetwork`'s do) but no spatial covariance is honoured, so a
+  variogram, a connectivity or a block average computed from `GP`'s
+  realizations is wrong. A fix is a joint draw per batch (a
+  Cholesky of the batch's posterior covariance, batch size squared) or
+  Matheron's rule; either changes every stored simulation and quantile of
+  a `GP` result. Or leave it and say so in the docstring: the user decides.
+- **S — The `prediction` field carries a fixed bias** (`models.py:925-932`,
+  the same `rnd`). `average_sim` is the mean of the warping applied to
+  the `n_sim` fixed normals, not the expectation. At the default `n_sim =
+  50`, seed `[0, 0]`, those numbers have mean 0.154 and variance 0.870
+  (not 0 and 1); under `ZScore`, where the true value is `backward(mean)`,
+  `prediction` sits above it by 0.154 of the row's predictive standard
+  deviation (latent units) at every row (0.078 to 0.093 data units there,
+  a `ZScore` slope of 0.597). The
+  bias moves with `n_sim` (0.037 at 20, 0.024 at 200). The draws' standard
+  deviation is 0.933, so the spread of the realizations, and the quantiles
+  read from them, is 7% narrow. A fix is the expectation by quadrature
+  (Gauss-Hermite) over the latent normal, and balanced draws (mean 0,
+  variance 1) for the realizations; it moves every `GP.prediction` by a
+  fraction of a latent standard deviation. Shares its cause with the
+  previous item, and one change would serve both.
+- **S — `predict` fails on a variable with cut-offs** (`GP.predict`,
+  `models.py:991`; `predict_raw` takes no `cutoffs`). `predict` forwards
+  `variable.prediction_input()`, which is `{"cutoffs": [...]}` once
+  `set_cutoffs` has been called on the *training* variable, and
+  `predict_raw(x_new, jitter, n_sim)` rejects it: `TypeError: ... got an
+  unexpected keyword argument 'cutoffs'` (reproduced with `set_cutoffs([4,
+  6])`). Cut-offs set only on the new data are not forwarded and it
+  predicts; `GP` never computes probabilities or proportions. A fix is to
+  compute them from the marginal normal (`Phi((warp(c) - mu) / sd)`)
+  or to refuse with a message at `predict`; nothing a user has today
+  changes, since the call fails.
+- **S — A model built without options replays with another seed**
+  (`_GPModel.__init__`, `models.py:564`; `persistence._encode_parametric`).
+  `options=None` builds a `GPOptions()` that draws its `seed` from the
+  generator, but the saved call records `options=None`, so `open` builds
+  another and draws another seed; the docstrings of
+  `save` and of `stats/random.py` say the saved model keeps the seed it
+  drew. Measured
+  on a small `VGPNetwork` saved after `train_full`: with `options=None`
+  the reopened simulations differ from the original's by up to 2.7 (3.0
+  after a different `set_seed`) and match only when `geoml.set_seed` is
+  called with the original's seed just before `open`, which replays the
+  generator's draws; with an explicit `GPOptions`, 0 in every case. `GP`
+  is spared because its simulations ignore the seed (second item: 0 in
+  every case, `options=None` included). `StructuralField` and the
+  ensembles take the same constructor path and were not run. A fix is to
+  record the drawn options (in `_init_kwargs`,
+  or in the save's `options` node from `model.options`) when none was
+  given; saves already written without them stay as they are, and a model
+  rebuilt from one keeps drawing a new seed.
+- **Also reported, filed elsewhere.** The default Adam schedule that stalls
+  `GP`'s training is under "The optimizer's defaults, measured"
+  (section 2), with the numbers.
 
 ---
 
