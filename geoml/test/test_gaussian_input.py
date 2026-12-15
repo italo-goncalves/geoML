@@ -35,7 +35,10 @@ def _points(n, n_dim, seed, low=0.0, high=100.0):
 def _model(container, root, seed=1234, max_iter=3):
     geoml.set_seed(seed)
     gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Gaussian())
-    options = geoml.models.GPOptions(verbose=False, training_samples=8)
+    # float64 on a card too, where the default quadrature is float32 and
+    # two models agree only to its rounding
+    options = geoml.models.GPOptions(verbose=False, training_samples=8,
+                                     quadrature_precision="float64")
     model = geoml.models.VGPNetwork(
         container, "v", geoml.likelihood.Gaussian(), gp, options=options)
     if max_iter:

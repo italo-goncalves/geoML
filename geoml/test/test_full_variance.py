@@ -277,6 +277,12 @@ def test_a_prediction_on_a_gpu_measures_its_batches(monkeypatch):
     model = _deep_model(True)
     model.train_full(5)
     model.options.prediction_batch_size = 40
+    # float64 on a card too, whose float32 quadrature rounds by the batch's
+    # shape, and the answer is compared across batch sizes
+    model.options.quadrature_precision = "float64"
+    # the plain batches are the reference: on a card the first ones would
+    # already be measured against its real memory
+    monkeypatch.setattr(_net, "_device_limit", lambda: None)
     plain, reference = _batches_seen(model, monkeypatch)
     assert plain == [40, 40, 20]
 

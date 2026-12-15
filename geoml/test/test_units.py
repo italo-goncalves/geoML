@@ -474,3 +474,66 @@ def test_a_measurement_s_pit_is_the_same_in_either_unit():
     for percent, plain in zip(columns[30.0], columns[0.30]):
         assert 0.0 < np.nanmean(percent) < 1.0
         np.testing.assert_array_equal(percent, plain)
+
+
+# --------------------------------------------------------------------------- #
+# a prediction past the whole its unit measures
+# --------------------------------------------------------------------------- #
+def _grade_near_the_whole(unit, vector=False):
+    """A grade crowding 100 with a Gaussian likelihood, so that its
+    realizations spill past it; predicted at 25 locations."""
+    geoml.set_seed(1234)
+    data = geoml.data.PointData.from_array(
+        np.linspace(0.0, 100.0, 30)[:, None], ["depth"])
+    values = np.linspace(96.0, 99.9, 30)
+    if vector:
+        data.add_vector_variable(
+            "cu", ["a", "b"], np.stack([values, values[::-1]], axis=1),
+            units=[unit, None])
+        likelihood = geoml.likelihood.MultivariateGaussian(2)
+        size = 2
+    else:
+        data.add_continuous_variable("cu", values, unit=unit)
+        likelihood = geoml.likelihood.Gaussian()
+        size = 1
+    gp = geoml.latent.BasicGP(
+        geoml.latent.BasicInput(
+            geoml.data.Grid1D(0.0, n=8, step=14.0),
+            transform=geoml.transform.Isotropic(20.0)),
+        size=size)
+    model = geoml.models.VGPNetwork(
+        data, "cu", likelihood, gp,
+        options=geoml.models.GPOptions(verbose=False))
+    model.train_full(max_iter=5)
+    target = geoml.data.Grid1D(-50.0, n=25, step=8.0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.predict(target, n_sim=20)
+    return target, [str(w.message) for w in caught
+                    if "exceed the whole" in str(w.message)]
+
+
+def test_a_prediction_past_the_whole_of_its_unit_is_warned_of():
+    target, said = _grade_near_the_whole("%")
+    over = int(np.sum(np.asarray(target.values("cu/simulations")) > 100)
+               + np.sum(np.asarray(target.values("cu/prediction")) > 100))
+    assert over > 0
+    assert len(said) == 1
+    assert "'cu' (%)" in said[0] and f"{over} of 525" in said[0]
+
+
+def test_only_a_unit_with_a_whole_is_checked():
+    """No unit, or one whose whole is far off, says nothing; the values are
+    the same to the bit whatever the label."""
+    percent, _ = _grade_near_the_whole("%")
+    for unit in (None, "ppm", "m"):
+        target, said = _grade_near_the_whole(unit)
+        assert said == []
+        np.testing.assert_array_equal(
+            np.asarray(target.values("cu/simulations")),
+            np.asarray(percent.values("cu/simulations")))
+
+
+def test_a_vector_component_is_checked_by_its_own_unit():
+    _, said = _grade_near_the_whole("%", vector=True)
+    assert len(said) == 1 and "'a' (%)" in said[0]
