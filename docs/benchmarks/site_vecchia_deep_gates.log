@@ -1,0 +1,49 @@
+=== part g3, 2026-12-16 14:23 ===
+=== part g3, 2026-12-16 14:24 ===
+(g3) N=60 fit k=32 predict k=60: RMS z 0.0093, variance ratio min 0.9808 mean 1.0044 max 1.0536, sites converged True (150 iterations), fit 19 s, network 14 s -> MISS
+(g3) N=100 fit k=32 predict k=64: RMS z 0.0169, variance ratio min 0.9838 mean 1.0015 max 1.0649, sites converged True (154 iterations), fit 29 s, network 10 s -> MISS
+(g3) N=100 fit k=64 predict k=100: RMS z 0.0024, variance ratio min 0.9931 mean 0.9994 max 1.0042, sites converged True (146 iterations), fit 46 s, network 12 s -> PASS
+(g3) N=300 fit k=32 predict k=64: RMS z 0.0273, variance ratio min 0.9362 mean 1.0040 max 1.0656, sites converged True (400 iterations), fit 127 s, network 35 s -> MISS
+(g3) N=300 fit k=64 predict k=128: RMS z 0.0085, variance ratio min 0.9739 mean 0.9997 max 1.0403, sites converged True (385 iterations), fit 389 s, network 38 s -> PASS
+(g3) verdict: k=64 2 of 2 cells pass (the gate); k=32 0 of 3
+=== part dense, 2026-12-16 14:36 ===
+(dense) gaussian N=24 truth 1: converged True, bound -15.87157239 (dense -15.87157238, difference 1.12e-08), scaled gradient 3.76e-09
+(dense) matern32 N=24 truth 2: converged True, bound -16.17673751 (dense -16.17673751, difference 4.37e-09), scaled gradient 2.36e-09
+(dense) gaussian N=40 truth 3: converged True, bound -27.65780743 (dense -27.65780743, difference 1.62e-09), scaled gradient 2.34e-09
+(dense) matern32 N=40 truth 4: converged True, bound -25.86824438 (dense -25.86824436, difference 1.99e-08), scaled gradient 2.12e-09
+(dense) bound difference 1.99e-08 (<= 1e-6), gradient 3.76e-09 (<= 1e-5) -> PASS
+(dense) N=60 k=60 against the network: RMS z 0.00003, variance ratio 0.99991 to 1.00020 -> PASS
+=== part several, 2026-12-16 14:37 ===
+(several) test_the_global_fit_of_several_variables_is_each_variable_alone: PASS, 3.1 s (the test states 1e-8 and the objective)
+(several) test_the_global_fit_of_variables_that_share_a_parameter_is_one_objective: PASS, 1.6 s (the test states 1e-8 and the objective)
+=== part laplace, 2026-12-16 14:38 ===
+(laplace) seed 11 dense reference: converged in 28 iterations, 3.2 s
+(laplace) seed 11 k=64: RMS z 0.0027, variance ratio 0.9999 (min 0.999), converged True in 21 iterations, fit 3.5 s -> PASS
+(laplace) seed 11 k=32: RMS z 0.0122, variance ratio 0.9979 (min 0.985), converged True in 21 iterations, fit 1.4 s -> PASS
+(laplace) seed 11 k=16: RMS z 0.0493, variance ratio 0.9904 (min 0.919), converged True in 21 iterations, fit 0.9 s -> PASS
+(laplace) seed 12 dense reference: converged in 29 iterations, 3.2 s
+(laplace) seed 12 k=64: RMS z 0.0026, variance ratio 0.9999 (min 0.999), converged True in 21 iterations, fit 2.3 s -> PASS
+(laplace) seed 12 k=32: RMS z 0.0121, variance ratio 0.9983 (min 0.984), converged True in 21 iterations, fit 1.3 s -> PASS
+(laplace) seed 12 k=16: RMS z 0.0479, variance ratio 0.9910 (min 0.944), converged True in 21 iterations, fit 0.9 s -> PASS
+(laplace) seed 13 dense reference: converged in 30 iterations, 3.3 s
+(laplace) seed 13 k=64: RMS z 0.0027, variance ratio 0.9999 (min 0.999), converged True in 22 iterations, fit 2.7 s -> PASS
+(laplace) seed 13 k=32: RMS z 0.0121, variance ratio 0.9983 (min 0.990), converged True in 22 iterations, fit 1.5 s -> PASS
+(laplace) seed 13 k=16: RMS z 0.0541, variance ratio 0.9897 (min 0.941), converged True in 22 iterations, fit 1.0 s -> PASS
+(laplace) verdict: k=64 3 of 3 (the gate); k=32 3 of 3; k=16 3 of 3
+=== part learn, 2026-12-16 14:38 ===
+(learn) N=100 seed 1: range 3.475 (start 0.6, truth 1), sill 1.325 (start 3, truth 1), objective -62.565 -> -62.565, sites converged True, 341 s -> MISS
+(learn) N=100 seed 2: range 0.081 (start 0.6, truth 1), sill 0.337 (start 3, truth 1), objective -69.279 -> -69.279, sites converged True, 153 s -> MISS
+(learn) N=100 seed 3: range 1.052 (start 0.6, truth 1), sill 0.932 (start 3, truth 1), objective -66.339 -> -66.339, sites converged True, 210 s -> PASS
+(learn) verdict: 1 of 3 seeds pass
+(same) saved 15 arrays of the tree at C:\Users\Ítalo\AppData\Local\Temp\claude\2c2082713dc00cb3\b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5\scratchpad\V4i\old to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4i/same_old.npz
+(same) saved 15 arrays of the tree at C:\Repos\Personal\geoML to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4i/same_new.npz
+(same) 15 arrays: 15 bit-identical, 0 differ [], 0 only in one
+note: the first "=== part g3, 14:23" header above is a run that stopped after 25 s, because `site_models.py` was edited (a docstring) while it ran; the run after it is the full one.
+note (learn): the gate is missed (1 of 3 seeds pass, 2 missed). Diagnosis, run once each after the gate with the model's own site fit (k=32): the profile bound at the end exceeds the one at the truth (range 1, sill 1): seed 1 -62.565 at (3.475, 1.325) against -64.093; seed 2 -69.279 at (0.081, 0.337) against -70.930, and at k=99 (the dense bound) -69.279 against -70.959. The optimizer climbs the objective correctly; the objective at N=100 does not pin the child's range. No threshold changed.
+(same) 15 arrays: 15 bit-identical, 0 differ [], 0 only in one   [this file's V4h global fits (probit train_full, Huber, categorical), commit 9498044 against this tree]
+(g) 34 arrays: 34 bit-identical, 0 differ [], 0 only in one   [site_vecchia_gates.py g: local sweeps, Gaussian, probit, Huber, categorical, Laplace by sweeps; commit 9498044 against this tree]
+(same) saved 34 arrays of the tree at C:\Repos\Personal\geoML to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4i/same_new.npz
+(same) saved 34 arrays of the tree at C:\Users\Ítalo\AppData\Local\Temp\claude\2c2082713dc00cb3\b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5\scratchpad\V4i\old to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4i/same_old.npz
+(same) 34 arrays: 34 bit-identical, 0 differ [], 0 only in one
+(same) review of V4i: the file's own list extended to 34 arrays (adds a two-layer model on the local sweeps and a model of three variables on train_full()); 34 of 34 bit-identical, commit 9498044 (git archive) against this tree.
+note (learn): the rule in the header lost two conditions in review (profile bound not below its start: untested, one log entry; box border: never coded; ends checked by hand, inside the box). The verdict is unchanged: 1 of 3 seeds pass.

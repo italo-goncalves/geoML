@@ -879,3 +879,133 @@ def test_what_a_second_layer_refuses():
     middle = sites.SiteGP(latent.Concatenate(root, inner))
     _raises(ValueError, lambda: sites.SiteGP(latent.Concatenate(root, middle)),
             "one layer")
+
+
+# --------------------------------------------------------------------------- #
+# the global site fit of a second layer (step V4i)
+# --------------------------------------------------------------------------- #
+def dense_global_bound(problem, lam, eta):
+    """The bound of the global fit at `n_near = N`, in NumPy: the prior
+    `N(0, K)`, `K` the child's expected Gram over the parent's exact joint
+    law; the posterior of precision `K^-1 + diag(lam)` and natural mean
+    `eta`; the expected log likelihoods at the mean and at the variance of
+    the posterior's marginal plus the second moment of the uncertain input
+    (`second_moment_variance_np`, less the variance without it); and `2 KL =
+    eta'm - sum lam (m^2 + v) + log det (I + W K W)`, `W = diag(sqrt
+    lam)`."""
+    n = len(problem["x"])
+    state = second_moment_state(problem, lam, eta)
+    gram = state["gram"]
+    kk = gram[:n, :n].copy()
+    kk[np.diag_indices_from(kk)] += JITTER
+    m, s = dense_q(kk, lam, eta)
+    v = np.diag(s)
+    w = np.sqrt(lam)
+    b = w[:, None] * kk * w[None, :]
+    b[np.diag_indices_from(b)] += 1.0
+    factor = np.linalg.cholesky(b)
+    minv = w[:, None] * linalg.cho_solve((factor, True), np.diag(w))
+    plain = np.array([gram[i, i] - gram[i, :n] @ minv @ gram[i, :n]
+                      for i in range(n)])
+    _, second = second_moments_np(problem, state, np.arange(n))
+    ell = probit_terms(m, np.maximum(v + second - plain, 1e-12),
+                       problem["y"])[0].sum()
+    two_kl = eta @ m - np.sum(lam * (m ** 2 + v)) \
+        + 2.0 * np.log(np.diag(factor)).sum()
+    return ell - 0.5 * two_kl
+
+
+def test_the_global_fit_of_a_second_layer_is_the_dense_bounds_optimum():
+    """With every datum a neighbour the fit's sites are a stationary point,
+    and the maximum, of the dense bound that the test writes in NumPy (the
+    second moment of the child's input in the likelihood's variance), and
+    the model's bound is its value there."""
+    problem = deep_problem("matern32", 1.0, 24, 1, case=94, n_test=10,
+                           side=1.1)
+    model = deep_model(problem, n_near=24, n_near_predict=24)
+    assert model.train_sites(max_sweeps=600, tolerance=1e-7, method="vecchia")
+    lam, eta = model.sites()
+    assert lam.min() >= 0.0
+    value = dense_global_bound(problem, lam, eta)
+    assert abs(value - model.site_fit["bound"]) <= 1e-6
+    x0 = np.concatenate([lam, eta])
+    for i in range(len(x0)):
+        step = np.zeros_like(x0)
+        step[i] = 1e-5
+        numeric = (dense_global_bound(problem, *np.split(x0 + step, 2))
+                   - dense_global_bound(problem, *np.split(x0 - step, 2))) \
+            / 2e-5
+        assert abs(numeric) <= 1e-5, i
+    rs = np.random.default_rng(5)
+    for _ in range(5):
+        trial = x0 * (1.0 + 0.05 * rs.standard_normal(len(x0)))
+        trial[:24] = np.maximum(trial[:24], 1e-6)
+        assert dense_global_bound(problem, *np.split(trial, 2)) <= value
+    # and its prediction is the dense posterior's, with the second moment
+    state = second_moment_state(problem, lam, eta)
+    state["lam"], state["eta"] = lam, eta
+    n = len(lam)
+    kk = state["gram"][:n, :n].copy()
+    kk[np.diag_indices_from(kk)] += JITTER
+    m, s = dense_q(kk, lam, eta)
+    rows = np.arange(n, n + 10)
+    mean = state["gram"][rows, :n] @ np.linalg.solve(kk, m)
+    answer = predict_latent(model, problem["xt"])
+    assert np.abs(answer[0] - mean).max() <= 1e-6
+
+
+def test_the_global_fit_of_a_second_layer_is_the_vgp_network():
+    """Gate 3 of step V3 with its rule as written: the two-layer
+    `VGPNetwork` with its defaults (the second moment on, inducing points at
+    every datum, the parent held), the child's latent mean within 5% of the
+    network's sd in RMS and every variance ratio within 5% of one. The sweeps'
+    fixed point missed it (0.068 to 0.117 sd); the global fit does not.
+    N = 60, fit 40 / predict 60."""
+    problem = deep_problem("gaussian", 1.0, 60, 0, case=99, n_test=60,
+                           side=1.34)
+    reference = _vgp_network(problem, True)
+    model = deep_model(problem, n_near=40, n_near_predict=60)
+    assert model.train_sites(max_sweeps=600, tolerance=1e-7, method="vecchia")
+    answer = predict_latent(model, problem["xt"])
+    ratio = answer[1] / reference[1]
+    assert rms_z(reference, answer) <= 0.05
+    assert 0.95 <= ratio.min() and ratio.max() <= 1.05
+
+
+def test_the_global_fit_of_a_second_layer_is_saved_and_opened():
+    problem = deep_problem("matern32", 1.0, 80, 0, case=95, n_test=20)
+    model = deep_model(problem, n_near=16, n_near_predict=24)
+    assert model.train_sites(max_sweeps=600, tolerance=1e-7, method="vecchia")
+    before = predict_latent(model, problem["xt"])
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model")
+        model.save(path)
+        opened = md._GPModel.open(path)
+        assert opened._deep and opened._global_sites
+        after = predict_latent(opened, problem["xt"])
+    assert np.abs(before[0] - after[0]).max() <= 1e-10
+    assert np.abs(before[1] - after[1]).max() <= 1e-10
+
+
+def test_the_profile_gradient_of_a_second_layer_is_the_finite_one():
+    """`train_full(method="vecchia")` of a second layer: the gradient of the
+    profile of the bound in the child's range and sill (the Bernoulli's slope),
+    against central differences, and the training itself."""
+    problem = deep_problem("matern32", 1.0, 36, 0, case=96, n_test=10,
+                           side=1.2)
+    model = deep_model(problem, n_near=36, n_near_predict=36, rho=0.8,
+                       free=True)
+    free = model._site_parameters()
+    model._refresh_site_neighbours()
+    variables, negative = model._global_objective(free, 600)
+    x0 = np.concatenate([v.numpy().ravel() for v in variables])
+    value, grad = negative(x0)
+    for i in range(len(x0)):
+        step = np.zeros_like(x0)
+        step[i] = 1e-5
+        numeric = (negative(x0 + step)[0] - negative(x0 - step)[0]) / 2e-5
+        assert abs(numeric - grad[i]) <= 1e-5 * (1 + abs(grad[i])), i
+    model.train_full(max_iter=2, method="vecchia")
+    assert model.site_fit["status"] == ["converged"]
+    assert model.site_fit["bound"] >= -value - 1e-6
+    assert len(model.training_log) == 1

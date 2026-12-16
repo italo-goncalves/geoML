@@ -313,6 +313,12 @@ wherever the whole stays positive definite; the fit is a step on the bound
 that is never accepted if it lowers it, and a prediction row is read off
 this posterior and not off its neighbours' sites alone (the local sweeps').
 The kernel is trained on the same bound (`train_full(method="vecchia")`).
+In a second layer the bound is the dense one of `VGPNetwork` in Vecchia form:
+the prior is built from the expected kernel over the parent's law, and each
+likelihood term takes the second-moment variance of its input (the variance
+beyond the Gaussian marginal, read from the datum's own neighbours' sites)
+beside the marginal's. Several variables sharing a free parameter are fitted
+as one objective (step V4i).
 Design record `docs/subset-conditioning.md`, "The global site fit".
 _Avoid_: sparse GP, local model (the prior is one Gaussian over all the data)
 

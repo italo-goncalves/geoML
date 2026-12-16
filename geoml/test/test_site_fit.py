@@ -1339,3 +1339,198 @@ def test_global_kernel_learning_gradient_and_refusals():
     _raises(ValueError, lambda: model.train_sites(
         batch_size=10, method="vecchia"), "batch_size")
     _raises(ValueError, lambda: model.train_full(method="nope"), "method")
+
+
+# --------------------------------------------------------------------------- #
+# the global fit with several variables (step V4i)
+# --------------------------------------------------------------------------- #
+def _binary_pair():
+    """Two binary variables on 50 points, the second with every seventh value
+    missing, and one Gaussian."""
+    rs = np.random.default_rng(4)
+    x = rs.uniform(0, 3, (50, 2))
+    f = np.sin(2 * x[:, 0]) + np.cos(1.5 * x[:, 1])
+    g = np.cos(x[:, 0]) - np.sin(1.2 * x[:, 1])
+    p = np.where(f + 0.3 * rs.normal(size=50) > 0, "pos", "neg").astype(object)
+    q = np.where(g + 0.3 * rs.normal(size=50) > 0, "pos", "neg").astype(object)
+    q[::7] = np.nan
+    data = geoml.data.PointData(
+        pd.DataFrame({"X": x[:, 0], "Y": x[:, 1]}), ["X", "Y"])
+    data.add_binary_variable("P", labels=("pos", "neg"), measurements=p)
+    data.add_binary_variable("Q", labels=("pos", "neg"), measurements=q)
+    data.add_continuous_variable("G", f)
+    return data
+
+
+def _binary_likelihood():
+    bernoulli = lk.Bernoulli()
+    bernoulli.parameters["shift"].fix()
+    bernoulli.parameters["slope"].fix()
+    return bernoulli
+
+
+def _binary_models(data, transform=None):
+    """The model of P and Q with a range each (the transform free if given,
+    one for both), and the models of P and of Q alone, the second with the
+    seed one above the first as the model of two gives its variables."""
+    geoml.set_seed(3)
+    root = sites.SiteInput(data, transform=None if transform is None
+                           else transform())
+    several = sm.SiteVGP(
+        data, {"P": _binary_likelihood(), "Q": _binary_likelihood()},
+        latent_network=[_several_leaf(root, True) for _ in "PQ"],
+        n_near=12, n_near_predict=14, options=_several_options(0))
+    singles = []
+    for v, name in enumerate("PQ"):
+        geoml.set_seed(3)
+        singles.append(sm.SiteVGP(
+            data, {name: _binary_likelihood()},
+            latent_network=_several_leaf(sites.SiteInput(data), True),
+            n_near=12, n_near_predict=14, options=_several_options(v)))
+    return several, singles
+
+
+def test_the_global_fit_of_several_variables_is_each_variable_alone():
+    """`train_full(method="vecchia")` of two probit variables with a range
+    each: their ranges, sites and every field of a prediction equal those of
+    the two models of one variable, to 1e-8 (the variables share no free
+    parameter, so each is its own fit); a variable with no sites is
+    refused."""
+    data = _binary_pair()
+    model, singles = _binary_models(data)
+    model.train_full(max_iter=6, method="vecchia")
+    for single in singles:
+        single.train_full(max_iter=6, method="vecchia")
+    for member, single in zip(model.models, singles):
+        for a, b in zip(member._all_parameters, single._all_parameters):
+            assert np.abs(a.variable.numpy() - b.variable.numpy()).max() \
+                <= 1e-8
+        for a, b in zip(member.sites(), single.sites()):
+            assert np.abs(a - b).max() <= 1e-8
+        assert member.site_fit["status"] == single.site_fit["status"]
+    moved = model.models[1].leaves[0].parameters["ranges"].get_value()
+    assert abs(float(moved.numpy().ravel()[0]) - 0.8) > 1e-3
+    assert len(model.training_log) == 1
+    frame = pd.DataFrame({"X": np.r_[0.4, 1.1, 2.2], "Y": np.r_[0.3, 2.0, 1.1]})
+    answer = geoml.data.PointData(frame, ["X", "Y"])
+    model.predict(answer)
+    for single, name in zip(singles, "PQ"):
+        alone = geoml.data.PointData(frame, ["X", "Y"])
+        single.predict(alone)
+        want = _fields(alone.variables[name])
+        got = _fields(answer.variables[name])
+        for key in got:
+            assert got[key].shape == want[key].shape and np.allclose(
+                got[key], want[key], rtol=0, atol=1e-8, equal_nan=True), \
+                (name, key)
+    # a variable with no sites has none to fit
+    root = sites.SiteInput(data)
+    mixed = sm.SiteVGP(
+        data, {"G": lk.Gaussian(), "P": _binary_likelihood()},
+        latent_network=[_several_leaf(root, True) for _ in "GP"],
+        n_near=12, n_near_predict=14, options=_several_options(0))
+    _raises(ValueError, lambda: mixed.train_full(method="vecchia"), "'G'")
+
+
+def test_the_global_fit_of_variables_that_share_a_parameter_is_one_objective():
+    """Two variables read one anisotropy transform, free: it is one
+    parameter set, so the fit is one L-BFGS-B on the sum of their profiles,
+    and the transform moves. The function L-BFGS-B is given is checked
+    against central differences of its own value (1e-5, relative) at the
+    start, so a gradient that is not the sum's is caught."""
+    import geoml.transform as transform
+    data = _binary_pair()
+    model, _ = _binary_models(data, transform.Anisotropy2D)
+    shared = model.leaves[0].root.transform.all_parameters
+    before = [p.variable.numpy().copy() for p in shared]
+    checked = []
+    real = sm._optimize.minimize
+
+    def minimize(negative, x0, **kwargs):
+        value, grad = negative(x0)
+        for i in range(len(x0)):
+            step = np.zeros_like(x0)
+            step[i] = 1e-5
+            numeric = (negative(x0 + step)[0] - negative(x0 - step)[0]) / 2e-5
+            assert abs(numeric - grad[i]) <= 1e-5 * (1 + abs(grad[i])), i
+        checked.append(len(x0))
+        return real(negative, x0, **kwargs)
+    sm._optimize.minimize = minimize
+    try:
+        model.train_full(max_iter=4, method="vecchia")
+    finally:
+        sm._optimize.minimize = real
+    assert checked and checked[0] >= 2
+    assert any(np.abs(p.variable.numpy() - b).max() > 1e-6
+               for p, b in zip(shared, before))
+    assert len(model.training_log) == 1
+    for member in model.models:
+        assert member.site_fit["status"] == ["converged"]
+
+
+def test_the_global_fit_of_variables_with_nothing_free_logs_nothing():
+    """Two variables with every parameter held: the global fit leaves the
+    model's `training_log` empty, whatever a member's own log holds from
+    before (it is not a total of this call)."""
+    data = _binary_pair()
+    geoml.set_seed(3)
+    root = sites.SiteInput(data)
+    model = sm.SiteVGP(
+        data, {"P": _binary_likelihood(), "Q": _binary_likelihood()},
+        latent_network=[_several_leaf(root, False) for _ in "PQ"],
+        n_near=12, n_near_predict=14, options=_several_options(0))
+    model.models[0].training_log.append(7.0)
+    model.train_full(max_iter=3, method="vecchia")
+    assert model.training_log == []
+    assert model.models[0].training_log == [7.0]
+
+
+# --------------------------------------------------------------------------- #
+# the kinked likelihoods' expectation in closed form (step V4i)
+# --------------------------------------------------------------------------- #
+def test_the_expected_loss_of_a_kinked_likelihood_is_the_integral():
+    """`sites.expected_log_lik(..., exact=True)` of the Laplace and
+    epsilon-insensitive likelihoods is the Gaussian expectation of their
+    log-density, to 1e-9 against adaptive quadrature that splits the
+    integral at the kinks; the default value is the likelihood's own
+    (Gauss-Hermite) one."""
+    rs = np.random.default_rng(2)
+    n = 6
+    m, v = rs.normal(size=n), rs.uniform(0.05, 1.0, n)
+    y = rs.normal(size=n)
+    for make in (_laplace, _epsilon):
+        lik = make()
+        yw = lik.warping.forward(tf.constant(y[:, None]))[0].numpy()[:, 0]
+        want = 0.0
+        for i in range(n):
+            sd = np.sqrt(v[i])
+            kinks = [yw[i]] if make is _laplace else \
+                [yw[i] - 0.4, yw[i] + 0.4]
+            want += integrate.quad(
+                lambda f: _log_density(lik, np.array([f]), yw[i])[0]
+                * np.exp(-0.5 * ((f - m[i]) / sd) ** 2)
+                / np.sqrt(2 * np.pi * v[i]),
+                m[i] - 12 * sd, m[i] + 12 * sd, points=kinks,
+                epsabs=1e-12, epsrel=1e-12, limit=200)[0]
+        got = sites.expected_log_lik(
+            lik, tf.constant(y[:, None]), tf.constant(m), tf.constant(v),
+            exact=True).numpy()
+        assert abs(got - want) <= 1e-9, (make.__name__, got, want)
+        plain = sites.expected_log_lik(
+            lik, tf.constant(y[:, None]), tf.constant(m), tf.constant(v)
+        ).numpy()
+        assert abs(plain - want) > 1e-6          # the quadrature's own error
+
+
+def test_the_global_fit_of_a_kinked_likelihood_converges():
+    """Laplace and epsilon-insensitive, N = 150, 16 neighbours: the sites'
+    iteration reaches its tolerance, the bound monotone."""
+    rs = np.random.default_rng(6)
+    x = rs.uniform(0, 3, (150, 2))
+    y = np.sin(2 * x[:, 0]) + np.cos(1.5 * x[:, 1]) \
+        + rs.laplace(0, 0.3, 150)
+    for make in (_laplace, _epsilon):
+        model = _site_model(make(), x, y, n_near=16)
+        assert model.train_sites(max_sweeps=100, method="vecchia")
+        history = model.site_fit["history"][0]
+        assert np.all(np.diff(history) >= -1e-9 * (1 + np.abs(history[:-1])))

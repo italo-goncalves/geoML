@@ -1309,7 +1309,18 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         tolerance was met, and the fit is then close to the optimum. The
         sites are not refitted when a kernel or transform parameter changes:
         fit again after any change, or `predict` mixes old sites with the new
-        prior. Not built for a second layer.
+        prior. In a second layer the global fit maximizes
+        ``F = sum_i E ell_i(m_i, v_i + Delta_i) - KL`` over the sites, `m`
+        and `v` the marginals of the global posterior under the prior built
+        from the expected kernel over the parent's law, and `Delta_i` the
+        second-moment variance of datum `i` beyond its Gaussian one, read
+        from its own `n_near` nearest sites: with every datum a neighbour it
+        is the dense bound `VGPNetwork` maximizes; with fewer it is that
+        bound's Vecchia form. It is not a bound on the model's evidence once
+        `Delta` is not zero (the moment-matched likelihood is not an
+        expectation under `q`), and the optimizer is L-BFGS-B on the
+        sites with the exact gradient, started from the fit that ignores
+        `Delta`; the parent is held (`train_parent`).
 
         Raises
         ------
@@ -1317,8 +1328,6 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             For a Gaussian likelihood with no censored data, which has no
             sites; for a `batch_size` below 1, or one with the global fit;
             for a `method` that is neither.
-        NotImplementedError
-            For the global fit of a second layer.
 
         Returns
         -------
@@ -1557,10 +1566,93 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         parameters now, with the parents `par` or those of
         `_global_parents`."""
         par = self._global_parents() if par is None else par
-        coef, cond = _vecchia.coefficients(
-            self._kernel, self._transform, self._x.numpy(), par,
-            self.options.jitter, self._BLOCK)
+        if self._deep:
+            self._refresh_parent_neighbours()
+            coef, cond = _vecchia.gram_coefficients(
+                self._global_gram, par, self.options.jitter,
+                self._BLOCK // self._DEEP_COST)
+        else:
+            coef, cond = _vecchia.coefficients(
+                self._kernel, self._transform, self._x.numpy(), par,
+                self.options.jitter, self._BLOCK)
         return _vecchia.precision(par, coef, cond)
+
+    def _global_gram(self, rows, near):
+        """The second layer's expected kernel `[b, 1 + k, 1 + k]` over the
+        data `rows` and their parents `near` (`[b, k]`, `n_data` an empty
+        place), the row first, as `_deep_gram` has it: the prior of the
+        global fit is the nearest-neighbour prior of this covariance."""
+        safe = _np.where(near < self._n_data, near, 0)
+        width = int(near.shape[1])
+        x_near = _tf.reshape(
+            self._transform(_tf.reshape(
+                _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
+            [len(rows), width, -1])
+        x_rows = self._transform(_tf.gather(self._x, rows))
+        return self._deep_gram(
+            _tf.concat([x_rows[:, None, :], x_near], axis=1),
+            _tf.gather(self._near_parent, rows))
+
+    def _global_local_terms(self, lam, eta, m, v, variables=None):
+        """What `vecchia.maximize` asks of a second layer's likelihood, at
+        the sites `lam`, `eta` (`[n_data]`) and the posterior's means and
+        variances `m`, `v` there: the sum `ell` of the expected log
+        likelihoods, each taken at the mean `m_i` and the variance `v_i +
+        delta_i`; its derivatives `g` and `h` in `m` and `v`; and its
+        derivatives in the sites through `delta` alone, `local_lam` and
+        `local_eta`, and, if `variables` are given, a sixth result, the
+        derivatives of `ell` in them (through `delta` and the likelihood's
+        own parameters) with the sites, `m` and `v` held. `delta_i` is the
+        second moment of the child's uncertain
+        input (`latent.sites.second_moment_rows`) less the variance without
+        it, both from the datum's own `n_near` nearest sites (itself
+        included) and the expected kernel over the parent's law there."""
+        n = self._n_data
+        likelihood = self.likelihoods[0]
+        near_all = self._near_sites.numpy()
+        ell = 0.0
+        g, h = _np.zeros(n), _np.zeros(n)
+        local_lam, local_eta = _np.zeros(n), _np.zeros(n)
+        wanted = [] if variables is None else variables
+        direct = [_np.zeros(v_.shape) for v_ in wanted]
+        step = self._site_rows()
+        for first in range(0, n, step):
+            rows = _np.arange(first, min(first + step, n))
+            near = near_all[rows]
+            present = near < n
+            safe = _np.where(present, near, 0)
+            lam_near, eta_near = _tf.constant(lam[safe]), \
+                _tf.constant(eta[safe])
+            mean, var = _tf.constant(m[rows]), _tf.constant(v[rows])
+            with _tf.GradientTape() as tape:
+                tape.watch([lam_near, eta_near, mean, var])
+                x_near = _tf.reshape(
+                    self._transform(_tf.reshape(
+                        _tf.gather(self._x, safe), [-1, self._x.shape[1]])),
+                    [len(rows), int(near.shape[1]), -1])
+                x_rows = self._transform(
+                    _tf.gather(self._x, rows))[:, None, :]
+                points = _tf.concat([x_rows, x_near], axis=1)
+                law = self._deep_law(points,
+                                     _tf.gather(self._near_parent, rows))
+                _, second, plain = _sites.second_moment_rows(
+                    self._kernel, points, law[0], law[1], 1, present,
+                    lam_near, eta_near, self.options.jitter,
+                    return_gaussian=True)
+                total = _tf.reduce_sum(_sites.expected_log_lik(
+                    likelihood, _tf.gather(self._y, rows), mean,
+                    _tf.maximum(var + second[:, 0] - plain[:, 0], 1e-12)))
+            grads = tape.gradient(
+                total, [lam_near, eta_near, mean, var] + wanted,
+                unconnected_gradients=_tf.UnconnectedGradients.ZERO)
+            direct = [d + g_.numpy() for d, g_ in zip(direct, grads[4:])]
+            ell += float(total)
+            _np.add.at(local_lam, safe[present], grads[0].numpy()[present])
+            _np.add.at(local_eta, safe[present], grads[1].numpy()[present])
+            g[rows], h[rows] = grads[2].numpy(), grads[3].numpy()
+        if variables is None:
+            return ell, g, h, local_lam, local_eta
+        return ell, g, h, local_lam, local_eta, direct
 
     @_tf.function
     def _global_graph(self, mean, var):
@@ -1575,7 +1667,7 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             g, dv = _sites.indicator_targets(likelihood, self._y, mean, var)
         else:
             ell = _sites.expected_log_lik(likelihood, self._y, mean, var,
-                                          self._codes)
+                                          self._codes, exact=True)
             g, dv = _sites.site_targets(likelihood, self._y, mean, var,
                                         self._codes)
         return ell, g, dv
@@ -1647,20 +1739,38 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                          .reshape(shape))
         return fits, total
 
+    def _global_site_fits(self, q, log_det_q, max_iter, tolerance):
+        """`_global_fits`; for a second layer the climb of the bound with the
+        second moment of the child's input in it (`vecchia.maximize`), from
+        the sites held, or from those of `_global_fits` where there are none.
+        Returns the fits and the bound."""
+        if not self._deep:
+            return self._global_fits(q, log_det_q, max_iter, tolerance)
+        lam, eta = self._lam.numpy(), self._eta.numpy()
+        if not (lam.any() or eta.any()):
+            # from no sites: the conjugate-computation steps solve the bound
+            # with the variance of the posterior's marginal, and the second
+            # moment is then put in
+            fits, _ = self._global_fits(q, log_det_q, max_iter, tolerance)
+            lam, eta = fits[0]["lam"], fits[0]["eta"]
+        fit = _vecchia.maximize(
+            q, log_det_q, self._global_local_terms, _np.maximum(lam, 0.0),
+            eta, tolerance, max_iter)
+        self._lam.assign(fit["lam"])
+        self._eta.assign(fit["eta"])
+        return [fit], fit["bound"]
+
     def _global_fit(self, max_iter, batch_size, tolerance):
         """`train_sites` with `method="vecchia"`; returns whether every
         latent's fit converged."""
-        if self._deep:
-            raise NotImplementedError(
-                "the global fit of the sites is for one layer: a second "
-                "layer's kernel depends on its parent's uncertain output, so "
-                "its prior is not one Gaussian over the data (the design "
-                "record, \"The global site fit\")")
         if batch_size is not None:
             raise ValueError("the global fit takes all the data at once: "
                              "batch_size must be left out")
+        if self._deep:
+            self._refresh_site_neighbours()
         q, log_det_q = self._global_prior()
-        fits, total = self._global_fits(q, log_det_q, max_iter, tolerance)
+        fits, total = self._global_site_fits(q, log_det_q, max_iter,
+                                             tolerance)
         self._global_sites = True
         self.site_log.extend(float(r) for f in fits for r in f["residuals"])
         self.site_fit = dict(
@@ -1708,7 +1818,13 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         its variance `d + b' S_GG b`, `S_GG` the posterior's covariance among
         the neighbours, which is a solve with the posterior's factor for
         each row. The realizations are draws from these marginals, each row
-        its own, a function of the row's coordinates and the seed."""
+        its own, a function of the row's coordinates and the seed. A second
+        layer's rows are given the expected kernel's regression
+        (`_global_deep_answers`)."""
+        if self._deep:
+            return self._global_deep_answers(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sub, valid,
+                jitter)
         zero = _tf.zeros(safe.shape, _tf.float64)
         _, prior_var, weights = _nearest.tile_moments(
             self._kernel, _tf.constant(x_data[safe]), zero, zero,
@@ -1741,6 +1857,90 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         return self._write_answer(mean, var, sims, n_here, n_rows, n_sub,
                                   valid)
 
+    def _global_regression(self, rows, near):
+        """The prior's regression weights and conditional variances of the
+        data `rows` on their parents `near`, for a second layer."""
+        return _vecchia.gram_regression(
+            self._global_gram(rows, near), near < self._n_data,
+            self.options.jitter)
+
+    def _global_deep_gradient(self, fit, par, variables):
+        """The gradient of a second layer's profile (`vecchia.maximize`'s
+        bound at the sites it fitted) in `variables`: the bound's partial
+        derivative with the sites held. The prior's part is `vecchia.
+        expected_log_prior` with the terms that the sites' not being
+        stationary in the posterior adds (`shift`, `spread`), the likelihood's
+        is `_global_local_terms`' sixth result (through `delta` and the
+        likelihood's own parameters)."""
+        fac, lam, eta, m = fit["fac"], fit["lam"], fit["eta"], fit["m"]
+        n = self._n_data
+        _, selected = fac.inverse(entries=True)
+        _, g, h, _, _, direct = self._global_local_terms(
+            lam, eta, m, fit["v"], variables)
+        shift = fac.solve(g + lam * m) - m
+        own = _np.concatenate([_np.arange(n)[:, None],
+                               _np.where(par < n, par, 0)], axis=1)
+        spread = fac.weighted_cross(own, h + 0.5 * lam)
+        _, part = _vecchia.expected_log_prior(
+            None, None, None, par, m, selected, fac.position,
+            self.options.jitter, self._BLOCK // self._DEEP_COST, variables,
+            regression=self._global_regression, shift=shift, spread=spread)
+        return [a + b for a, b in zip(part, direct)]
+
+    def _global_deep_answers(self, x_data, safe, present, x_rows, n_here,
+                             n_rows, n_sub, valid, jitter):
+        """`_global_answers` of a second layer: the row's regression on its
+        neighbours is that of the expected kernel over the parent's joint
+        law on the row and the neighbours (the parent's `2 n` sites nearest
+        the tile's centre, as `_deep_tile_moments` has them), so that its
+        mean is `b' m_G` and its variance `d + b' S_GG b` under the fit's
+        posterior, plus the second moment of the child's input: `delta`, as
+        in the fit (`_global_local_terms`), from the neighbours' own sites."""
+        fac, mean_data = self._global_held[1][0]
+        lam_all, eta_all = self._lam.numpy(), self._eta.numpy()
+        width = int(safe.shape[1])
+        centre = _np.mean(x_rows.numpy(), axis=1) \
+            * self._parent_ratio().numpy()
+        found = _neighbours.nearest(
+            self._parent_tree.data, centre,
+            min(2 * width, self.parent_model._n_data), self._parent_tree)
+        chunk = max(1, self._BLOCK // (self._DEEP_COST * (n_rows + width)
+                                       ** 2))
+        means, variances = [], []
+        for first in range(0, n_here, chunk):
+            part = slice(first, first + chunk)
+            there = _tf.constant(present[part], _tf.float64)
+            points = _tf.concat([x_rows[part],
+                                 _tf.constant(x_data[safe[part]])], axis=1)
+            law = self._deep_law(points, _tf.constant(found[part], _tf.int64))
+            gram = _sites.expected_gram(self._kernel, points, *law)
+            cov = gram[:, n_rows:, n_rows:] * there[:, :, None] \
+                * there[:, None, :] + _tf.linalg.diag(
+                    there * jitter + (1.0 - there))
+            cross = gram[:, :n_rows, n_rows:] * there[:, None, :]
+            weights = _tf.linalg.matrix_transpose(_tf.linalg.cholesky_solve(
+                _tf.linalg.cholesky(cov),
+                _tf.linalg.matrix_transpose(cross))).numpy()
+            prior_var = _np.maximum(
+                _tf.linalg.diag_part(gram)[:, :n_rows].numpy()
+                - (weights * cross.numpy()).sum(axis=2), jitter)
+            here = safe[part]
+            index = _np.repeat(here, n_rows, axis=0)
+            quadratic = fac.quadratic(
+                index, weights.reshape(-1, width)).reshape(prior_var.shape)
+            _, second, plain = _sites.second_moment_rows(
+                self._kernel, points, *law, n_rows, present[part],
+                _tf.constant(lam_all[here]), _tf.constant(eta_all[here]),
+                jitter, return_gaussian=True)
+            means.append((weights * mean_data[here][:, None, :]).sum(axis=2))
+            variances.append(prior_var + quadratic + second.numpy()
+                             - plain.numpy())
+        return self._write_answer(
+            _tf.constant(_np.concatenate(means)),
+            _tf.constant(_np.concatenate(variances)),
+            _tf.zeros([n_here * n_rows, 1, 0], _tf.float64), n_here, n_rows,
+            n_sub, valid)
+
     def _global_train_full(self, max_iter, batch_size, sweeps,
                            m_step_iterations):
         """`train_full` with `method="vecchia"`: the kernel's, ranges' and
@@ -1753,14 +1953,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         posterior's covariances in the prior's pattern: the selected inverse
         of the factor."""
         if self.models is not None:
-            raise NotImplementedError(
-                "the global fit trains one variable's kernel; a model of "
-                "several variables shares parameters between them, which it "
-                "does not: fit each of `models` with `train_full`, or the "
-                "model's sites with `train_sites(method=\"vecchia\")`")
-        if self._deep:
-            raise NotImplementedError(
-                "the global fit is for one layer (see `train_sites`)")
+            self._several_global_train_full(max_iter, batch_size, sweeps,
+                                            m_step_iterations)
+            return
         if not self._has_sites:
             raise ValueError("a Gaussian likelihood has no sites: the model "
                              "is trained by `train_full` with no method")
@@ -1769,6 +1964,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                              "optimizer: batch_size and m_step_iterations "
                              "must be left out")
         iterations = self._SWEEPS * 25 if sweeps is None else int(sweeps)
+        if self._deep:
+            self._refresh_site_neighbours()
         free = self._site_parameters()
         if free:
             self._global_profile(free, iterations,
@@ -1778,6 +1975,98 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             _warnings.warn(
                 "the sites have not converged (status %s): see `site_fit`"
                 % (self.site_fit["status"],))
+
+    def _several_global_train_full(self, max_iter, batch_size, sweeps,
+                                   m_step_iterations):
+        """`_global_train_full` of a model of several variables, each with
+        sites. The variables' latents are independent, so the objective is
+        the sum of their profiles, and the parameters they share (the root's
+        transform, where it is free) feel all of them: the variables are
+        grouped by the free parameters they share, a group of one is that
+        variable's own fit (bit for bit what its model alone does), and a
+        group of several is one L-BFGS-B over their parameters together."""
+        sited = self._sited()
+        if len(sited) != len(self.models):
+            raise ValueError(
+                "the global fit trains variables that have sites; %s "
+                "has a Gaussian likelihood with no censored data: fit it "
+                "with `train_full` and no method" % ", ".join(
+                    repr(m.variable) for m in self.models
+                    if not m._has_sites))
+        if batch_size is not None or m_step_iterations is not None:
+            raise ValueError("the global fit is full batch and has one "
+                             "optimizer: batch_size and m_step_iterations "
+                             "must be left out")
+        iterations = self._SWEEPS * 25 if sweeps is None else int(sweeps)
+        steps = self._CYCLES * self._M_STEP_ITERATIONS \
+            if max_iter is None else int(max_iter)
+        groups = []
+        for member in sited:
+            ids = {id(p) for p in member._site_parameters()}
+            joined = [g for g in groups if g[0] & ids]
+            for g in joined:
+                groups.remove(g)
+            groups.append((ids.union(*[g[0] for g in joined]),
+                           [m for g in joined for m in g[1]] + [member]))
+        totals = []
+        for _, members in groups:
+            if len(members) == 1:
+                logged = len(members[0].training_log)
+                members[0]._global_train_full(max_iter, None, sweeps, None)
+                if len(members[0].training_log) > logged:
+                    totals.append(members[0].training_log[-1])
+                continue
+            totals.append(self._joint_profile(members, iterations, steps))
+            for member in members:
+                if not member.train_sites(iterations, method="vecchia"):
+                    _warnings.warn(
+                        "the sites of %r have not converged (status %s): "
+                        "see `site_fit` of its model in `models`" % (
+                            member.variable, member.site_fit["status"]))
+        if totals:
+            self.training_log.append(sum(totals))
+
+    @staticmethod
+    def _joint_profile(members, iterations, max_iter):
+        """The L-BFGS-B of `_several_global_train_full` for variables that
+        share free parameters: over the parameters of all of them (each
+        once), minus the sum of their profiles. Returns the group's bound at
+        the end."""
+        parts = []
+        free = []
+        for member in members:
+            own = member._site_parameters()
+            variables, negative = member._global_objective(own, iterations)
+            parts.append((own, negative))
+            free += [p for p in own if all(p is not q for q in free)]
+        where = {id(p): i for i, p in enumerate(free)}
+        sizes = [int(_np.prod(p.variable.shape)) for p in free]
+        edges = _np.concatenate([[0], _np.cumsum(sizes)])
+
+        def negative(x):
+            value, grad = 0.0, _np.zeros(len(x))
+            for own, member_negative in parts:
+                theirs = [where[id(p)] for p in own]
+                v, g = member_negative(_np.concatenate(
+                    [x[edges[i]:edges[i + 1]] for i in theirs]))
+                value += v
+                first = 0
+                for i in theirs:
+                    grad[edges[i]:edges[i + 1]] += g[first:first + sizes[i]]
+                    first += sizes[i]
+            return value, grad
+        start = _np.concatenate([p.variable.numpy().ravel() for p in free])
+        low = _np.concatenate([p.min_transformed.numpy().ravel()
+                               for p in free])
+        high = _np.concatenate([p.max_transformed.numpy().ravel()
+                                for p in free])
+        result = _optimize.minimize(
+            negative, start, jac=True, method="L-BFGS-B",
+            bounds=list(zip(low, high)), options={"maxiter": max_iter})
+        negative(result.x)
+        for parameter in free:
+            parameter.refresh()
+        return -float(result.fun)
 
     def _global_objective(self, free, iterations):
         """The profile of the global fit's bound over the parameters `free`
@@ -1798,8 +2087,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                     x, _np.cumsum(sizes)[:-1])):
                 variable.assign(piece.reshape(variable.shape))
             q, log_det_q = self._global_prior(par)
-            fits, total = self._global_fits(q, log_det_q, iterations,
-                                            self._PROFILE_TOLERANCE)
+            fits, total = self._global_site_fits(
+                q, log_det_q, iterations, self._PROFILE_TOLERANCE)
+            if self._deep:
+                grad = self._global_deep_gradient(fits[0], par, variables)
+                return -float(total), -_np.concatenate(
+                    [g.ravel() for g in grad])
             grad = [_np.zeros(v.shape) for v in variables]
             for fit in fits:
                 _, selected = fit["fac"].inverse(entries=True)
@@ -1818,7 +2111,7 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 else:
                     ell = _sites.expected_log_lik(
                         likelihood, self._y, _tf.constant(mean[:, 0]),
-                        _tf.constant(var[:, 0]), self._codes)
+                        _tf.constant(var[:, 0]), self._codes, exact=True)
             direct = tape.gradient(
                 ell, variables,
                 unconnected_gradients=_tf.UnconnectedGradients.ZERO)
@@ -2207,13 +2500,19 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             categorical variable, which the cycles do not. The prior's
             ordering and parents are found at the start, with the transform's
             coordinates then, and the call ends with the sites fitted again.
-            `training_log` gets the bound at the end. One layer, one variable.
+            `training_log` gets the bound at the end. In a second layer the
+            parent is held and the child's parameters are trained on the
+            profile of its objective (see `train_sites`); several variables
+            are one objective where they share a free parameter and
+            separate fits where they do not.
 
         Raises
         ------
         ValueError
             For a `batch_size`, `sweeps` or `m_step_iterations` that the
-            likelihood does not use.
+            likelihood does not use; for `method="vecchia"` on a model of
+            several variables one of which has a Gaussian likelihood and no
+            censored data (it has no sites).
         NotImplementedError
             For a Student-t likelihood (with the cycles; not with
             `method="vecchia"`, where the kernel is trained and the

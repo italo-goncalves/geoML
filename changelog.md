@@ -174,6 +174,44 @@ spread of `g(f + eps)` over the noise `eps`, averaged over the
 realizations. With no realizations (`n_sim=0`) it is that spread averaged
 over the latent field's normal law by quadrature (64 nodes on `f`, 8 on
 `eps`). `uncertainty` is not written for a continuous variable.
+* **The global site fit reaches the second layer, several variables and the
+kinked likelihoods, step V4i** (still opt-in: `method="vecchia"`; a model that
+does not use it, and the fit of every likelihood but the Laplace's and the
+epsilon-insensitive's, is bit for bit what it was).
+  - *Second layer.* The child's sites are fitted on one objective, `F =
+  sum_i E ell_i(m_i, v_i + Delta_i) - KL`: `m` and `v` the marginals of the
+  posterior under the nearest-neighbour prior built from the expected kernel
+  over the parent's law, `Delta_i` the second-moment variance of datum `i`'s
+  input beyond its Gaussian marginal (read from the datum's own neighbours'
+  sites), so that with every datum a neighbour `F` is the dense bound that
+  `VGPNetwork` maximizes (equal to 1e-8; the sweeps' fixed point was 0.07 to
+  0.12 sd away). It is not a bound on the evidence once `Delta` is not zero.
+  The sites are found by L-BFGS-B with the exact gradient (a column of the
+  inverse a datum, so a cost quadratic in the data: tens of minutes at 300
+  data, not for 10 000). `train_full(method="vecchia")` trains the child's
+  kernel and slope on the profile of `F` with the parent held (`train_parent`
+  trains it); `predict` reads a row off the global posterior as for one layer.
+  `Gate 3` (5% of the network's sd in RMS, every variance ratio within 5%)
+  holds at 64 neighbours (N = 100 and 300) and is missed at 32 (variance
+  ratios to 0.936 and 1.066; RMS 0.017 to 0.027).
+  - *Several variables.* `train_full(method="vecchia")` of a model of several
+  variables: the variables that share a free parameter are one objective (the
+  sum of their profiles), the others separate fits, each equal to the model
+  of its variable alone to 1e-8. A variable with no sites is refused.
+  - *Laplace and epsilon-insensitive.* The expected log-density of these two
+  was the likelihood's quadrature, 2e-3 nats off a datum at a kink, while the
+  sites' steps used the closed-form derivatives; the bound the monotone test
+  reads was not the function the steps climb, and 2051 trial steps
+  were rejected in 300 iterations at N = 256. The value is now the closed form
+  (`sites.expected_log_lik(exact=True)`): the global fit converges in 18 to
+  22 iterations at N = 1024 (200 without converging before), with the same
+  accuracy. Nothing else changes: `second_moment_rows` gets the optional
+  `return_gaussian`, `vecchia.expected_log_prior` optional trailing arguments.
+  Not reliable yet: the second layer's kernel learning at N = 100 met its
+  gate on 1 of 3 seeds (two ended at a range of 3.5 and 0.08; the objective
+  itself prefers those), and Gate 3 is missed at 32 neighbours.
+  `docs/subset-conditioning.md`, "The global site fit of a second layer
+  (V4i)"; gates `docs/benchmarks/site_vecchia_deep_gates.py` and its log.
 * **`SiteVGP.train_sites(method="vecchia")`, the global site fit, step V4h**
 (opt-in; `method="local"`, the default, is the damped sweeps of before and
 nothing of it changes). All of a one-layer model's sites are fitted on one

@@ -36,6 +36,7 @@ and `v = diag(P^-1)` the posterior's mean and variance at the data. All
 
 import numpy as _np
 import scipy.linalg as _linalg
+import scipy.optimize as _optimize
 import scipy.sparse as _sparse
 import scipy.sparse.linalg as _splinalg
 import tensorflow as _tf
@@ -112,6 +113,57 @@ def coefficients(kernel, transform, x, par, jitter, block):
         rows = _np.arange(first, min(first + step, n))
         weights, var = _regression(kernel, transform, x, par[rows], rows,
                                    jitter)
+        coef.append(weights.numpy())
+        cond.append(var.numpy())
+    return _np.concatenate(coef), _np.concatenate(cond)
+
+
+def gram_regression(gram, present, jitter):
+    """The regression weights `[b, k]` and conditional variances `[b]`
+    (held at `jitter`) of each row of a Gram `[b, 1 + k, 1 + k]` (the row
+    first) on the `k` after it, `present` `[b, k]` booleans, False at an
+    empty place, which has weight zero."""
+    there = _tf.cast(present, _tf.float64)
+    cov = gram[:, 1:, 1:] * there[:, :, None] * there[:, None, :] \
+        + _tf.linalg.diag(there * jitter + (1.0 - there))
+    cross = gram[:, 0, 1:] * there
+    weights = _tf.linalg.cholesky_solve(
+        _tf.linalg.cholesky(cov), cross[:, :, None])[:, :, 0]
+    var = gram[:, 0, 0] - _tf.reduce_sum(weights * cross, axis=1)
+    return weights, _tf.maximum(var, jitter)
+
+
+def gram_coefficients(gram, par, jitter, block):
+    """
+    The prior's regression weights and conditional variances where the
+    covariance is not a kernel of the coordinates: a second layer's expected
+    kernel.
+
+    Parameters
+    ----------
+    gram
+        A function of `rows` (`[b]` integers) and their parents `near`
+        (`[b, k]`, `n` an empty place) that returns the covariance `[b, 1 +
+        k, 1 + k]` of each row (first) and its parents, an array of
+        TensorFlow.
+    par, jitter
+        As in `coefficients`; `jitter` is an absolute variance here, the
+        field's variance being the Gram's.
+    block
+        The most doubles in an array of a batch of rows, counting the Gram.
+
+    Returns
+    -------
+    coef, cond
+        `[n, k]` and `[n]` arrays, as `coefficients`.
+    """
+    n, k = par.shape
+    step = max(1, block // ((k + 1) * (k + 1)))
+    coef, cond = [], []
+    for first in range(0, n, step):
+        rows = _np.arange(first, min(first + step, n))
+        near = par[rows]
+        weights, var = gram_regression(gram(rows, near), near < n, jitter)
         coef.append(weights.numpy())
         cond.append(var.numpy())
     return _np.concatenate(coef), _np.concatenate(cond)
@@ -289,6 +341,38 @@ class Factor:
             out[sl] = (rhs * self.solve(rhs)).sum(axis=0)
         return out
 
+    def weighted_squares(self, weights):
+        """`sum_i weights_i (P^-1)_ij^2` for each datum `j`: one solve a
+        column of `P^-1`, in blocks, so `O(n nnz(L))` and never the whole
+        inverse at once."""
+        out = _np.empty(self.n)
+        for first in range(0, self.n, _SOLVE_BLOCK):
+            cols = _np.arange(first, min(first + _SOLVE_BLOCK, self.n))
+            rhs = _np.zeros((self.n, len(cols)), order="F")
+            rhs[cols, _np.arange(len(cols))] = 1.0
+            columns = self.solve(rhs)
+            out[cols] = (columns * columns).T @ weights
+        return out
+
+    def weighted_cross(self, idx, weights):
+        """`sum_j weights_j S_aj S_bj` for the pairs `a`, `b` of each row of
+        `idx` `[t, p]` (data), `S = P^-1`: `[t, p, p]`, from a solve for each
+        datum `j`, in blocks, `O(n^2 p^2)` for `t = n`."""
+        out = _np.zeros((len(idx), idx.shape[1], idx.shape[1]))
+        rows = max(1, 2 ** 22 // (idx.shape[1] * _SOLVE_BLOCK))
+        for first in range(0, self.n, _SOLVE_BLOCK):
+            cols = _np.arange(first, min(first + _SOLVE_BLOCK, self.n))
+            rhs = _np.zeros((self.n, len(cols)), order="F")
+            rhs[cols, _np.arange(len(cols))] = 1.0
+            columns = self.solve(rhs) * _np.sqrt(
+                _np.abs(weights[cols]))[None, :]
+            sign = _np.sign(weights[cols])
+            for start in range(0, len(idx), rows):
+                part = columns[idx[start:start + rows]]
+                out[start:start + rows] += _np.einsum(
+                    "tpc,c,tqc->tpq", part, sign, part)
+        return out
+
 
 def factor(q, lam):
     """The `Factor` of `P = Q + diag(lam)`, or None where `P` is not
@@ -457,11 +541,123 @@ def drive(evaluate, terms, lam, eta, tolerance=1e-6, max_iter=200,
                 accelerated=accelerated)
 
 
+def maximize(q, log_det_q, local, lam, eta, tolerance=1e-6, max_iter=200):
+    """
+    Maximise the bound over the sites when the likelihood's variance is not
+    the posterior's marginal: a second layer's, whose second moment depends
+    on the sites around a datum (`SiteVGP._global_local_terms`).
+
+    The bound is `bound` with the expected log likelihoods taken at `(m_i,
+    v_i + delta_i)`, `delta_i` a function of the sites of the datum's
+    neighbourhood. The conjugate-computation step is the gradient of the
+    bound only where `delta` does not depend on the sites, so this is an
+    L-BFGS-B ascent on the sites with the bound's exact gradient, `lam >=
+    0` (which keeps `P` positive definite: a log-concave likelihood's
+    precisions are not negative). With `ell` the expected log likelihoods,
+    `g = d ell / d m`, `h = d ell / d v` (`delta` held), `S = P^-1` and
+    `A = S (g + lam m) - m`:
+
+        d bound / d eta_j = A_j + local_eta_j
+        d bound / d lam_j = -m_j A_j - sum_i (h_i + lam_i / 2) S_ij^2
+                            + local_lam_j
+
+    `local_*` being the derivatives through `delta`. The sum of squares is a
+    solve for each datum (`Factor.weighted_squares`): `O(n nnz(L))` a
+    gradient, quadratic in the number of data.
+
+    Parameters
+    ----------
+    q, log_det_q
+        As in `fit`.
+    local
+        A function of the sites `lam`, `eta` and the posterior's means and
+        variances `m`, `v` that returns `ell`, `g`, `h`, `local_lam`,
+        `local_eta`.
+    lam, eta
+        `[n]`, the sites to start from, with `P` positive definite and `lam`
+        not below zero.
+    tolerance
+        Stops where the largest component of the bound's gradient (the
+        projected one, at `lam = 0`) over `1 + max |site|` is below it.
+    max_iter
+        The most L-BFGS-B iterations.
+
+    Returns
+    -------
+    dict
+        As `drive`'s: `lam`, `eta`, `m`, `v`, `fac`, `bound`, `history` (the
+        bound after each iteration), `status` ("converged", "max_iter" or
+        "stalled"), `n_iter`, `residuals` (the scaled gradient at the end,
+        one value), `rejected` and `accelerated` (zero).
+    """
+    n = len(lam)
+    state = {}
+    history = []
+
+    def evaluate(x):
+        fac = factor(q, x[:n])
+        if fac is None:
+            return None
+        m = fac.solve(x[n:])
+        v = fac.inverse()[0]
+        ell, g, h, local_lam, local_eta = local(x[:n], x[n:], m, v)
+        value = bound(fac, log_det_q, ell, x[:n], x[n:], m, v)
+        a = fac.solve(g + x[:n] * m) - m
+        grad = _np.concatenate([
+            -m * a - fac.weighted_squares(h + 0.5 * x[:n]) + local_lam,
+            a + local_eta])
+        state["last"] = (value, grad, m, v, fac)
+        return value, grad
+
+    def negative(x):
+        out = evaluate(x)
+        if out is None:
+            # a step into a region where `P` is not positive definite (the
+            # bound `lam >= 0` rules it out except by rounding)
+            return 1e30, _np.zeros_like(x)
+        return -out[0], -out[1]
+
+    def keep(x):
+        if "last" in state:
+            history.append(state["last"][0])
+
+    start = _np.concatenate([lam, eta])
+    scale = 1.0 + _np.abs(start).max()
+    first = evaluate(start)
+    if first is None:
+        raise ValueError("the sites' precision is not positive definite")
+    history.append(first[0])
+    result = _optimize.minimize(
+        negative, start, jac=True, method="L-BFGS-B",
+        bounds=[(0.0, None)] * n + [(None, None)] * n, callback=keep,
+        options=dict(maxiter=max_iter, maxfun=4 * max_iter + 20,
+                     ftol=1e-15, gtol=0.1 * tolerance * scale, maxcor=20))
+    x = result.x
+    evaluate(x)
+    value, grad, m, v, fac = state["last"]
+    # a precision at zero is stationary where the bound falls as it grows
+    projected = grad.copy()
+    at_zero = x[:n] <= 0.0
+    projected[:n][at_zero] = _np.maximum(projected[:n][at_zero], 0.0)
+    residual = float(_np.abs(projected).max() / (1.0 + _np.abs(x).max()))
+    if residual < tolerance:
+        status = "converged"
+    elif result.nit >= max_iter:
+        status = "max_iter"
+    else:
+        status = "stalled"
+    return dict(lam=x[:n].copy(), eta=x[n:].copy(), m=m, v=v, fac=fac,
+                bound=float(value), history=_np.array(history),
+                status=status, n_iter=int(result.nit),
+                residuals=_np.array([residual]), rejected=0, accelerated=0)
+
+
 # ---------------------------------------------------------------------- #
 # the kernel's gradient
 # ---------------------------------------------------------------------- #
 def expected_log_prior(kernel, transform, x, par, m, selected, position,
-                       jitter, block, variables):
+                       jitter, block, variables, regression=None,
+                       shift=None, spread=None):
     """
     The expected log density of the prior under the posterior, `E_q log
     p(f)` up to a constant, and its gradient in `variables`, with `q` held.
@@ -485,15 +681,28 @@ def expected_log_prior(kernel, transform, x, par, m, selected, position,
         `position`.
     variables
         The `tf.Variable`s to differentiate in.
+    regression
+        A function of `rows` and their parents `near` that returns the
+        regression's weights `[b, k]` and conditional variances `[b]`, in
+        the place of the kernel's (`x` and `kernel` are then not read): a
+        second layer's.
+    shift, spread
+        For a bound whose sites are held and not stationary in the
+        posterior (a second layer's, `maximize`): `A = S (g + lam m) - m`
+        `[n]` and `R = sum_j u_j S_.j S_.j'` `[n, k + 1, k + 1]` over each
+        datum and its parents (`Factor.weighted_cross`). The prior's
+        derivative at fixed sites then adds `-sum_i [(a_i' A_i)(a_i' m_i) +
+        a_i' R_i a_i] / d_i`, with `A` and `R` held.
 
     Returns
     -------
     value, gradients
-        A float and a list of arrays shaped as `variables`.
+        A float and a list of arrays shaped as `variables`; the value is
+        that of `E_q log p(f)` alone.
     """
     n, k = par.shape
     step = max(1, block // ((k + 1) ** 2))
-    x_all = _tf.constant(x, _tf.float64)
+    x_all = None if x is None else _tf.constant(x, _tf.float64)
     total = 0.0
     grads = [_np.zeros(v.shape) for v in variables]
     for first in range(0, n, step):
@@ -509,7 +718,8 @@ def expected_log_prior(kernel, transform, x, par, m, selected, position,
         mean_c = _tf.constant(m[safe] * present)
         with _tf.GradientTape() as tape:
             weights, var = _regression(kernel, transform, x_all, near, rows,
-                                       jitter)
+                                       jitter) if regression is None \
+                else regression(rows, near)
             a = _tf.concat([_tf.ones([len(rows), 1], _tf.float64), -weights],
                            axis=1)
             u = _tf.constant(m[rows]) - _tf.reduce_sum(weights * mean_c,
@@ -517,7 +727,15 @@ def expected_log_prior(kernel, transform, x, par, m, selected, position,
             quad = _tf.einsum("bi,bij,bj->b", a, _tf.constant(s_local), a)
             part = _tf.reduce_sum(-0.5 * _tf.math.log(var)
                                   - 0.5 * (u ** 2 + quad) / var)
-        total += float(part)
+            value = part
+            if shift is not None:
+                shift_local = _tf.constant(_np.concatenate(
+                    [shift[rows, None], shift[safe] * present], axis=1))
+                part = part - _tf.reduce_sum(
+                    (_tf.reduce_sum(a * shift_local, axis=1) * u
+                     + _tf.einsum("bi,bij,bj->b", a, _tf.constant(
+                         spread[rows]), a)) / var)
+        total += float(value)
         gradient = tape.gradient(
             part, variables, unconnected_gradients=_tf.UnconnectedGradients.ZERO)
         grads = [g + h.numpy() for g, h in zip(grads, gradient)]

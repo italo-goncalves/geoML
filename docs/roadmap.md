@@ -1044,7 +1044,19 @@ approximation in blocks. The assessment:
   optimum at every neighbour, and trains the kernel; N=10 000 costs 3 to 27 s
   an iteration and 2 to 5 GB (`docs/subset-conditioning.md`, "The global
   site fit"). Not done there: the Laplace and epsilon-insensitive fits do
-  not converge; a second layer; joint realizations.
+  not converge (done in V4i); a second layer (done in V4i); joint
+  realizations.
+  Step V4i built on 2026-12-16, same branch: the global fit of the two-layer
+  child (Gate 3, unrelaxed, met at 64 neighbours: RMS z 0.0024 and 0.0085 at
+  N=100 and 300, ratios within 4%; missed at 32, ratios 0.936 to 1.066; at
+  `k = N-1` the dense bound, 2e-8; kernel learning missed on 2 of 3 seeds at
+  N=100: the objective itself prefers the runaway range), `train_full` of
+  several variables (equal to separate models to 1e-8), and the Laplace and
+  epsilon-insensitive likelihoods in closed form (converged in 21 to 22
+  iterations at N=1024, same accuracy) (`docs/subset-conditioning.md`, "The
+  global site fit of a second layer"). Not done: the parent's hyperparameters
+  trained through the child; a second-layer fit beyond hundreds of data (a
+  cost quadratic in the data).
   Step V4d run on 2026-12-15 and 16, same branch, and changed no code: the
   gate's large-data arm ("goes on only if it beats the blend on scores or
   memory at equal time") is met on scores, against experts as trained here

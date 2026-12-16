@@ -574,7 +574,8 @@ def gram_row_moments(gram, n_rows, present, lam_near, eta_near,
 # and `ranges`; a change there that reads another attribute breaks it (the
 # second-moment tests catch it).
 def second_moment_rows(kernel, x, mean, covariance, n_rows, present,
-                       lam_near, eta_near, jitter=1e-9):
+                       lam_near, eta_near, jitter=1e-9,
+                       return_gaussian=False):
     """
     The latent mean and variance at some rows from their neighbours' sites,
     under the expected kernel and the second moment of the kernel's
@@ -611,18 +612,21 @@ def second_moment_rows(kernel, x, mean, covariance, n_rows, present,
         `m`.
     present, lam_near, eta_near, jitter
         As in `gram_row_moments`.
+    return_gaussian
+        Also return the variance without the second moment, `1 - l' M l`,
+        which `gram_row_moments` gives.
 
     Returns
     -------
     mean, variance
-        `[b, m]` each.
+        `[b, m]` each; with `return_gaussian`, `mean, variance, gaussian`.
     """
     gram = expected_gram(kernel, x, mean, covariance)
     there = _tf.cast(present, _tf.float64)
     both = there[:, :, None] * there[:, None, :]
     cov = gram[:, n_rows:, n_rows:] * both + _tf.linalg.diag(there * jitter)
     cross = gram[:, :n_rows, n_rows:] * there[:, None, :]
-    mean_rows, _, _ = gram_moments(
+    mean_rows, gaussian, _ = gram_moments(
         cov, cross, _tf.linalg.diag_part(gram)[:, :n_rows], lam_near,
         eta_near, there)
 
@@ -657,6 +661,8 @@ def second_moment_rows(kernel, x, mean, covariance, n_rows, present,
         with_last(covariance[:, n_rows:, n_rows:, None]),
         inverse[:, None], alpha[:, None, :, None],
         _tf.einsum("bmn,bn->bm", cross, alpha)[:, None, :], cross, None)
+    if return_gaussian:
+        return mean_rows, _tf.maximum(total[:, 0], 0.0), gaussian
     return mean_rows, _tf.maximum(total[:, 0], 0.0)
 
 
@@ -738,7 +744,30 @@ def _closed_form(likelihood, y, m, v):
             -0.5 * rate * (pdf(beta) + pdf(alpha)) / sd)
 
 
+def _closed_form_loss(likelihood, y, m, v):
+    """`E[loss(f)]`, `f ~ N(m, v)`, of the Laplace and epsilon-insensitive
+    likelihoods, whose log-density is `peak - loss(f)` with `loss = rate
+    max(|f - y| - reach, 0)` (`reach` zero for the Laplace, `rate` its
+    scale's inverse): `rate sd [phi(t) + t Phi(t) + phi(u) + u Phi(u)]`, `t
+    = (m - y - reach) / sd` and `u = (y - reach - m) / sd`, the two tails'
+    `E (f - b)_+`. `y` on the latent scale; `[n]`, like `m` and `v`."""
+    sd = _tf.sqrt(v)
+    cdf = lambda x: 0.5 * _tf.math.erfc(-x / _np.sqrt(2.0))
+    pdf = lambda x: _tf.exp(-0.5 * x ** 2) / _np.sqrt(2.0 * _np.pi)
+    if isinstance(likelihood, _lk.Laplace):
+        rate = 1.0 / likelihood.parameters["scale"].get_value()[0, 0, 0]
+        reach = 0.0
+    else:
+        rate = likelihood.parameters["c_rate"].get_value()[0, 0, 0]
+        reach = likelihood.parameters["epsilon"].get_value()[0, 0, 0]
+    t, u = (m - y - reach) / sd, (y - reach - m) / sd
+    return rate * sd * (pdf(t) + t * cdf(t) + pdf(u) + u * cdf(u))
+
+
 _CLOSED_FORM = (_lk.Laplace, _lk.Huber, _lk.EpsilonInsensitive)
+# the likelihoods whose expected log-density has a closed form in the mean
+# and variance (`_closed_form_loss`), not only its derivatives
+_EXACT_VALUE = (_lk.Laplace, _lk.EpsilonInsensitive)
 # the likelihoods whose log-density is concave in the latent value: a site's
 # precision is then never below zero (the Gaussian's, and the probability of
 # a side of a limit, `Phi`, which a censored datum's site stands for)
@@ -835,7 +864,7 @@ def indicator_targets(likelihood, y, m, v):
     return tape.gradient(total, [m, v])
 
 
-def expected_log_lik(likelihood, y, m, v, censoring=None):
+def expected_log_lik(likelihood, y, m, v, censoring=None, exact=False):
     """
     `sum_i ell_i(m_i, v_i)`, a scalar whose gradient in `m` and `v` is
     `site_targets`'s: the likelihood's `log_lik` where that is
@@ -846,10 +875,26 @@ def expected_log_lik(likelihood, y, m, v, censoring=None):
     ----------
     likelihood, y, m, v, censoring
         As in `site_targets`.
+    exact
+        For the Laplace and epsilon-insensitive likelihoods, take the value
+        in closed form as well (`_closed_form_loss`). The quadrature of
+        `log_lik` is off the closed form at a kink, and its derivative is
+        not the closed form's: a bound evaluated with it is not the function
+        the sites' steps climb (`docs/subset-conditioning.md`, V4i). A Gaussian expectation of a likelihood's
+        sharpness other than one is not handled, here as in the derivatives.
     """
-    total = _log_lik(likelihood, y, m, v, censoring)
     if not isinstance(likelihood, _CLOSED_FORM):
-        return total
+        return _log_lik(likelihood, y, m, v, censoring)
+    if exact and isinstance(likelihood, _EXACT_VALUE):
+        likelihood.warping.refresh()
+        warped, log_derivative = likelihood.warping.forward(y)
+        peak = likelihood._noise_log_terms(warped[:, :, None],
+                                           warped[:, :, None])
+        total = _tf.reduce_sum(peak) + _tf.reduce_sum(log_derivative) \
+            - _tf.reduce_sum(_closed_form_loss(
+                likelihood, warped[:, 0], m, v))
+    else:
+        total = _log_lik(likelihood, y, m, v, censoring)
     g, dv = site_targets(likelihood, y, _tf.stop_gradient(m),
                          _tf.stop_gradient(v))
     return _tf.stop_gradient(total) \

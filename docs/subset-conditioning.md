@@ -2400,11 +2400,12 @@ changed; the dense reference solves, never inverts):
   (34 arrays) are bit-identical to commit dc80a3d, and a probit saved at that
   commit opens here and predicts the same.
 
-**Limits.** The Laplace and epsilon-insensitive likelihoods do not converge
-(the kink pins a latent at its datum and the iteration crawls: after 500
-iterations the residual is still 1e-2 with the bound rising 1e-7 a step; the
-bound stays monotone and `P` positive definite, and the prediction is finite
-and close to the dense one, gate (d)); no remedy was tried. `k = 16` is too
+**Limits.** The Laplace and epsilon-insensitive likelihoods did not converge
+(the kink pins a latent at its datum and the iteration crawled: after 500
+iterations the residual was still 1e-2 with the bound rising 1e-7 a step; the
+bound stayed monotone and `P` positive definite, and the prediction was finite
+and close to the dense one, gate (d)); step V4i found the cause and fixed it
+(below). `k = 16` is too
 few for probit and `k = 32` misses gate (d) for Matern-5/2, where 64 is the
 advice. The Gaussian kernel is not served by nearest-data conditioning (V4)
 and the global fit inherits that; holes in the data were not tested, so a
@@ -2415,10 +2416,139 @@ hard cases (Matern-5/2 or Gaussian kernels with clusters, duplicates or a
 tiny nugget) did so in review, within about 0.02 sd of the dense optimum.
 The sites are tied to the parameters they were fitted at: fit again after
 changing any. The minimum-degree ordering of the factor makes it about a
-hundred times sparser than the data's own order. Not done: a joint realization (the draws are marginal), a second layer,
-several variables, `batch_size`, tiles, a Takahashi in compiled code (the
+hundred times sparser than the data's own order. Not done: a joint realization (the draws are marginal), `batch_size`, tiles, a Takahashi in compiled code (the
 NumPy recursion is 2.8 s of the 3-D N=1e4 `k=32` iteration's 11 s) and a
 sparse Cholesky in the graph.
+
+### The global site fit of a second layer, several variables and the kinked likelihoods (2026-12-16, step V4i)
+
+**Status: built, opt-in**, in `SiteVGP.train_sites(method="vecchia")` and
+`train_full(method="vecchia")`; the defaults are untouched. Gates:
+`docs/benchmarks/site_vecchia_deep_gates.py`, log beside it, thresholds written
+before the full runs (no amendment). Part 1 (the second layer) meets its
+Gate 3 at 64 neighbours and misses it at 32, and its kernel-learning gate is
+met on 1 of 3 seeds (2 missed); parts 2 and 3 are met.
+
+**Part 1, the objective.** The child's prior is the nearest-neighbour prior
+whose conditional weights `b_i`, `d_i` come from the child's *expected* Gram,
+the expectation of its kernel over the parent's joint law at the data and
+their neighbours (`latent/vecchia.py`, `gram_coefficients`; the parent is the
+V3 one, held). With sites `(lam, eta)`, `q` of precision `P = Q + diag(lam)` has
+marginals `m`, `v`, and the fit maximizes
+
+    F(lam, eta) = sum_i E ell_i(m_i, v_i + Delta_i) - KL(q || p~),
+
+`KL` as in V4h, `Delta_i = (second-moment variance of f_i) - (its Gaussian
+one, 1 - l'Ml)`, the variance the parent's uncertainty adds, computed by
+`sites.second_moment_rows` from datum `i`'s own `n_near` nearest sites (itself
+first) and the expected Gram of that neighbourhood. At `n_near = N - 1` this
+is V4c's dense bound, the one `VGPNetwork` maximizes; with fewer it is that
+bound's Vecchia form. **It is not a bound on the model's evidence once `Delta`
+is not zero**: the likelihood takes a Gaussian of moment-matched variance, not
+an expectation under `q` (with `Delta = 0` it is the Gaussian-closure ELBO).
+The parent's uncertainty enters only through `Delta` and the expected Gram;
+the parent is a constant of the objective (trained by `train_parent`), and its
+hyperparameters are not trained through the child.
+Exact gradient, by hand (checked against central differences, relative error
+8e-9): with `g = dell/dm`, `h = dell/dv`, `S = P^-1`, `A = S(g + lam m) - m`,
+`u = h + lam/2`, `dF/deta_j = A_j + (through Delta)`, `dF/dlam_j = -m_j A_j -
+sum_i u_i S_ij^2 + (through Delta)`. The `S o S` term needs one solve a column
+(`Factor.weighted_squares`): `O(N nnz(L))`, quadratic in the data, so this fit is
+for hundreds of data, not for 10 000 (a fit of 300 data at 64 neighbours:
+about 390 s, 385 iterations; 32 neighbours: 127 s). The optimizer is L-BFGS-B
+with `lam >= 0` (a floor that keeps `P` positive definite; allowing a negative
+precision, with the definiteness checked, gave the same answer to the digits
+shown, one case measured), started from the V4h fit that ignores `Delta` when
+the sites are zero. `predict` of a row: mean `b'm_G`, variance `d + b'S_GG b`
+(as for one layer) plus `Delta*` from its neighbours' own sites.
+`train_full` trains the child's kernel and slope on the profile: the
+envelope-theorem gradient of the q-held prior part, plus `-sum_i[(a_i'A_i)
+(a_i'm_i) + a_i'R_i a_i]/d_i` for the motion of `m` and `v` with the prior
+(`R_i = sum_j u_j S_{loc,j} S_{loc,j}'`, `Factor.weighted_cross`) and the
+derivative of `ell` through `Delta` and the likelihood's parameters; checked
+against central differences (`test_the_profile_gradient_of_a_second_layer_is_
+the_finite_one`, 1e-5).
+
+**Gates.**
+- Gate 3 of V3, unrelaxed (RMS z of the child's latent mean against
+  `VGPNetwork` at most 0.05; every variance ratio within [0.95, 1.05]); the
+  gate holds if every cell at 64 neighbours passes (as V4h's): N=100, 64/100:
+  RMS z 0.0024, ratios 0.993 to 1.004; N=300, 64/128: RMS z 0.0085, ratios
+  0.974 to 1.040 (385 iterations, 389 s): **both pass**. At 32 neighbours the
+  mean passes and the variance band does not: N=60: 0.0093, ratios 0.981 to
+  1.054; N=100: 0.0169, 0.984 to 1.065; N=300: 0.0273, 0.936 to 1.066: **0 of 3
+  within the rule**, reported, not relaxed. (The sweeps' fixed point missed at
+  0.068 to 0.117 sd.) A lam-signed run at N=300, 32 gave the same extremes, so
+  the miss is the neighbourhood, not the sign constraint.
+- `k = N - 1`: the sites are a stationary point of the dense bound written in
+  NumPy (central differences, scaled gradient at most 3.8e-9 over N=24 and
+  40, Gaussian and Matern-3/2 kernels), the model's bound is its value to
+  2.0e-8; at N=60 the prediction is the network's, RMS z 3e-5, ratios 0.9999
+  to 1.0002: the arithmetic floor.
+- Kernel learning on three seeds (N=100, k=32, range and sill free, started
+  at 0.6 and 3, truth 1 and 1): **met on 1 of 3 seeds, 2 missed**: range 3.475 and sill
+  1.325 (seed 1), 0.081 and 0.337 (seed 2), 1.052 and 0.932 (seed 3).
+  Measured, not tuned: the profile bound at the end is higher than at the
+  truth on seeds 1 and 2 (-62.56 against -64.09, and -69.28 against -70.93;
+  at `k = 99`, the dense bound, -69.28 against -70.96), so the optimizer
+  climbs correctly and N=100 probit labels with a noisy parent do not pin the
+  range; it is not the Vecchia form's doing. Whether `VGPNetwork` ends at the
+  same place was not run. `training_log` has one entry (the bound at the end).
+
+**Part 2.** `train_full(method="vecchia")` of several variables: the members of
+`models` are grouped by the free parameter ids they share (a transform shared
+by variables); a group of one is the member's own fit, and a group of several
+is one L-BFGS-B on the sum of their profiles. A variable with a Gaussian
+likelihood has no sites and is refused (`ValueError`). Two probit variables
+with a range each equal the two models of one variable, the parameters, the
+sites and every field of a prediction, to 1e-8; two sharing a free
+`Anisotropy2D` fit as one objective (tests in `test_site_fit.py`; the gate
+script runs them).
+
+**Part 3, the kinked likelihoods.** Measured on the Laplace fit (Matern-3/2,
+scale 0.5): the global fit's bound used `ell`'s *value* from the likelihood's
+Gauss-Hermite quadrature, which at a kink is a piecewise-smooth function of
+the mean, 2e-3 nats a datum off (rms 1.7e-3, extremes -2.9e-3 and +5.1e-3,
+N=256), while the sites' steps use the closed-form derivatives
+(`sites._closed_form`, already exact: the normal pdf and cdf), which are not
+the quadrature's derivatives (largest difference 0.31 in `dell/dm`). The
+monotone test read a bound that is not the function the steps climb: 2051
+trial steps rejected in 300 iterations, the bound falling 3e-7 a step after
+the fixed point's neighbourhood, residual 8e-3 at 300 iterations; Anderson
+accepted 4 steps. So it was neither the damping nor the noise floor of the test
+(`_BOUND_NOISE = 1e-9` was far below the inconsistency). The remedy is the
+value in closed form too, `sites._closed_form_loss`: `E loss(f) = rate sd
+[phi(t) + t Phi(t) + phi(u) + u Phi(u)]`, `t = (m - y - reach)/sd`, `u = (y -
+reach - m)/sd`, `reach` zero for the Laplace and `epsilon` for the
+epsilon-insensitive likelihood (Huber has no such value here and is left
+as it was); `expected_log_lik(..., exact=True)` is used only by the global
+fit. Test: the value against adaptive quadrature split at the kinks to 1e-9.
+Gate (Laplace, Matern-3/2, N=1024, seeds 11, 12, 13, k = 64): converged in 21,
+21 and 22 iterations (bound still monotone; V4h: not converged in 200 on
+seed 11, 21 on seed 12), latent RMS z 0.0027, 0.0026, 0.0027 and variance
+ratio 0.9999 against the dense optimum (V4h: 0.0027, 0.0026 and 0.9999);
+k = 32: 0.012 and k = 16: 0.048 to 0.054, all converged in 21 or 22
+iterations. The dense reference now converges in 28 to 30 iterations. Models
+that do not use these likelihoods with the method are bit-identical to commit
+9498044 (gate `same`).
+
+**Limits.** The two-layer global fit costs quadratic time in the data (above)
+and holds the parent fixed; its kernel learning does not pin the child's range
+at N=100 (two of three seeds ended at a range outside [0.4, 2.5]); realizations
+through the layers, tiles and a non-Bernoulli child are as in V3. Huber is not
+in closed form for the value. Two things the gates do not test. The child's
+prior is built from the parent's law on each datum's own neighbouring
+parent sites (the local law), not from the global posterior of the parent:
+against the global law the precision differs by 9e-3 at 8 neighbours and 1.7e-3
+at 16 (an independent NumPy rebuild in review, not rerun), and the two agree only as the neighbourhood
+grows. And `Delta`, the second-moment correction, is the first-order formula
+of V3 that `VGPNetwork` also uses, so Gate 3 compares it with itself: against
+a Monte Carlo of the same definition (400 000 draws, 10 test points; a review's figures, not rerun) the
+corrected variance is off by up to 0.07, and `Delta` has the other sign at 2
+of 10 points; `Delta` is as large as the correction it is meant to supply.
+Gate 3 as met at 64 neighbours is also easier than V3's cells (fit 32 and
+predict 64): the cells at 64 predict from 100 and 128 neighbours, nearly dense
+at N=100; the V3 cells (fit 32, predict 64) are the ones that miss.
 
 ## 4. Where it attaches: A, built
 
@@ -2457,7 +2587,11 @@ scores or memory at equal time), then B's site machinery if it pays.
   Not done: a search in `GP`; a tile rule that keeps a row's own ellipsoid
   (a row mask on the tile's data); a `predict` argument to replace it; a
   wider accuracy test of the octants.
-- The global site fit (step V4h) is one layer only: see its "Limits".
+- The global site fit has, since step V4i, a second layer, several
+  variables and the kinked likelihoods; not done there: the parent's
+  hyperparameters trained through the child, an `O(N nnz(L))` gradient that
+  would serve 10 000 data, Huber's value in closed form: see "The global
+  site fit of a second layer".
 - Block support and tiles in `GP`; `dispersion` without realizations.
 - A support set (`PointData.set_support`) in `NearestGP.predict`: refused with
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
@@ -2471,9 +2605,10 @@ scores or memory at equal time), then B's site machinery if it pays.
   neither ("Data kinds (V4f)" says what they need). `SiteVGP` has a second
   layer since step V3 (not done: realizations through the layers, tiles, a
   search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
-  parent's hyperparameters trained through the child, a site fixed point that
-  is the variational optimum with the second moment: Gate 3 stays at 0.07 to
-  0.12 sd, step V4c measured why and built nothing: "The site fit"). `SiteVGP` has, since step
+  parent's hyperparameters trained through the child; the local sweeps' fixed
+  point is not the variational optimum with the second moment, Gate 3 at 0.07
+  to 0.12 sd, step V4c: the global fit of step V4i is, at 64 neighbours).
+  `SiteVGP` has, since step
   V2, the probit, Laplace, Huber, epsilon-insensitive and Student-t
   likelihoods of one component, and, since step V4a, several variables of
   independent latents and the second moment of a second layer's input;
