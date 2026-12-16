@@ -2276,6 +2276,150 @@ warning); censored data in `CoregionalGP` (left out, with the warning) and in
 re-found inside the M-step (they are held). The Gaussian quadrature's accuracy
 at a sharp noise (above) is not improved.
 
+### The global site fit (2026-12-16, step V4h)
+
+**Status: built, opt-in** (`SiteVGP.train_sites(method="vecchia")`,
+`train_full(method="vecchia")`); the local sweeps stay the default and are
+untouched. It closes the gate V4b left open (gate (c)): the categorical
+indicator now agrees with `VGPNetwork`.
+
+**What it is.** The local sweeps give each datum a site from its
+neighbours' sites; their fixed point is not the optimum of any one
+objective, and V4c measured that the categorical gap to `VGPNetwork` is the
+sign constraint on the precisions. The global fit takes the objective as
+given: the prior is the nearest-neighbour (Vecchia) prior of the data, in
+the order of `neighbours.coarse_to_fine` (head capped at 32768 data, the
+rest in its order), each datum `i` conditioned on its `n_near` nearest
+*earlier* data `c(i)`:
+`p~(f) = prod_i N(f_i | b_i' f_c(i), d_i)`, `b_i`, `d_i` the kernel's
+simple-kriging weights and variance there (`latent/vecchia.py`,
+`coefficients`), a Gaussian of sparse precision `Q = (I-B)' D^-1 (I-B)`,
+`log det Q = -sum log d_i`. The sites `(lam, eta)` give `q(f) = N` of
+precision `P = Q + diag(lam)` and mean `m = P^-1 eta`, and the bound is
+`L = sum_i E_q ell_i - KL(q || p~)`,
+`2 KL = eta'm - sum lam_i (m_i^2 + v_i) - log det Q + log det P`, `v` the
+diagonal of `P^-1`. A step moves the sites towards `lam* = -2 d ell/dv`,
+`eta* = d ell/dm + lam* m` (damping one half, halved until the bound has not
+fallen by more than 1e-9 relative and `P` is positive definite); an Anderson
+extrapolation of memory five is tried first, under the same test. It stops
+where the largest gap of a target to its site, over `1 + max |site|`, is
+under the tolerance. Precisions may be negative where `P` is positive
+definite (the signed solution V4c found necessary). A categorical variable's
+latents are independent problems; the others' terms are held at mean 0,
+variance 1 and the bound is the sum less `(L-1)` times their constant.
+
+**The marginal variances.** `splu` of `P` (minimum degree on the pattern,
+no pivoting; positive definite is "every pivot above 1e-13 and the row and
+column permutations equal"), the mean by one solve, and `diag(P^-1)` by a
+supernodal Takahashi recursion over the factor's pattern in NumPy: columns
+with the same row pattern are one dense block, a block's inverse comes from
+its parent's, as `S_JJ = L_JJ^-T D^-1 L_JJ^-1 + X' S_RR X`. SuperLU can drop
+an exactly-zero fill, so the pattern is closed by its children's rows before
+the recursion. Measured (2-D, Matern-3/2, `k=32`, `lam` in [1,2], one BLAS
+thread, `site_vecchia_gates.py alt`): at N=3000 the supernodal inverse takes
+0.18 s, the research project's column-by-column loop 6.7 s, solves against
+the identity in blocks of 256 1.4 s, 100 Hutchinson probes 0.05 s with a
+relative RMS error of 0.16; at N=10 000 the supernodal one 1.3 s, the
+solves 26 s, the probes 0.3 s at 0.15 (the research project's loop: 90 s). The
+first three are exact (1e-14 against each other, 3e-12 against the dense
+inverse at N=1000); the probes are not, and are not used. Chosen: the
+supernodal one.
+
+**Prediction.** A row `f*` is given its neighbourhood `G` (the
+`n_near_predict` nearest data, or `n_near` where that is not set), the same
+as the local fit's. Its regression on them is the prior's own,
+`f* | f_G ~ N(b f_G, d)`, so under `q`: mean `b' m_G` and variance
+`max(d, jitter) + b' S_GG b`, `S_GG` the posterior's covariance among `G`.
+`b' S_GG b` is `w' P^-1 w` for the length-N vector `w` that is `b` on `G`:
+one sparse solve with the factor of `P` per row (blocks of 256 at once),
+O(nnz(L)) a row. Realizations are independent draws from each row's
+marginal (a function of the row's coordinates and the seed), **not joint**.
+Tiles are not used after a global fit. Measured: 2.75 ms a row at N=10 000
+(2-D, `k=32` fit, 64 neighbours), 275 s for 10^5 rows, against a target of an
+hour. The local fit's rows cost O(n_near^3) and do not grow with N; this
+one grows with the factor.
+
+**Kernel learning.** The profile `L*(theta) = max over sites` has the
+gradient `d/dtheta E_q log p~_theta(f)` with `q` held (envelope theorem):
+`sum_i [-log d_i / 2 - ((m_i - b_i' m_c)^2 + a_i' S_loc a_i) / (2 d_i)]`,
+`a = (1, -b_i)`, which needs the `(k+1) x (k+1)` blocks of `S` over each
+datum and its parents (read from the selected inverse's entries), plus the
+likelihood parameters' own gradient at fixed `(m, v)`. `train_full` runs
+L-BFGS-B on this profile, refitting the sites from the last ones at each
+evaluation (tolerance 1e-7). Checked against central differences (probit,
+N=100, range and slope, in `test_global_kernel_learning_gradient_and_refusals`).
+It holds for a categorical variable too (range). Refused, with a message: a
+second layer, several variables (`train_full`), `batch_size`, and the
+iteration counts of the local fit.
+
+**Gates** (`docs/benchmarks/site_vecchia_gates.py`, log
+`site_vecchia_gates.log`; thresholds written before the full runs and not
+changed; the dense reference solves, never inverts):
+- (a) `k = N-1` against the dense variational optimum: 19 of 19 latent fits
+  (probit exponential and Matern-3/2, Laplace, the four categorical
+  problems) within 1e-6 in the bound and the sites; the worst bound
+  difference is 1.9e-7 (probit, Exponential kernel, condition number of `K`
+  5e3; the arithmetic floor at that problem), the rest under 1e-10, the sites 1e-7.
+- (b) the four categorical problems at `k` 32 and 64, and the two Matern-5/2
+  problems on which V4c's signed sweeps diverged at seeds 2 to 4 and `k` 16,
+  32 and 64: 22 of 22 fits converged, bound monotone, `P` positive definite
+  (3% to 9% of the precisions negative).
+- (c) against `VGPNetwork` (3000 Adam iterations, rate 0.05, inducing points
+  at all data), V4b's rule unrelaxed (probability RMS at most 0.02, agreement
+  at least 97%): **passes on all four problems at `k = 64` and at `k = 32`**:
+  RMS 0.0086, 0.0047, 0.0040, 0.0047 at `k=64` (0.0086, 0.0048, 0.0050,
+  0.0048 at 32), agreement 100% (V4b: 0.0295, 0.0389, 0.0291, 0.0166). The
+  gap that remains is the network's own against the dense optimum of this
+  bound (latent RMS 0.03 to 0.06 sd), which the model does not share; the
+  fit is within 0.0001 to 0.0016 in probability and 0.0003 to 0.011 sd of
+  that dense optimum.
+- (d) probit and Laplace at N=1024, 400 places: at `k = 64` the latent mean
+  is within 0.0052 sd RMS or less of the dense optimum and the variance ratio
+  is within [0.9996, 1.0000]: 11 of 11 (probit three kernels and seeds;
+  Laplace Matern-3/2 seeds 11, 12 at an equal budget of 200 iterations, since
+  its fit does not converge). At `k = 32`, 8 of 11 (the three Matern-5/2 at 0.025
+  sd); at `k = 16`, 3 of 11.
+- (e) kernel learning: probit N=1024, three seeds, range and slope within
+  0.04% of the dense bound's optimum (both at 6 digits), the categorical N=300,
+  three seeds, the range within 0.04%; no parameter near a bound; 6 of 6.
+- (f) cost, one BLAS thread, 6 iterations of a probit fit (the table is
+  seconds per iteration, peak working set including TensorFlow's):
+
+| N | 2-D k=32 | 2-D k=64 | 3-D k=32 | 3-D k=64 |
+|---|---|---|---|---|
+| 1 000 | 0.15 s, 0.7 GB | 0.20 s, 0.9 GB | 0.17 s, 0.7 GB | 0.28 s, 1.0 GB |
+| 3 000 | 0.46 s, 1.0 GB | 1.0 s, 1.2 GB | 0.97 s, 1.2 GB | 2.1 s, 1.5 GB |
+| 10 000 | 2.8 s, 2.1 GB | 7.6 s, 3.1 GB | 11 s, 3.6 GB | 27 s, 5.4 GB |
+| 30 000 | 15 s, 6.6 GB | | | |
+
+  Targets (60 s and 8 GB at N=1e4) met; the setting up of the prior (kd-tree,
+  weights) is paid once per fit and is in the log. A categorical fit takes 24 to 90 iterations a latent
+  and a probit one 13 to 14, from zero sites.
+- (g) a probit with local sweeps and `train_full`, a Gaussian `SiteVGP`, a
+  Laplace and a Huber one, a categorical one, and their predictions
+  (34 arrays) are bit-identical to commit dc80a3d, and a probit saved at that
+  commit opens here and predicts the same.
+
+**Limits.** The Laplace and epsilon-insensitive likelihoods do not converge
+(the kink pins a latent at its datum and the iteration crawls: after 500
+iterations the residual is still 1e-2 with the bound rising 1e-7 a step; the
+bound stays monotone and `P` positive definite, and the prediction is finite
+and close to the dense one, gate (d)); no remedy was tried. `k = 16` is too
+few for probit and `k = 32` misses gate (d) for Matern-5/2, where 64 is the
+advice. The Gaussian kernel is not served by nearest-data conditioning (V4)
+and the global fit inherits that; holes in the data were not tested, so a
+gap wider than the neighbours' reach wants a larger `k`. A fit with status
+`stalled` (`train_sites` returns False) found no step that raised the bound
+beyond its arithmetic noise (1e-9 relative) before the tolerance was met;
+hard cases (Matern-5/2 or Gaussian kernels with clusters, duplicates or a
+tiny nugget) did so in review, within about 0.02 sd of the dense optimum.
+The sites are tied to the parameters they were fitted at: fit again after
+changing any. The minimum-degree ordering of the factor makes it about a
+hundred times sparser than the data's own order. Not done: a joint realization (the draws are marginal), a second layer,
+several variables, `batch_size`, tiles, a Takahashi in compiled code (the
+NumPy recursion is 2.8 s of the 3-D N=1e4 `k=32` iteration's 11 s) and a
+sparse Cholesky in the graph.
+
 ## 4. Where it attaches: A, built
 
 Three ways, in the order of how much they change; A was chosen and built.
@@ -2313,6 +2457,7 @@ scores or memory at equal time), then B's site machinery if it pays.
   Not done: a search in `GP`; a tile rule that keeps a row's own ellipsoid
   (a row mask on the tile's data); a `predict` argument to replace it; a
   wider accuracy test of the octants.
+- The global site fit (step V4h) is one layer only: see its "Limits".
 - Block support and tiles in `GP`; `dispersion` without realizations.
 - A support set (`PointData.set_support`) in `NearestGP.predict`: refused with
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s

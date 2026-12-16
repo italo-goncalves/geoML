@@ -1222,3 +1222,120 @@ def test_what_several_variables_refuse():
     several = _several_model(data, free=True)
     _raises(NotImplementedError, lambda: several.train(1), "train_full")
     _raises(NotImplementedError, several.log_likelihood, "models")
+
+
+# --------------------------------------------------------------------------- #
+# the global site fit, `train_sites(method="vecchia")`
+# --------------------------------------------------------------------------- #
+def test_selected_inverse_matches_the_dense_inverse():
+    import scipy.sparse as sp
+    import geoml.latent.vecchia as vecchia
+    rs = np.random.default_rng(4)
+    n = 120
+    a = sp.random(n, n, density=0.04, random_state=4, format="csc")
+    q = (a @ a.T + sp.identity(n) * 0.5).tocsc()
+    for lam in (np.zeros(n), np.ones(n), rs.uniform(0.0, 3.0, n)):
+        fac = vecchia.factor(q, lam)
+        full = np.linalg.inv((q + sp.diags(lam)).toarray())
+        diagonal, _ = fac.inverse()[0], None
+        assert np.abs(diagonal / np.diag(full) - 1).max() <= 1e-10
+        rhs = rs.standard_normal((n, 3))
+        assert np.abs(fac.solve(rhs) - full @ rhs).max() <= 1e-10
+        weights = rs.standard_normal((5, 4))
+        index = rs.integers(0, n, (5, 4))
+        want = [w @ full[np.ix_(i, i)] @ w for w, i in zip(weights, index)]
+        assert np.abs(fac.quadratic(index, weights) - want).max() <= 1e-10
+    # indefinite: no factor
+    assert vecchia.factor(q, -10.0 * np.ones(n)) is None
+
+
+def test_global_fit_with_every_neighbour_is_the_dense_optimum():
+    """`n_near = n - 1` makes the prior the exact Gaussian, so the fit is the
+    dense variational optimum: its posterior, written here with solves, has
+    the sites as a fixed point and the prediction is the dense one."""
+    import geoml.latent.vecchia as vecchia
+    problem = _small_problem(60)
+    n = len(problem["y"])
+    model = probit_model(problem, n_near=n - 1, n_near_predict=n)
+    assert model.train_sites(max_sweeps=500, tolerance=1e-11,
+                             method="vecchia")
+    lam, eta = (a.astype(float) for a in model.sites())
+    k = dense_k(problem["kname"], problem["x"], 1.0, 1.0)
+    precision = np.linalg.inv(k) + np.diag(lam)      # small: exact reference
+    cov = np.linalg.inv(precision)
+    m = cov @ eta
+    terms = model._global_terms(0)
+    _, lam_t, eta_t = terms(m, np.diag(cov))
+    assert np.abs(lam_t - lam).max() <= 1e-6 * (1 + np.abs(lam).max())
+    assert np.abs(eta_t - eta).max() <= 1e-6 * (1 + np.abs(eta).max())
+    # the prediction is the dense posterior's
+    xt = problem["xt"][:30]
+    kx = (kern_d(problem["kname"], dist(problem["x"], xt))).T
+    a = np.linalg.solve(k, kx.T)
+    mean = a.T @ m
+    var = 1.0 - (a * kx.T).sum(0) + np.einsum("ij,ik,kj->j", a, cov, a)
+    got = predicted_latent(model, xt)
+    slope = _scalar(model.likelihoods[0].parameters["slope"])
+    assert np.abs(got[0] - mean * slope).max() <= 1e-5
+    assert np.abs(got[1] / slope ** 2 / var - 1).max() <= 1e-4
+
+
+def test_global_fit_is_monotone_and_positive_definite():
+    problem = make_problem("matern32", 4.0, 150, 0, case=51, side=3.0)
+    model = probit_model(problem, n_near=16, n_near_predict=32)
+    assert model.train_sites(max_sweeps=300, method="vecchia")
+    fit = model.site_fit
+    assert fit["status"] == ["converged"]
+    history = fit["history"][0]
+    assert np.all(np.diff(history) >= -1e-9 * (1 + np.abs(history[:-1])))
+    assert fit["accelerated"][0] > 0              # Anderson steps were tried
+    model._global_posterior()                      # raises unless definite
+    # the local sweeps reset the flag and keep their own meaning
+    model.train_sites(max_sweeps=3)
+    assert not model._global_sites
+
+
+def test_global_fit_is_saved_and_opened():
+    problem = make_problem("matern32", 1.0, 120, 0, case=52, side=2.5)
+    model = probit_model(problem, n_near=12, n_near_predict=24)
+    model.train_sites(max_sweeps=300, method="vecchia")
+    places = problem["xt"][:20]
+    frame = pd.DataFrame({"X": places[:, 0], "Y": places[:, 1]})
+    before = geoml.data.PointData(frame, ["X", "Y"])
+    model.predict(before, n_sim=3)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model")
+        model.save(path)
+        opened = md._GPModel.open(path)
+        assert opened._global_sites
+        after = geoml.data.PointData(frame, ["X", "Y"])
+        opened.predict(after, n_sim=3)
+        for name in ("latent_mean", "latent_variance", "probability"):
+            a = getattr(before.variables["B"], name).values.to_numpy()
+            b = getattr(after.variables["B"], name).values.to_numpy()
+            assert np.abs(a - b).max() <= 1e-10, name
+
+
+def test_global_kernel_learning_gradient_and_refusals():
+    """The profile's analytic gradient (the envelope theorem at the fitted
+    sites) against central differences, and what the option refuses."""
+    problem = make_problem("matern32", 2.0, 100, 0, case=53, side=2.5)
+    model = probit_model(problem, rho=0.8, sill=1.5, n_near=16,
+                         n_near_predict=24, free=True)
+    free = model._site_parameters()
+    variables, negative = model._global_objective(free, 400)
+    x0 = np.concatenate([v.numpy().ravel() for v in variables])
+    value, grad = negative(x0)
+    for i in range(len(x0)):
+        step = np.zeros_like(x0)
+        step[i] = 1e-5
+        numeric = (negative(x0 + step)[0] - negative(x0 - step)[0]) / 2e-5
+        assert abs(numeric - grad[i]) <= 1e-5 * (1 + abs(grad[i])), i
+    model.train_full(max_iter=20, method="vecchia")
+    assert model.site_fit["status"] == ["converged"]
+    assert model.site_fit["bound"] >= -value - 1e-6
+    # refusals
+    _raises(ValueError, lambda: model.train_sites(method="nope"), "method")
+    _raises(ValueError, lambda: model.train_sites(
+        batch_size=10, method="vecchia"), "batch_size")
+    _raises(ValueError, lambda: model.train_full(method="nope"), "method")

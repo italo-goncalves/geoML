@@ -1035,6 +1035,16 @@ approximation in blocks. The assessment:
   solve reaches that on two of four problems and diverges on the other two,
   and the two-layer child's gap is the sweeps' fixed point not being the
   bound's maximum (`docs/subset-conditioning.md`, "The site fit").
+  Step V4h built on 2026-12-16, same branch: the global site fit
+  (`SiteVGP.train_sites(method="vecchia")`, `train_full(method="vecchia")`,
+  opt-in; one layer): all the sites on one objective, the bound of the
+  nearest-neighbour prior, with a supernodal selected inverse over the
+  sparse factor. It meets V4b's unmet gate (c) (probability RMS 0.004 to 0.009
+  against `VGPNetwork` at 32 and 64 neighbours, agreement 100%), the dense
+  optimum at every neighbour, and trains the kernel; N=10 000 costs 3 to 27 s
+  an iteration and 2 to 5 GB (`docs/subset-conditioning.md`, "The global
+  site fit"). Not done there: the Laplace and epsilon-insensitive fits do
+  not converge; a second layer; joint realizations.
   Step V4d run on 2026-12-15 and 16, same branch, and changed no code: the
   gate's large-data arm ("goes on only if it beats the blend on scores or
   memory at equal time") is met on scores, against experts as trained here

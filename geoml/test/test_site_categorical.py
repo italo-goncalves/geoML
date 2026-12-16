@@ -618,3 +618,31 @@ def test_what_a_categorical_model_refuses():
     _raises(ValueError, lambda: sm.SiteVGP(
         other, "V", lk.CategoricalGaussianIndicator(3),
         sites.SiteGP(sites.SiteInput(other), size=3)), "categorical variable")
+
+
+def test_global_fit_of_the_indicator():
+    """`train_sites(method="vecchia")` on a categorical variable: each
+    latent's fit converges with the bound never lower and a positive definite
+    precision (negative site precisions allowed), and with every neighbour it
+    is the dense fixed point of the sites."""
+    problem = make_problem(100, 3, seed=2, kernel="matern32")
+    model = indicator_model(problem, n_near=16, n_near_predict=32)
+    assert model.train_sites(max_sweeps=500, method="vecchia")
+    fit = model.site_fit
+    assert fit["status"] == ["converged"] * 3
+    for history in fit["history"]:
+        assert np.all(np.diff(history) >= -1e-9 * (1 + np.abs(history[:-1])))
+    model._global_posterior()
+    # every neighbour: the sites are a fixed point under the dense posterior
+    full = indicator_model(problem, n_near=99, n_near_predict=100)
+    assert full.train_sites(max_sweeps=500, tolerance=1e-10,
+                            method="vecchia")
+    lam, eta = full.sites()
+    k = _kernel("matern32", _dist(problem["x"], problem["x"]))
+    k = k + 1e-9 * np.eye(len(k))
+    for latent_number in range(3):
+        cov = np.linalg.inv(np.linalg.inv(k) + np.diag(lam[:, latent_number]))
+        m = cov @ eta[:, latent_number]
+        _, lam_t, eta_t = full._global_terms(latent_number)(m, np.diag(cov))
+        scale = 1 + np.abs(lam[:, latent_number]).max()
+        assert np.abs(lam_t - lam[:, latent_number]).max() <= 1e-5 * scale

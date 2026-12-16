@@ -1,0 +1,199 @@
+=== part a, 2026-12-16 11:23 ===
+(a) probit exponential N=100                       bound -47.238315 (dense -47.238324) rel diff 1.9e-07, sites 9.3e-07, cond K 4.9e+03, residual 5.5e-11 (dense 5.5e-11) -> PASS
+(a) probit matern32 N=100                          bound -45.490974 (dense -45.490974) rel diff 3.2e-11, sites 7.4e-10, cond K 2.0e+06, residual 8.5e-11 (dense 8.6e-11) -> PASS
+(a) laplace matern32 N=100                         bound -126.188144 (dense -126.188144) rel diff 3.9e-10, sites 5.7e-09, cond K 2.0e+06, residual 8.4e-11 (dense 9.5e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 0  bound -257.030257 (dense -257.030257) rel diff 1.0e-10, sites 2.3e-08, cond K 9.5e+05, residual 8.9e-11 (dense 8.9e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 1  bound -262.399007 (dense -262.399007) rel diff 6.5e-11, sites 2.5e-08, cond K 9.5e+05, residual 5.1e-11 (dense 5.1e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 2  bound -246.922756 (dense -246.922756) rel diff 2.8e-11, sites 8.5e-09, cond K 9.5e+05, residual 9.3e-11 (dense 9.3e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 0  bound -456.768426 (dense -456.768426) rel diff 3.8e-11, sites 1.8e-08, cond K 2.4e+07, residual 8.4e-11 (dense 8.4e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 1  bound -466.597336 (dense -466.597336) rel diff 1.4e-12, sites 9.8e-08, cond K 2.4e+07, residual 8.4e-11 (dense 8.7e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 2  bound -428.113007 (dense -428.113007) rel diff 3.4e-11, sites 7.9e-09, cond K 2.4e+07, residual 2.7e-11 (dense 3.0e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 3  bound -440.704407 (dense -440.704407) rel diff 5.4e-12, sites 9.9e-08, cond K 2.4e+07, residual 7.7e-11 (dense 3.6e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 4  bound -439.384072 (dense -439.384072) rel diff 1.7e-11, sites 1.6e-08, cond K 2.4e+07, residual 6.8e-11 (dense 7.3e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 0  bound -482.560544 (dense -482.560544) rel diff 3.9e-11, sites 3.7e-08, cond K 2.2e+07, residual 3.0e-11 (dense 7.9e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 1  bound -477.028725 (dense -477.028725) rel diff 4.6e-11, sites 3.6e-08, cond K 2.2e+07, residual 7.0e-11 (dense 6.3e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 2  bound -451.364941 (dense -451.364941) rel diff 2.1e-11, sites 9.9e-09, cond K 2.2e+07, residual 4.4e-11 (dense 3.4e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 0  bound -886.704444 (dense -886.704444) rel diff 7.9e-12, sites 2.9e-08, cond K 5.7e+05, residual 9.9e-11 (dense 9.9e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 1  bound -899.314463 (dense -899.314463) rel diff 1.6e-11, sites 2.5e-08, cond K 5.7e+05, residual 8.9e-11 (dense 8.9e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 2  bound -879.521536 (dense -879.521536) rel diff 2.1e-12, sites 1.7e-08, cond K 5.7e+05, residual 6.9e-11 (dense 6.7e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 3  bound -888.311936 (dense -888.311936) rel diff 9.2e-12, sites 8.9e-09, cond K 5.7e+05, residual 5.0e-11 (dense 5.0e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 4  bound -893.404922 (dense -893.404922) rel diff 6.3e-12, sites 2.0e-08, cond K 5.7e+05, residual 9.6e-11 (dense 9.6e-11) -> PASS
+(a) verdict: 19 of 19 latent fits within 1e-6 in the bound and the sites
+=== part b, 2026-12-16 11:24 ===
+(b) N=150 3 classes matern32 seed 2 k=32: all converged, iterations [57, 56, 50], rejected [11, 13, 10], negative precisions 8.4% (min -2.57), monotone True, 1.4 s -> PASS
+(b) N=150 3 classes matern32 seed 2 k=64: all converged, iterations [58, 59, 48], rejected [12, 13, 11], negative precisions 8.4% (min -2.57), monotone True, 1.2 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=32: all converged, iterations [45, 82, 26, 64, 44], rejected [10, 26, 5, 26, 12], negative precisions 3.6% (min -4.42), monotone True, 2.0 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=64: all converged, iterations [43, 73, 27, 64, 41], rejected [9, 25, 5, 17, 12], negative precisions 3.7% (min -4.44), monotone True, 1.7 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=32: all converged, iterations [67, 55, 43], rejected [33, 36, 16], negative precisions 3.8% (min -4.19), monotone True, 2.8 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=64: all converged, iterations [68, 52, 47], rejected [28, 16, 13], negative precisions 3.7% (min -4.20), monotone True, 2.9 s -> PASS
+(b) N=300 5 classes matern32 seed 2 k=32: all converged, iterations [53, 57, 58, 47, 50], rejected [16, 8, 18, 12, 6], negative precisions 3.8% (min -5.17), monotone True, 3.6 s -> PASS
+(b) N=300 5 classes matern32 seed 2 k=64: all converged, iterations [51, 59, 58, 54, 50], rejected [16, 7, 14, 15, 7], negative precisions 3.8% (min -5.17), monotone True, 4.5 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=16: all converged, iterations [32, 54, 31, 59, 41], rejected [12, 22, 14, 24, 8], negative precisions 7.2% (min -5.11), monotone True, 1.8 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=32: all converged, iterations [34, 52, 37, 57, 46], rejected [11, 27, 8, 19, 11], negative precisions 7.2% (min -4.69), monotone True, 1.8 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=64: all converged, iterations [34, 57, 36, 56, 47], rejected [10, 30, 8, 19, 13], negative precisions 7.2% (min -4.66), monotone True, 1.6 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=16: all converged, iterations [49, 24, 46, 30, 61], rejected [12, 6, 14, 9, 23], negative precisions 3.5% (min -4.52), monotone True, 1.7 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=32: all converged, iterations [48, 24, 50, 28, 57], rejected [12, 6, 18, 9, 24], negative precisions 3.3% (min -4.32), monotone True, 1.6 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=64: all converged, iterations [48, 24, 56, 27, 62], rejected [12, 6, 18, 9, 22], negative precisions 3.3% (min -4.31), monotone True, 1.5 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=16: all converged, iterations [66, 67, 70], rejected [24, 29, 19], negative precisions 8.4% (min -6.65), monotone True, 2.8 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=32: all converged, iterations [60, 76, 64], rejected [26, 38, 20], negative precisions 8.6% (min -6.34), monotone True, 3.2 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=64: all converged, iterations [62, 68, 71], rejected [29, 35, 18], negative precisions 8.4% (min -6.31), monotone True, 3.6 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=16: all converged, iterations [60, 71, 73], rejected [10, 15, 15], negative precisions 6.0% (min -3.98), monotone True, 2.6 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=32: all converged, iterations [60, 84, 66], rejected [15, 16, 15], negative precisions 6.0% (min -3.88), monotone True, 2.9 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=64: all converged, iterations [61, 78, 70], rejected [18, 21, 17], negative precisions 6.0% (min -3.91), monotone True, 3.4 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=16: all converged, iterations [43, 90, 28, 56, 44], rejected [9, 19, 4, 17, 12], negative precisions 3.7% (min -4.51), monotone True, 1.9 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=16: all converged, iterations [62, 49, 45], rejected [38, 27, 12], negative precisions 3.7% (min -4.27), monotone True, 2.4 s -> PASS
+(b) verdict: 22 of 22 fits pass
+=== part alt, 2026-12-16 11:25 ===
+(alt) N=1000 supernodal against the dense inverse: max relative error 3.3e-12
+(alt) N=1000 column loop       0.45 s (supernodal 0.03 s), max rel error 2.9e-15, RMS 5.1e-16
+(alt) N=1000 solves in blocks  0.10 s (supernodal 0.03 s), max rel error 3.7e-15, RMS 7.8e-16
+(alt) N=1000 probes (100)      0.00 s (supernodal 0.03 s), max rel error 4.6e-01, RMS 1.4e-01
+(alt) N=3000 column loop       6.66 s (supernodal 0.18 s), max rel error 5.8e-15, RMS 5.5e-16
+(alt) N=3000 solves in blocks  1.39 s (supernodal 0.18 s), max rel error 9.3e-15, RMS 9.9e-16
+(alt) N=3000 probes (100)      0.05 s (supernodal 0.18 s), max rel error 6.8e-01, RMS 1.6e-01
+(alt) N=10000 solves in blocks 26.1 s (supernodal 1.26 s), max rel error 2.2e-14
+(alt) N=10000 probes (100) 0.3 s, RMS relative error 1.5e-01
+(alt) the research project's column loop at N=10000 (2-D, k=32): 90 s a diagonal (its Table, `subset_vecchia_sites_cost_worker`), not rerun here
+=== part d, 2026-12-16 11:26 ===
+(d) probit exponential seed 11 k=64: RMS z 0.0012, variance ratio 1.0000 (min 1.000), converged True, 13 iterations, fit 2.1 s (dense 2.2 s) -> PASS
+(d) probit exponential seed 11 k=32: RMS z 0.0020, variance ratio 1.0000 (min 0.999), converged True, 13 iterations, fit 1.1 s (dense 2.2 s) -> PASS
+(d) probit exponential seed 11 k=16: RMS z 0.0107, variance ratio 0.9992 (min 0.992), converged True, 13 iterations, fit 0.9 s (dense 2.2 s) -> PASS
+(d) probit exponential seed 12 k=64: RMS z 0.0011, variance ratio 1.0000 (min 1.000), converged True, 13 iterations, fit 1.7 s (dense 2.1 s) -> PASS
+(d) probit exponential seed 12 k=32: RMS z 0.0018, variance ratio 1.0000 (min 0.999), converged True, 13 iterations, fit 1.1 s (dense 2.1 s) -> PASS
+(d) probit exponential seed 12 k=16: RMS z 0.0086, variance ratio 0.9998 (min 0.995), converged True, 13 iterations, fit 0.9 s (dense 2.1 s) -> PASS
+(d) probit exponential seed 13 k=64: RMS z 0.0011, variance ratio 1.0000 (min 1.000), converged True, 13 iterations, fit 2.0 s (dense 2.1 s) -> PASS
+(d) probit exponential seed 13 k=32: RMS z 0.0018, variance ratio 1.0000 (min 0.999), converged True, 13 iterations, fit 1.2 s (dense 2.1 s) -> PASS
+(d) probit exponential seed 13 k=16: RMS z 0.0086, variance ratio 0.9999 (min 0.995), converged True, 13 iterations, fit 0.9 s (dense 2.1 s) -> PASS
+(d) probit matern32 seed 11 k=64: RMS z 0.0020, variance ratio 1.0000 (min 1.000), converged True, 13 iterations, fit 2.0 s (dense 2.3 s) -> PASS
+(d) probit matern32 seed 11 k=32: RMS z 0.0100, variance ratio 0.9982 (min 0.990), converged True, 13 iterations, fit 1.2 s (dense 2.3 s) -> PASS
+(d) probit matern32 seed 11 k=16: RMS z 0.0444, variance ratio 0.9843 (min 0.927), converged True, 13 iterations, fit 0.9 s (dense 2.3 s) -> MISS
+(d) probit matern32 seed 12 k=64: RMS z 0.0021, variance ratio 1.0000 (min 0.999), converged True, 13 iterations, fit 1.7 s (dense 2.2 s) -> PASS
+(d) probit matern32 seed 12 k=32: RMS z 0.0122, variance ratio 0.9983 (min 0.987), converged True, 13 iterations, fit 1.1 s (dense 2.2 s) -> PASS
+(d) probit matern32 seed 12 k=16: RMS z 0.0403, variance ratio 0.9862 (min 0.934), converged True, 13 iterations, fit 0.9 s (dense 2.2 s) -> MISS
+(d) probit matern32 seed 13 k=64: RMS z 0.0019, variance ratio 0.9999 (min 0.999), converged True, 13 iterations, fit 1.8 s (dense 2.2 s) -> PASS
+(d) probit matern32 seed 13 k=32: RMS z 0.0112, variance ratio 0.9976 (min 0.989), converged True, 13 iterations, fit 1.2 s (dense 2.2 s) -> PASS
+(d) probit matern32 seed 13 k=16: RMS z 0.0465, variance ratio 0.9829 (min 0.936), converged True, 13 iterations, fit 0.9 s (dense 2.2 s) -> MISS
+(d) probit matern52 seed 11 k=64: RMS z 0.0052, variance ratio 0.9997 (min 0.997), converged True, 14 iterations, fit 2.1 s (dense 2.2 s) -> PASS
+(d) probit matern52 seed 11 k=32: RMS z 0.0258, variance ratio 0.9928 (min 0.967), converged True, 14 iterations, fit 1.3 s (dense 2.2 s) -> MISS
+(d) probit matern52 seed 11 k=16: RMS z 0.0779, variance ratio 0.9646 (min 0.859), converged True, 14 iterations, fit 1.0 s (dense 2.2 s) -> MISS
+(d) probit matern52 seed 12 k=64: RMS z 0.0047, variance ratio 0.9996 (min 0.997), converged True, 14 iterations, fit 1.9 s (dense 2.3 s) -> PASS
+(d) probit matern52 seed 12 k=32: RMS z 0.0260, variance ratio 0.9932 (min 0.969), converged True, 14 iterations, fit 1.2 s (dense 2.3 s) -> MISS
+(d) probit matern52 seed 12 k=16: RMS z 0.0729, variance ratio 0.9678 (min 0.870), converged True, 15 iterations, fit 1.1 s (dense 2.3 s) -> MISS
+(d) probit matern52 seed 13 k=64: RMS z 0.0043, variance ratio 0.9996 (min 0.996), converged True, 14 iterations, fit 2.1 s (dense 2.2 s) -> PASS
+(d) probit matern52 seed 13 k=32: RMS z 0.0249, variance ratio 0.9919 (min 0.965), converged True, 14 iterations, fit 1.3 s (dense 2.2 s) -> MISS
+(d) probit matern52 seed 13 k=16: RMS z 0.0913, variance ratio 0.9602 (min 0.882), converged True, 14 iterations, fit 1.0 s (dense 2.2 s) -> MISS
+(d) laplace matern32 seed 11 k=64: RMS z 0.0027, variance ratio 0.9999 (min 0.999), converged False, 200 iterations, fit 97.5 s (dense 92.2 s) -> PASS
+(d) laplace matern32 seed 11 k=32: RMS z 0.0122, variance ratio 0.9979 (min 0.985), converged False, 200 iterations, fit 50.4 s (dense 92.2 s) -> PASS
+(d) laplace matern32 seed 11 k=16: RMS z 0.0494, variance ratio 0.9905 (min 0.919), converged False, 200 iterations, fit 51.8 s (dense 92.2 s) -> MISS
+(d) laplace matern32 seed 12 k=64: RMS z 0.0026, variance ratio 0.9999 (min 0.999), converged True, 21 iterations, fit 2.5 s (dense 3.3 s) -> PASS
+(d) laplace matern32 seed 12 k=32: RMS z 0.0121, variance ratio 0.9983 (min 0.984), converged True, 21 iterations, fit 1.6 s (dense 3.3 s) -> PASS
+(d) laplace matern32 seed 12 k=16: RMS z 0.0479, variance ratio 0.9910 (min 0.944), converged True, 30 iterations, fit 2.0 s (dense 3.3 s) -> MISS
+(d) verdict: k=64 11 of 11 fits pass (the gate); k=32 8 of 11; k=16 3 of 11
+=== part e, 2026-12-16 11:32 ===
+(e) probit N=1024 seed 11: range 1.2209 (dense 1.2212), slope 1.7067 (dense 1.7068), bound -485.5097 from -511.3247 (dense optimum -485.5103, 129 evaluations), 25 s -> PASS
+(e) probit N=1024 seed 12: range 1.1870 (dense 1.1868), slope 1.7672 (dense 1.7672), bound -474.4389 from -499.9237 (dense optimum -474.4398, 127 evaluations), 24 s -> PASS
+(e) probit N=1024 seed 13: range 0.9676 (dense 0.9673), slope 1.2406 (dense 1.2410), bound -580.7072 from -588.0040 (dense optimum -580.6951, 115 evaluations), 21 s -> PASS
+(e) categorical N=300 3 classes seed 5: range 0.6678 (dense 0.6678), bound -313.8242 from -316.7375 (dense optimum -313.8205, 36 evaluations), 29 s -> PASS
+(e) categorical N=300 3 classes seed 6: range 0.8056 (dense 0.8056), bound -266.6870 from -275.2353 (dense optimum -266.6925, 38 evaluations), 29 s -> PASS
+(e) categorical N=300 3 classes seed 7: range 1.0937 (dense 1.0933), bound -238.1704 from -257.5013 (dense optimum -238.1847, 40 evaluations), 30 s -> PASS
+(e) verdict: 6 of 6 cases pass
+=== part c, 2026-12-16 11:49 ===
+(c) N=150 3 classes matern32 k=64: against VGPNetwork probability RMS 0.0086, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0003, variance ratio 1.000 (min 1.00); fit 1.5 s, network 22 s
+(c) N=150 3 classes matern32 k=32: against VGPNetwork probability RMS 0.0086, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0007, agreement 1.000, latent RMS z 0.0035, variance ratio 0.999 (min 0.99); fit 1.3 s, network 22 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0086, latent RMS z 0.0336
+(c) N=150 5 classes matern52 k=64: against VGPNetwork probability RMS 0.0047, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0004, variance ratio 1.000 (min 1.00); fit 1.9 s, network 30 s
+(c) N=150 5 classes matern52 k=32: against VGPNetwork probability RMS 0.0048, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0014, agreement 1.000, latent RMS z 0.0082, variance ratio 0.999 (min 0.98); fit 2.0 s, network 30 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0047, latent RMS z 0.0400
+(c) N=300 3 classes matern52 k=64: against VGPNetwork probability RMS 0.0040, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0008, variance ratio 1.000 (min 1.00); fit 3.3 s, network 104 s
+(c) N=300 3 classes matern52 k=32: against VGPNetwork probability RMS 0.0050, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0016, agreement 1.000, latent RMS z 0.0107, variance ratio 0.998 (min 0.98); fit 3.2 s, network 104 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0040, latent RMS z 0.0623
+(c) N=300 5 classes matern32 k=64: against VGPNetwork probability RMS 0.0047, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0004, variance ratio 1.000 (min 1.00); fit 4.7 s, network 139 s
+(c) N=300 5 classes matern32 k=32: against VGPNetwork probability RMS 0.0048, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0009, agreement 1.000, latent RMS z 0.0057, variance ratio 0.999 (min 0.99); fit 4.1 s, network 139 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0047, latent RMS z 0.0569
+(c) verdict: 4 of 4 problems pass at k=64 (the gate), 4 of 4 at k=32
+=== part f, 2026-12-16 11:56 ===
+(f) N=1000 2D k=32: 0.15 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.1 s, factor 0.02 s, diagonal of the inverse 0.03 s), peak 0.67 GB, factor 360 entries a row (Q: 128); wall 11 s
+(f) N=1000 2D k=64: 0.20 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.1 s, factor 0.03 s, diagonal of the inverse 0.06 s), peak 0.86 GB, factor 560 entries a row (Q: 256); wall 11 s
+(f) N=3000 2D k=32: 0.46 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.2 s, factor 0.08 s, diagonal of the inverse 0.19 s), peak 0.97 GB, factor 624 entries a row (Q: 138); wall 13 s
+(f) N=3000 2D k=64: 1.01 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.5 s, factor 0.18 s, diagonal of the inverse 0.50 s), peak 1.16 GB, factor 1071 entries a row (Q: 295); wall 17 s
+(f) N=10000 2D k=32: 2.76 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 1.6 s, factor 0.63 s, diagonal of the inverse 1.30 s), peak 2.13 GB, factor 1073 entries a row (Q: 146); wall 30 s
+(f) N=10000 2D k=64: 7.62 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 2.2 s, factor 1.75 s, diagonal of the inverse 4.08 s), peak 3.05 GB, factor 1966 entries a row (Q: 320); wall 64 s
+(f) N=1000 3D k=32: 0.17 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.1 s, factor 0.02 s, diagonal of the inverse 0.05 s), peak 0.73 GB, factor 520 entries a row (Q: 156); wall 11 s
+(f) N=1000 3D k=64: 0.28 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.2 s, factor 0.03 s, diagonal of the inverse 0.08 s), peak 0.97 GB, factor 718 entries a row (Q: 313); wall 12 s
+(f) N=3000 3D k=32: 0.97 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.2 s, factor 0.21 s, diagonal of the inverse 0.48 s), peak 1.19 GB, factor 1112 entries a row (Q: 175); wall 17 s
+(f) N=3000 3D k=64: 2.14 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 0.5 s, factor 0.37 s, diagonal of the inverse 1.21 s), peak 1.47 GB, factor 1652 entries a row (Q: 379); wall 25 s
+(f) N=10000 3D k=32: 11.15 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 1.7 s, factor 2.88 s, diagonal of the inverse 5.91 s), peak 3.60 GB, factor 2495 entries a row (Q: 190); wall 88 s
+(f) N=10000 3D k=64: 26.92 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 2.5 s, factor 6.61 s, diagonal of the inverse 15.16 s), peak 5.37 GB, factor 4097 entries a row (Q: 428); wall 196 s
+(f) N=10000 2D k=32: 2.75 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 1.6 s, factor 0.67 s, diagonal of the inverse 1.30 s), peak 2.14 GB, factor 1073 entries a row (Q: 146); predict 100000 rows 275 s (peak 2.14 GB); wall 306 s
+(f) N=30000 2D k=32: 14.86 s per iteration (6 iterations, 0 rejected, 4 extrapolated; prior 11.5 s, factor 4.65 s, diagonal of the inverse 6.53 s), peak 6.62 GB, factor 1604 entries a row (Q: 149); wall 122 s
+(g) saved 34 arrays of the tree at C:\Users\Ítalo\AppData\Local\Temp\claude\2c2082713dc00cb3\b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5\scratchpad\V4h\old to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4h/g_old.npz
+(g) saved 34 arrays of the tree at C:\Repos\Personal\geoML to C:/Users/Ítalo/AppData/Local/Temp/claude/2c2082713dc00cb3/b16b4e6e-258a-4bb0-8b98-7fb1cc96bec5/scratchpad/V4h/g_new.npz
+(g) 34 arrays: 34 bit-identical, 0 differ [], 0 only in one
+(g) models saved at the old commit and opened here predict the same: [True]
+=== part a, 2026-12-16 13:04 ===
+(a) probit exponential N=100                       bound -47.238315 (dense -47.238324) rel diff 1.9e-07, sites 9.3e-07, cond K 4.9e+03, residual 5.5e-11 (dense 5.5e-11) -> PASS
+(a) probit matern32 N=100                          bound -45.490974 (dense -45.490974) rel diff 3.2e-11, sites 7.4e-10, cond K 2.0e+06, residual 8.5e-11 (dense 8.6e-11) -> PASS
+(a) laplace matern32 N=100                         bound -126.188144 (dense -126.188144) rel diff 3.9e-10, sites 5.7e-09, cond K 2.0e+06, residual 8.4e-11 (dense 9.5e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 0  bound -257.030257 (dense -257.030257) rel diff 1.0e-10, sites 2.3e-08, cond K 9.5e+05, residual 8.9e-11 (dense 8.9e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 1  bound -262.399007 (dense -262.399007) rel diff 6.5e-11, sites 2.5e-08, cond K 9.5e+05, residual 5.1e-11 (dense 5.1e-11) -> PASS
+(a) categorical N=150 3 classes matern32 latent 2  bound -246.922756 (dense -246.922756) rel diff 2.8e-11, sites 8.5e-09, cond K 9.5e+05, residual 9.3e-11 (dense 9.3e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 0  bound -456.768426 (dense -456.768426) rel diff 3.8e-11, sites 1.8e-08, cond K 2.4e+07, residual 8.4e-11 (dense 8.4e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 1  bound -466.597336 (dense -466.597336) rel diff 1.4e-12, sites 9.8e-08, cond K 2.4e+07, residual 8.4e-11 (dense 8.7e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 2  bound -428.113007 (dense -428.113007) rel diff 3.4e-11, sites 7.9e-09, cond K 2.4e+07, residual 2.7e-11 (dense 3.0e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 3  bound -440.704407 (dense -440.704407) rel diff 5.4e-12, sites 9.9e-08, cond K 2.4e+07, residual 7.7e-11 (dense 3.6e-11) -> PASS
+(a) categorical N=150 5 classes matern52 latent 4  bound -439.384072 (dense -439.384072) rel diff 1.7e-11, sites 1.6e-08, cond K 2.4e+07, residual 6.8e-11 (dense 7.3e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 0  bound -482.560544 (dense -482.560544) rel diff 3.9e-11, sites 3.7e-08, cond K 2.2e+07, residual 3.0e-11 (dense 7.9e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 1  bound -477.028725 (dense -477.028725) rel diff 4.6e-11, sites 3.6e-08, cond K 2.2e+07, residual 7.0e-11 (dense 6.3e-11) -> PASS
+(a) categorical N=300 3 classes matern52 latent 2  bound -451.364941 (dense -451.364941) rel diff 2.1e-11, sites 9.9e-09, cond K 2.2e+07, residual 4.4e-11 (dense 3.4e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 0  bound -886.704444 (dense -886.704444) rel diff 7.9e-12, sites 2.9e-08, cond K 5.7e+05, residual 9.9e-11 (dense 9.9e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 1  bound -899.314463 (dense -899.314463) rel diff 1.6e-11, sites 2.5e-08, cond K 5.7e+05, residual 8.9e-11 (dense 8.9e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 2  bound -879.521536 (dense -879.521536) rel diff 2.1e-12, sites 1.7e-08, cond K 5.7e+05, residual 6.9e-11 (dense 6.7e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 3  bound -888.311936 (dense -888.311936) rel diff 9.2e-12, sites 8.9e-09, cond K 5.7e+05, residual 5.0e-11 (dense 5.0e-11) -> PASS
+(a) categorical N=300 5 classes matern32 latent 4  bound -893.404922 (dense -893.404922) rel diff 6.3e-12, sites 2.0e-08, cond K 5.7e+05, residual 9.6e-11 (dense 9.6e-11) -> PASS
+(a) verdict: 19 of 19 latent fits within 1e-6 in the bound and the sites
+=== part b, 2026-12-16 13:05 ===
+(b) N=150 3 classes matern32 seed 2 k=32: all converged, iterations [57, 56, 50], rejected [11, 13, 10], negative precisions 8.4% (min -2.57), monotone True, 1.4 s -> PASS
+(b) N=150 3 classes matern32 seed 2 k=64: all converged, iterations [58, 59, 48], rejected [12, 13, 11], negative precisions 8.4% (min -2.57), monotone True, 1.2 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=32: all converged, iterations [45, 82, 26, 64, 44], rejected [10, 26, 5, 26, 12], negative precisions 3.6% (min -4.42), monotone True, 2.0 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=64: all converged, iterations [43, 73, 27, 64, 41], rejected [9, 25, 5, 17, 12], negative precisions 3.7% (min -4.44), monotone True, 1.8 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=32: all converged, iterations [67, 55, 43], rejected [33, 36, 16], negative precisions 3.8% (min -4.19), monotone True, 2.8 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=64: all converged, iterations [68, 52, 47], rejected [28, 16, 13], negative precisions 3.7% (min -4.20), monotone True, 2.9 s -> PASS
+(b) N=300 5 classes matern32 seed 2 k=32: all converged, iterations [53, 57, 58, 47, 50], rejected [16, 8, 18, 12, 6], negative precisions 3.8% (min -5.17), monotone True, 3.6 s -> PASS
+(b) N=300 5 classes matern32 seed 2 k=64: all converged, iterations [51, 59, 58, 54, 50], rejected [16, 7, 14, 15, 7], negative precisions 3.8% (min -5.17), monotone True, 4.6 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=16: all converged, iterations [32, 54, 31, 59, 41], rejected [12, 22, 14, 24, 8], negative precisions 7.2% (min -5.11), monotone True, 1.8 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=32: all converged, iterations [34, 52, 37, 57, 46], rejected [11, 27, 8, 19, 11], negative precisions 7.2% (min -4.69), monotone True, 1.8 s -> PASS
+(b) N=150 5 classes matern52 seed 3 k=64: all converged, iterations [34, 57, 36, 56, 47], rejected [10, 30, 8, 19, 13], negative precisions 7.2% (min -4.66), monotone True, 1.7 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=16: all converged, iterations [49, 24, 46, 30, 61], rejected [12, 6, 14, 9, 23], negative precisions 3.5% (min -4.52), monotone True, 1.7 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=32: all converged, iterations [48, 24, 50, 28, 57], rejected [12, 6, 18, 9, 24], negative precisions 3.3% (min -4.32), monotone True, 1.7 s -> PASS
+(b) N=150 5 classes matern52 seed 4 k=64: all converged, iterations [48, 24, 56, 27, 62], rejected [12, 6, 18, 9, 22], negative precisions 3.3% (min -4.31), monotone True, 1.5 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=16: all converged, iterations [66, 67, 70], rejected [24, 29, 19], negative precisions 8.4% (min -6.65), monotone True, 2.8 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=32: all converged, iterations [60, 76, 64], rejected [26, 38, 20], negative precisions 8.6% (min -6.34), monotone True, 3.3 s -> PASS
+(b) N=300 3 classes matern52 seed 3 k=64: all converged, iterations [62, 68, 71], rejected [29, 35, 18], negative precisions 8.4% (min -6.31), monotone True, 3.6 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=16: all converged, iterations [60, 71, 73], rejected [10, 15, 15], negative precisions 6.0% (min -3.98), monotone True, 2.6 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=32: all converged, iterations [60, 84, 66], rejected [15, 16, 15], negative precisions 6.0% (min -3.88), monotone True, 2.9 s -> PASS
+(b) N=300 3 classes matern52 seed 4 k=64: all converged, iterations [61, 78, 70], rejected [18, 21, 17], negative precisions 6.0% (min -3.91), monotone True, 3.4 s -> PASS
+(b) N=150 5 classes matern52 seed 2 k=16: all converged, iterations [43, 90, 28, 56, 44], rejected [9, 19, 4, 17, 12], negative precisions 3.7% (min -4.51), monotone True, 2.0 s -> PASS
+(b) N=300 3 classes matern52 seed 2 k=16: all converged, iterations [62, 49, 45], rejected [38, 27, 12], negative precisions 3.7% (min -4.27), monotone True, 2.4 s -> PASS
+(b) verdict: 22 of 22 fits pass
+=== part c, 2026-12-16 13:06 ===
+(c) N=150 3 classes matern32 k=64: against VGPNetwork probability RMS 0.0086, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0003, variance ratio 1.000 (min 1.00); fit 1.5 s, network 22 s
+(c) N=150 3 classes matern32 k=32: against VGPNetwork probability RMS 0.0086, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0007, agreement 1.000, latent RMS z 0.0035, variance ratio 0.999 (min 0.99); fit 1.3 s, network 22 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0086, latent RMS z 0.0336
+(c) N=150 5 classes matern52 k=64: against VGPNetwork probability RMS 0.0047, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0004, variance ratio 1.000 (min 1.00); fit 2.0 s, network 27 s
+(c) N=150 5 classes matern52 k=32: against VGPNetwork probability RMS 0.0048, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0014, agreement 1.000, latent RMS z 0.0082, variance ratio 0.999 (min 0.98); fit 2.1 s, network 27 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0047, latent RMS z 0.0400
+(c) N=300 3 classes matern52 k=64: against VGPNetwork probability RMS 0.0040, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0008, variance ratio 1.000 (min 1.00); fit 3.4 s, network 104 s
+(c) N=300 3 classes matern52 k=32: against VGPNetwork probability RMS 0.0050, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0016, agreement 1.000, latent RMS z 0.0107, variance ratio 0.998 (min 0.98); fit 3.3 s, network 104 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0040, latent RMS z 0.0623
+(c) N=300 5 classes matern32 k=64: against VGPNetwork probability RMS 0.0047, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0001, agreement 1.000, latent RMS z 0.0004, variance ratio 1.000 (min 1.00); fit 4.8 s, network 144 s
+(c) N=300 5 classes matern32 k=32: against VGPNetwork probability RMS 0.0048, agreement 1.000 -> PASS; against the dense optimum probability RMS 0.0009, agreement 1.000, latent RMS z 0.0057, variance ratio 0.999 (min 0.99); fit 4.2 s, network 144 s
+(c)   VGPNetwork against the dense optimum, same problem: probability RMS 0.0047, latent RMS z 0.0569
+(c) verdict: 4 of 4 problems pass at k=64 (the gate), 4 of 4 at k=32
+=== part e, 2026-12-16 13:12 ===
+(e) probit N=1024 seed 11: range 1.2209 (dense 1.2212), slope 1.7067 (dense 1.7068), bound -485.5097 from -511.3247 (dense optimum -485.5103, 129 evaluations), 25 s -> PASS
+(e) probit N=1024 seed 12: range 1.1870 (dense 1.1868), slope 1.7672 (dense 1.7672), bound -474.4389 from -499.9237 (dense optimum -474.4398, 127 evaluations), 24 s -> PASS
+(e) probit N=1024 seed 13: range 0.9676 (dense 0.9673), slope 1.2406 (dense 1.2410), bound -580.7072 from -588.0040 (dense optimum -580.6951, 115 evaluations), 21 s -> PASS
+(e) categorical N=300 3 classes seed 5: range 0.6678 (dense 0.6678), bound -313.8242 from -316.7375 (dense optimum -313.8205, 36 evaluations), 29 s -> PASS
+(e) categorical N=300 3 classes seed 6: range 0.8056 (dense 0.8056), bound -266.6870 from -275.2353 (dense optimum -266.6925, 38 evaluations), 30 s -> PASS
+(e) categorical N=300 3 classes seed 7: range 1.0937 (dense 1.0933), bound -238.1704 from -257.5013 (dense optimum -238.1847, 40 evaluations), 31 s -> PASS
+(e) verdict: 6 of 6 cases pass

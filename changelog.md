@@ -174,6 +174,33 @@ spread of `g(f + eps)` over the noise `eps`, averaged over the
 realizations. With no realizations (`n_sim=0`) it is that spread averaged
 over the latent field's normal law by quadrature (64 nodes on `f`, 8 on
 `eps`). `uncertainty` is not written for a continuous variable.
+* **`SiteVGP.train_sites(method="vecchia")`, the global site fit, step V4h**
+(opt-in; `method="local"`, the default, is the damped sweeps of before and
+nothing of it changes). All of a one-layer model's sites are fitted on one
+objective, the bound of the model whose prior is the nearest-neighbour
+(Vecchia) prior of the data, each datum conditioned on its `n_near` nearest
+earlier data, so the posterior has the sparse precision `Q + diag(lam)`.
+Steps of conditional-variational inference are taken only where the bound
+does not fall and the precision stays positive definite (an Anderson
+extrapolation of memory five is tried first under the same test); a site's
+precision may be negative. Every likelihood `SiteVGP` supports is served,
+the categorical indicator's latents as independent problems; a second layer,
+several variables and `batch_size` are refused. The marginal variances come
+from a supernodal selected inverse of the sparse factor
+(`latent/vecchia.py`, SciPy's `splu`, exact to 1e-11), the first such
+algebra in the package. `predict` after a global fit reads each row off this
+posterior: mean `b' m_G`, variance `d + b' S_GG b`, one sparse solve a row;
+realizations are independent draws from those marginals, not joint ones.
+`train_full(method="vecchia")` trains the kernel and the Bernoulli link on
+the same bound (L-BFGS-B on the profile, the gradient by the envelope
+theorem), for one variable, categorical included. `site_fit` holds the
+fit's bound, history and status; the flag is saved with the model (appended
+to the saved state, absent from every model saved before, which opens as it
+was). The categorical gap to `VGPNetwork` that step V4b left open (gate (c))
+closes with it. Known limit: the Laplace and epsilon-insensitive likelihoods
+do not converge in the iteration budget (the bound stays monotone). Numbers:
+`docs/subset-conditioning.md`, "The global site fit"; gates:
+`docs/benchmarks/site_vecchia_gates.py` and its log.
 * **`site_models.SiteVGP`, step V1 of the per-datum site model**: the
 construction of `VGPNetwork` (data, a variable, a likelihood, a tree of
 latent nodes) with no inducing points, every location conditioned on its

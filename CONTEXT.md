@@ -303,6 +303,19 @@ computed at the parameters now and not fitted (step V4g). Step V2 of
 _Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
 master site and dense site (research terms the package does not use)
 
+**Global site fit** (`train_sites(method="vecchia")`, step V4h):
+The other way to find a one-layer `SiteVGP`'s sites: all of them at once, on
+one objective, the bound of the model whose prior is the nearest-neighbour
+(Vecchia) prior of the data, each datum conditioned on its `n_near` nearest
+*earlier* data, a Gaussian of sparse precision. The posterior is the prior
+with the sites added to its precision, so a site's precision may be negative
+wherever the whole stays positive definite; the fit is a step on the bound
+that is never accepted if it lowers it, and a prediction row is read off
+this posterior and not off its neighbours' sites alone (the local sweeps').
+The kernel is trained on the same bound (`train_full(method="vecchia")`).
+Design record `docs/subset-conditioning.md`, "The global site fit".
+_Avoid_: sparse GP, local model (the prior is one Gaussian over all the data)
+
 **Second layer** (`site_models.SiteVGP`, two variables):
 A `SiteGP` whose input is `Concatenate(root, inner)`, the coordinates and the
 output of another `SiteGP`, built as `VGPNetwork`'s two layers are. The inner
