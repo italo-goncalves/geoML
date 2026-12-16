@@ -1,0 +1,111 @@
+Claims of docs/benchmarks/nearest_vs_experts_fairness.py (step V4d2), written
+on 2026-12-16 after the pilots (seconds a step on this machine, shared:
+expA 0.6, a larger expB or F3 2.2, one 5 000-point expert 33; no scores seen)
+and before any full run, and not edited afterwards.
+
+QUESTION. Step V4d found the blended experts of VGPNetwork 0.81 to 1.08
+predictive sd from the exact GP at N = 5 000 (Walker Lake, random layout),
+with a learned effective range three to seven times the exact GP's and a
+third of the signal in the noise. Is that gap the experts' set-up and
+training in V4d (under-training, learning rate, the budget), or is it the
+blend? One problem only: w5k-random, the data, the held-out cells, the seed
+(20261215) and the warping chain (BoxCox shift 1, ZScore) of V4d.
+
+REFERENCE. The exact GP set to the values V4d's `exact` row ended with
+(range 70.4457, noise 0.073165, BoxCox exponent 0.450305, ZScore mean
+18.1778 and std 12.5342), predicted again; V4d did not keep the arrays. That
+row was not at its optimum (V4d), so "the exact GP" below is that parameter
+set, and the question asked of an arm at the exact kernel is its distance to
+the exact GP at the same parameters. Check: the regenerated scores equal V4d's
+exact row (RMSE 109.711, CRPS 54.237) to 0.1% relative; if not, the arrays are
+not V4d's and nothing below is read.
+
+DEFINITIONS (held-out cells only, 73 000).
+  D = root-mean-square difference of `prediction` from the exact GP's, in the
+  exact GP's predictive sd in data units (V4d's C4); VR = median over cells of
+  the ratio of an arm's predictive variance to the exact GP's, in data units.
+  "Close to the exact GP": D <= 0.15 and VR in [0.9, 1.1] (the bar nearest data
+  met in V4d, 0.011 to 0.014 and 0.993). "Far": D >= 0.5.
+  RMSE, CRPS, cover90, var z as in V4d. The bound is the ELBO the trainer logs.
+  A round is 200 steps of `train_full`; a fixed-kernel run is CONVERGED when
+  three rounds in a row each gain less than 0.1 nat of bound, with the rate
+  halved (from 0.05, V4d's, to 5e-4 at the least) after each round that gains
+  less than 1 nat and the optimizer restarted every round; its trace is shown.
+  A free-kernel run is FLAT when, over three rounds, each gains less than 1 nat
+  and the effective range and the noise each change by less than 0.5% a round.
+  Caps: 2 400 s for F1 and F3, 1 500 s or 3 000 steps for each F2 run. A run
+  that reaches a cap is reported as not converged, with its trace.
+
+ARMS (one at a time, CPU only, one run each; every figure is one run).
+  CHECK  the network's prior covariance at eight lags (0 to 300, along an axis
+         and across) against `Covariance(Exponential, Isotropic(R))` with
+         R = transform range x node ranges, V4d's effective range. Met if the
+         largest difference is < 1e-8; the transform's range alone must differ
+         by > 0.01 (it is not the reading).
+  F4     one expert with an inducing point at every datum, kernel, noise and
+         warping at the exact values, the variational parameters at their
+         closed form (Titsias: delta = the noise variance, mean = L^T
+         (K + D)^-1 z) and checked by five steps at rate 1e-4. It must be the
+         exact GP: bound within 0.5 nat of the exact GP's log likelihood, D <=
+         0.02, VR in [0.98, 1.02]. If it is not, the cause is found before any
+         other row is read (the comparison, not the experts, is then in doubt).
+  F1A    expA's experts (step 10, block 8: 16 experts of 100 points) and
+  F1B    expB's (step 5, block 14: 20 of 256), kernel, noise and warping FIXED at
+         the exact values, only the variational parameters trained, to
+         convergence. Approximation alone.
+  F2     expA's experts, the kernel, noise and warping free, from (a) V4d's
+         start (Isotropic 50, node ranges 1, V4d's noise and warping start) and
+         (b) the exact GP's values; with (manual) the optimizer as the package
+         builds it, `train_full` in rounds of 200 as the manual's chapter 11
+         recommends, no `set_learning_rate` (rate 1e-2, decaying 0.999 a
+         step, one clock), and (restart) a fresh optimizer at 1e-2 each round
+         (the clock of the decay is the suspect of docs/roadmap.md item M).
+  F3     a large budget at the exact kernel: step 5, block 24, 9 experts of 676
+         points (6 084 points with the margin of one node the manual's layout
+         has, 3 120 distinct, 62% of the data), to convergence.
+
+CLAIMS AND READINGS (thresholds fixed now).
+  K1  Approximation alone: F1A and F1B are close to the exact GP. If both are
+      (D <= 0.15, VR in [0.9, 1.1], RMSE and CRPS within 2% of the exact GP's),
+      the experts are accurate at the right kernel and the V4d gap is what their
+      kernel training left. If D >= 0.5 for both, the gap is the blend's.
+      In between, reported as partial, with D against the budget.
+  K2  Budget: D falls as the inducing points grow, F1A > F1B > F3 in D, and F3
+      D <= 0.15; if so the blend converges to the exact GP with the budget.
+  K3  Kernel under training: from the exact values (F2b) the effective range
+      and the noise after the run stay within 20% and 30% of the exact GP's
+      (V4d's C5 bounds) if the bound does not prefer the long range; they DRIFT
+      if the range exceeds 1.5 times the exact (105.7) or the noise 2 times
+      (0.146). From V4d's start (F2a) they RETURN if they end within the same
+      bounds. Decisive comparison: the bound of F2b / F2a at their end against
+      F1A's at the exact kernel (the same objective, the same experts): more
+      than 10 nats above F1A's means the experts' bound itself prefers the
+      kernel it reached; less than 10 nats means the bound is flat enough that
+      the reading is under-training.
+  K4  Settings: if (restart) moves the kernel to the exact values where (manual)
+      did not, the V4d gap was the optimizer's clock, not the blend.
+
+VERDICT RULE.
+  "V4d under-trained the experts": K1 holds and F2a (either setting) returns
+  to the exact kernel and its scores come within 5% of the exact GP's RMSE and
+  CRPS. Then the V4d verdict (nearest data beat the experts on accuracy) is
+  withdrawn for Walker Lake at 5 000 and the comparison stands on cost, seams
+  and simplicity only.
+  "The kernel the bound prefers is the gap": K1 holds but F2b drifts and F2a
+  does not return, with the bound above F1A's by more than 10 nats. The
+  experts approximate the posterior well at the right kernel and their bound
+  does not select it; V4d's verdict stands for end-to-end training, and the
+  advantage of nearest data is the objective it trains on.
+  "The gap is the blend's": F1A and F1B at D >= 0.5, not falling with the
+  budget (K2 fails). V4d's verdict stands in full.
+  Anything else is mixed and is reported as such, with the numbers.
+  A failed F4, or a check outside its bounds, voids the rows until explained.
+
+SEEDS AND REPEATS. One seed (20261215), one run an arm; nothing is repeated
+unless the record says so. Timings are single measurements on a shared
+machine.
+
+NOT TESTED. Other problems, the drillholes, the Gaussian kernel, the
+nearest arms (V4d's rows are used as they are), anisotropic ranges,
+train_by_expert, train_svi, any trainer not in the package (the conjugate
+trainer of docs/roadmap.md item L is not built).

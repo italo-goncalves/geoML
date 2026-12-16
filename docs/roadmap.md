@@ -1044,6 +1044,20 @@ approximation in blocks. The assessment:
   the experts' is three to seven times too long; it trains 2 to 3 times
   slower and peaks no lower at 20 000 data (`docs/subset-conditioning.md`,
   "Large data against the experts").
+  Step V4d2 run on 2026-12-16, same branch, and changed no code: a fairness
+  check of V4d's experts on Walker 5 000 random (one run an arm). The experts
+  were not under-trained (the bound of `expA` was 4 nats from its optimum; with
+  a restarted optimizer, from either start, the free kernel ends at range 491
+  to 495 and noise 0.28, while the package's own optimizer was still moving
+  at the cap, range 537 and 824); at their budget their bound
+  prefers that kernel to the exact GP's by 8 300 nats; at the exact kernel
+  they are 0.21 sd (step-5 lattice, 5 000 to 6 000 points) to 0.55 sd (the
+  manual's, 1 600) from the exact GP on a common prediction rule (0.41 to 0.61
+  on their own `prediction`), set by the lattice and not the blend (one
+  expert on the same lattice is as far), and one expert with a point at every
+  datum is the exact GP. V4d's RMSE ratios of the experts were probably
+  overstated by 2% to 7% (their `prediction` there was a mean of two draws); the CRPS ones
+  stand (`docs/subset-conditioning.md`, "Were the experts fair?").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; correlated latents, the
   other categorical likelihoods, the compositional and the joint-draw

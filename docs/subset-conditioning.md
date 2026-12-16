@@ -16,7 +16,10 @@ the same model in `VGPNetwork`'s form, ready for per-datum sites (section 3,
 two layers with a site to each datum (section 3, "A second layer"). Since
 2026-12-16 (step V4d) section 3, "Large data against the experts", compares it
 with `VGPNetwork`'s blended experts on Walker Lake and on synthetic drillholes
-of up to 226 000 data, and found nothing in the package to change.
+of up to 226 000 data, and found nothing in the package to change; step
+V4d2 (the last subsection of that section) then checked whether the experts
+of that comparison were fairly set up and trained, and revised two of its
+readings.
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -1671,7 +1674,9 @@ epoch at epoch 35 of 40), and the
 experts of Walker at N = 5 000 likewise (`expB` about 12 nats per 50 steps at
 its end). The number of steps was set by pilots, not tuned per metric. Whether
 a different learning rate, more inducing points or a different trainer would
-bring the experts to the exact GP was not tried.
+bring the experts to the exact GP was not tried in V4d; step V4d2, the last
+subsection below, tried it and revises the readings of C1 and of C3's last
+sentence.
 
 *Scores* (held-out cells; RMSE and CRPS in the field's units; cover90 the
 share inside the 90% interval; var z the variance of the standardized errors;
@@ -1753,7 +1758,9 @@ own). The seam is real only at the drillholes and at `expB`.
 good as the experts" if RMSE and CRPS of the best nearest arm are within 2%
 of the best experts', refuted above 5% worse):
 - **C1, accuracy: kept on all six continuous problems, and the other
-  way round**: the best nearest arm's RMSE over the best experts' is 0.88 and
+  way round** (*revised by V4d2: the RMSE ratios below are overstated by about
+  2% to 7%, the experts' RMSE having been scored on a `prediction` made of two
+  draws; the CRPS ratios are not affected*): the best nearest arm's RMSE over the best experts' is 0.88 and
   0.86 (Walker 5 000 random, clustered), 0.78 and 0.74 (20 000), 0.75 (54k
   drillholes against the long `expBlong`) and 0.43 (226k, against an
   unsettled `expA`); CRPS 0.88, 0.91, 0.76, 0.72, 0.70, 0.36.
@@ -1780,10 +1787,14 @@ of the best experts', refuted above 5% worse):
   436 against 220 s at 20 000 random is one run each (the claims file asks
   for a repeat under a ratio of 2; none was made), and `near32` (97 s,
   RMSE 92.66 against 92.63) is the better cost point there. One
-  limit of the comparison: the experts were not trained to convergence.
+  limit of the comparison: the experts were not trained to convergence (V4d2:
+  the bound of `expA` at Walker 5 000 was 4 nats from its optimum).
 - **C4, fidelity to the exact GP: kept by the nearest arms** (0.011 and
   0.014 sd, variance ratio 0.993) **and failed by the experts** (0.81 to 1.08
-  sd).
+  sd). (V4d2: with the kernel fixed at the exact
+  GP's the experts are 0.21 to 0.55 sd from it on a common prediction rule,
+  and 1.06 to 1.17 when they learn the kernel; what fails is the kernel their
+  bound picks, not the training.)
 - **C5, the kernel: kept by the nearest arms** (range 8% to 9% short at 5 000,
   within 3% of the truth in the three ranges at the drillholes, noise 6%
   high) and **failed by the experts**. The first run's azimuth for `near32`
@@ -1797,6 +1808,168 @@ of the best experts', refuted above 5% worse):
   removes.
 - **C7, categorical: kept** (accuracy 0.784 against 0.759, log score 0.578
   against 0.582), with the caveat above that the kernel was the network's.
+
+### Were the experts fair? (step V4d2)
+
+V4d left the experts 0.81 to 1.08 predictive sd from the exact GP at
+N = 5 000, with a range three to seven times the exact GP's and a third of the
+signal in the noise. Was that the set-up and training of the experts, or what
+the experts are? One problem (Walker 5 000 random, V4d's data, held-out cells,
+seed and warping), arms run one at a time on the CPU, **one run each, on a
+machine shared with other work**. The script is
+`docs/benchmarks/nearest_vs_experts_fairness.py`; the claims and thresholds
+were written after the pilots and before the full runs
+(`nearest_vs_experts_fairness_claims.txt`, not edited since; the arm F5 was
+added after, and the common prediction rule below is an analysis added after,
+both disclosed). The rows, with the per-round traces, are in
+`nearest_vs_experts_fairness.jsonl`, the common-rule scores in
+`nearest_vs_experts_fairness_rescored.json`, the figure is
+`figures/nearest_vs_experts_fairness_scores.png`, and the arrays stay in the
+git-ignored runs folder. No package code changed.
+
+*Set-up.* The exact GP was set to the values V4d's row ended at (range 70.4457,
+noise 0.07317, BoxCox exponent 0.4503, ZScore 18.178 and 12.534; not its
+optimum, as V4d said) and predicted again: RMSE 109.7115 and CRPS 54.2367, the
+same to every digit as V4d's row. **V4d's reading of the network's
+parameters is right**: the network's prior covariance at eight lags (0 to 300,
+along an axis and across) equals `Covariance(Exponential, Isotropic(R))` with
+R = transform range x node ranges to 2e-16, and the transform's range alone
+differs by 0.39. Convergence is by rounds of 200 steps of `train_full`, a
+fresh optimizer each, the rate starting at V4d's 0.05 and halved after any
+round that gains under 1 nat; converged is three rounds in a row gaining under
+0.1 nat (the fixed-kernel traces end at last-round gains of 0.00 to 0.01 nat;
+F1B and F3 needed the rate halved to 0.006 to 0.0125, so part of their
+flatness is the rate floor; flat shows the optimizer stopped gaining, not the
+optimum).
+
+*What was run* ("kernel" is range, noise and warping together):
+- **F4**, one expert with an inducing point at every datum (5 000), kernel
+  fixed at the exact GP's, the variational parameters at their closed form
+  (`delta` the noise variance, the posterior mean `L^T (K + D)^-1 z`) and five
+  steps at rate 1e-4 to see the bound stay: bound -29 492.31 against the exact
+  GP's log likelihood -29 492.20, the latent mean within 0.001 sd and the
+  variance ratio 1.0000002 of the exact GP's, CRPS 54.2369 against 54.2367,
+  coverage and var z the same. The comparison itself is valid. 151 s of
+  training, 265 s to predict, 22.6 GB peak.
+- **F1A, F1B**: V4d's `expA` and `expB` layouts, the kernel fixed at the exact
+  GP's, only the variational parameters trained, to convergence (1 200 steps,
+  324 s and 894 s). **F3**: the lattice of F1B (step 5) in 9 experts of 676
+  points (6 084 with the margin, 3 120 distinct), 1 400 steps, 1 598 s.
+  **F5** (added): one expert of 1 156 points on F1A's lattice (step 10),
+  1 200 steps, 663 s.
+- **F2**: `expA`'s experts with the kernel free, from V4d's start (a) and from
+  the exact GP's values (b), with the optimizer as the package builds it
+  (`manual`: rate 1e-2 decaying 0.999 a step, one clock, `train_full` in
+  rounds as chapter 11 recommends) and with a fresh optimizer at 1e-2 each
+  round (`restart`). Caps of 1 500 s or 3 000 steps: `F2a-manual`,
+  `F2b-manual` and `F2b-restart` ended at the cap (`F2b-restart`'s last rounds
+  gained 0.07 to 0.08 nat and its range moved 1% a round; the manual ones were
+  still gaining 1.4 and 2.4 nats a round), `F2a-restart` met the flat rule at
+  2 400 steps. The conjugate trainer of the roadmap (item L) is not built, so
+  there is none to try.
+
+*Scores* (the 73 000 held-out cells; "own" the arm's own `prediction`, "GH"
+every arm's latent mean and variance, noise included, mapped back by 64
+Gauss-Hermite nodes, the rule `GP` and `NearestGP` use; D the rms difference
+from the exact GP's prediction in its predictive sd, data units; VR the median
+ratio of predictive variances; points the inducing points counted with the
+experts' margin; bound the logged ELBO, the exact GP's log likelihood for it):
+
+| arm | points | bound | RMSE own | RMSE GH | CRPS | cover90 | var z | D own | D GH | VR | range | noise |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exact GP | | -29 492 | 109.7 | 109.7 | 54.24 | 0.909 | 1.02 | | | | 70.4 | 0.0732 |
+| F4 one expert at the data | 5 000 | -29 492 | 112.8 | 109.7 | 54.24 | 0.909 | 1.02 | 0.252 | 0.001 | 1.00 | 70.4 | 0.0732 |
+| F3 step 5, 9 experts | 6 084 | -33 799 | 122.3 | 114.0 | 56.48 | 0.906 | 1.03 | 0.406 | 0.205 | 1.08 | 70.4 | 0.0732 |
+| F1B (`expB` layout) | 5 120 | -34 103 | 121.2 | 113.6 | 56.39 | 0.909 | 1.00 | 0.425 | 0.207 | 1.11 | 70.4 | 0.0732 |
+| F1A (`expA` layout) | 1 600 | -39 027 | 122.2 | 119.5 | 60.67 | 0.929 | 0.81 | 0.608 | 0.552 | 1.54 | 70.4 | 0.0732 |
+| F5 one expert, step 10 | 1 156 | -37 905 | 123.6 | 121.3 | 60.97 | 0.919 | 0.91 | 0.605 | 0.560 | 1.41 | 70.4 | 0.0732 |
+| F2a-manual (V4d start) | 1 600 | -30 736 | 132.7 | 129.5 | 68.25 | 0.943 | 0.72 | 1.187 | 1.170 | 2.15 | 536.5 | 0.262 |
+| F2a-restart | 1 600 | -30 695 | 131.3 | 126.9 | 66.65 | 0.942 | 0.73 | 1.068 | 1.056 | 2.02 | 490.8 | 0.277 |
+| F2b-manual (exact start) | 1 600 | -30 780 | 137.0 | 132.1 | 69.68 | 0.944 | 0.72 | 1.244 | 1.233 | 2.25 | 823.8 | 0.180 |
+| F2b-restart | 1 600 | -30 695 | 131.0 | 126.9 | 66.64 | 0.942 | 0.73 | 1.069 | 1.057 | 2.02 | 494.6 | 0.275 |
+| V4d `expA` | 1 600 | -30 699 | 132.5 | | 66.97 | 0.942 | 0.73 | 1.08 | | 2.04 | 485.8 | 0.283 |
+| V4d `expB` | 5 120 | -30 313 | 125.2 | | 61.40 | 0.939 | 0.76 | 0.81 | | 1.67 | 323.1 | 0.241 |
+| V4d `near32` | | -29 493 | 109.7 | | 54.19 | 0.908 | 1.03 | 0.014 | | 0.99 | 63.8 | 0.0738 |
+
+*What it says* (each line is one run):
+1. **The V4d RMSE comparison had a measurement problem; the CRPS one did
+   not.** The experts' `prediction` is built from the `n_sim` stored draws,
+   and V4d asked for two (an inference from the numbers, not from a reading of
+   the code path: F4 has the exact GP's latent law to 0.001 sd and still scores
+   RMSE 112.8 on its own `prediction` against 109.7 on the Gauss-Hermite
+   rule; V4d's script does pass `n_sim=2` for the experts, but the package path
+   from `n_sim` to `prediction` was not read, and `n_sim` 0 or 50 was not
+   tried). Across the arms here the own rule is 2% to 7% worse, most for the
+   multi-expert step-5 blends (2.2% F1A, 6.7% F1B, 7.3% F3, 2.8% F4). CRPS, coverage and var z come from the latent mean and
+   variance and are not touched. So the RMSE ratios of C1 (0.43 to 0.88) are
+   probably overstated, by about the 2% to 7% measured here on these experts (V4d's
+   arrays were not kept, so its rows are not rescored); the CRPS ratios
+   stand. The pre-registered F4 test (D <= 0.02) failed on the own rule for
+   this reason and passes on the common one (0.001).
+2. **V4d's `expA` was near the optimum of its bound, with the restarted
+   optimizer; the package's own optimizer did not get there.** V4d's `expA` ended at a bound of
+   -30 699, range 486, noise 0.283. Trained three to four times longer from
+   V4d's start the bound ends at -30 736 (manual, still rising 1.4 nat a
+   round, and 37 nats below V4d's) and -30 695 (restart, 4 nats above V4d's);
+   the restart runs end at range 491 and 495, noise 0.28. The manual runs
+   are not converged (range 537 and 824, at the cap), and F2's manual rate
+   (1e-2 decaying) is not V4d's (0.05), which is why a longer manual run
+   can sit below V4d's. From the exact GP's values the kernel
+   left at once (range 470 within 200 steps) and `F2b-restart` came to the
+   same place as `F2a-restart`: range 495 and 491, noise 0.275 and 0.277,
+   bound -30 694.9 and -30 695.2. The manual optimizer's decaying rate (item
+   M of the roadmap) slows the approach (`F2b-manual` was at 824 and still
+   falling when it stopped), and is not what sets the end.
+3. **At the experts' budget their bound prefers the long kernel.** The same
+   1 600 points at the exact kernel reach a bound of -39 027 (F1A), 8 332 nats
+   below the -30 695 they reach at the kernel they find, against the exact
+   GP's -29 492. A point estimate that maximizes this bound lands where V4d
+   found it: the gap is in the objective, not in the optimizer. (Why is not
+   tested here: the inducing points sit 10 or 5 units apart where the data sit
+   about 4 apart, for an Exponential kernel, a rough field, so what they leave
+   unexplained goes into the noise and the range; V4d's `expB`, at step 5,
+   ended nearer, 323, and not at 70.)
+4. **D depends on the lattice step, not on the number of experts.** D falls 0.608, 0.425,
+   0.406 (own rule) with 1 600, 5 120 and 6 084 points, 0.55, 0.21 and 0.21 on
+   the common rule, and RMSE is 119.5, 113.6 and 114.0 against 109.7 (+8.9%,
+   +3.5%, +3.9%), the bound still 4 300 to 9 500 nats short. F3 (F1B's lattice
+   in 9 experts instead of 20) is no closer than F1B, and one expert on F1A's
+   lattice (F5) is no closer than F1A (D 0.56 and 0.55) though its bound is
+   1 100 nats higher. Only F4, with a point at each datum, is the exact GP.
+   Only steps 10 and 5 were tried, so "the lattice sets how close" rests on
+   two points, and F3 differs from F1B only by its margin. Claim K2 (D falls
+   with the points, to 0.15) holds in direction and fails in
+   size: 0.21 on the common rule at 6 084 points.
+5. **Claim K1 (experts close to the exact GP at the right kernel) is not
+   met**: F1A D 0.61 (far), F1B 0.43 on its own rule (between 0.15 and 0.5),
+   VR 1.54 and 1.11. By the claims' verdict rule the outcome is mixed.
+
+*Verdict, restated.* Well set up and trained to convergence, the experts of
+V4d are not wrong because they were under-trained: with the restarted
+optimizer the end point is the optimum of their own bound from either start
+(range 491 to 495); the manual-optimizer runs were still moving at the cap
+(range 537 and 824). Given the exact kernel and a lattice of step 5 (5 000 to 6 000
+points, 0.75 to 1.1 s a step, 15 to 27 minutes of training, 49 to 53 s to predict)
+they come to 0.21 sd and 3.5% to 3.9% of RMSE from the exact GP on the
+Gauss-Hermite rule (0.41 to 0.43 sd and 10.4% to 11.5% on the experts' own
+`prediction`); at the budget of the manual's case study (1 600 points) to
+0.55 sd and 8.9% (0.61 sd and 11.4% own). What
+they do not do, at these budgets, is choose the kernel: the bound that trains
+them prefers a range of 323 to 540 where the exact GP's is 70 and a noise
+three to four times the exact GP's, and every score that carries the
+predictive variance shows it (CRPS 66.6 against 54.2, coverage 0.94, var z
+0.73). `NearestGP` trains on a likelihood that does select the kernel (range
+63.8 to 64.4 against 70.4, noise within 1%) and its predictions are 0.011 to
+0.014 sd from the exact GP. So what nearest data win at 5 000 data is the
+end-to-end result: CRPS 54.2 against 61.4 (`expB`) and 66.6 to 69.7 (`expA`),
+61 s against 419 to 716 s of training (V4d) and 1 s against 15 to 50 s of
+prediction, and no seam. What they do not win: with the kernel given from
+outside, experts on a lattice of step 5 are within 4% of the exact GP's RMSE on the
+common rule (about 11% on their own), and V4d's RMSE ratios (0.43 to 0.88)
+were probably overstated by the prediction rule.
+Not tested here: a finer lattice or inducing points placed on the data, the experts at a large budget with the kernel free (V4d's
+`expB`, 5 120 points, was not run to convergence), other problems, a trainer
+other than Adam (the conjugate trainer of item L is not built).
 
 *Where the nearest data do not replace the experts.* (1) The Gaussian
 kernel, which a neighbourhood does not serve (0.35 sd of error at 64
@@ -1882,6 +2055,10 @@ scores or memory at equal time), then B's site machinery if it pays.
   the likelihood parameters of the kinked likelihoods, the Student-t's
   parameters, `cross_validate` and `open(path, data=...)` are not there
   either. V0e was not rerun in V2.
+- The fairness check of step V4d2 is one problem (Walker 5 000 random), one
+  run an arm; V4d's RMSE rows of the experts are not rescored (their arrays
+  were not kept) and the experts at a large budget with the kernel free were
+  not run to convergence.
 - The large-data comparison (step V4d) is one seed and one layout a problem;
   the experts were not trained to convergence at the drillholes and at
   N = 20 000 and above, `expB` was run only at N = 54 000 (40 epochs) and

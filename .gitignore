@@ -31,5 +31,8 @@
 # `docs/benchmarks/nearest_vs_experts_large.py`.
 /docs/benchmarks/nearest_vs_experts_large_runs/
 
+# The per-run arrays of its fairness check (V4d2), likewise.
+/docs/benchmarks/nearest_vs_experts_fairness_runs/
+
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/

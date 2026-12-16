@@ -329,9 +329,28 @@ data (0.011 sd) and learns the drillholes' ranges to 3%, with no seam at its
 tiles larger than 1.08 at 64 neighbours (1.17 at 32); the experts' effective
 ranges come out three to seven times too long and their drillhole intervals
 are overconfident. It trains 2 to 3 times more slowly than the experts, and peaks no lower in
-memory, at 20 000 data; the experts were not trained to convergence.
+memory, at 20 000 data; the experts were not trained to convergence (the
+step below found `expA` near its bound's optimum, and the RMSE ratios
+probably overstated by 2% to 7%).
 Results in `docs/subset-conditioning.md` ("Large data against the
 experts"); the figures are in `docs/benchmarks/figures`.
+* **A fairness check of that comparison (step V4d2), no behaviour change.**
+`docs/benchmarks/nearest_vs_experts_fairness.py` (claims written before the
+full runs) asks whether the experts of the step above were under-trained or
+badly set up, on Walker Lake at 5 000 data, one run an arm. `expA` was
+not under-trained: trained three to four times longer, from V4d's start and
+from the exact GP's values, with an optimizer restarted each round the kernel
+ends at range 491 to 495 and noise 0.28, 4 nats of bound from where V4d left
+it (the package's own optimizer was still moving at the cap, range 537 and
+824, and `expB` was never run to convergence), and at that budget the bound prefers it to
+the exact GP's kernel by 8 300 nats. At the exact kernel the experts are 0.21
+to 0.55 standard deviations from the exact GP on a common
+prediction rule (0.41 to 0.61 on their own `prediction`), set by the inducing lattice (one
+expert on the same lattice is as far) and a single expert with a point at each
+datum equals it; and the experts' RMSE in the step above was probably overstated by
+2% to 7%, apparently because their `prediction` was the mean of two draws (CRPS and
+coverage are not affected). The verdict of the step above is restated in
+`docs/subset-conditioning.md` ("Were the experts fair?").
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
