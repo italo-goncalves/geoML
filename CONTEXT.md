@@ -294,7 +294,11 @@ conditions on its nearest sites as Gaussian data of value natural mean over
 precision and noise variance one over precision (a pseudo-observation, a word
 for this one use). A categorical variable has a pair for each of its
 categories' latents, one precision no smaller than 1e-8 for each, found by
-sweeps that keep the precision from going negative (step V4b). Step V2 of
+sweeps that keep the precision from going negative (step V4b). A Gaussian
+variable's *censored* data have a site each, found as the probit's are, from
+the probability of their side of the limit; its exact data keep the Gaussian
+site they are (precision one over the noise, natural mean the value over it),
+computed at the parameters now and not fitted (step V4g). Step V2 of
 `docs/subset-conditioning.md`.
 _Avoid_: inducing point (chosen, shared, and held by the node), pseudo-datum,
 master site and dense site (research terms the package does not use)

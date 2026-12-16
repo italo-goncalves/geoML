@@ -393,6 +393,34 @@ bit-identical. New internal `latent.nearest.Slopes`, `Supports` and
 inputs are not built (what each needs is in `docs/subset-conditioning.md`,
 "Data kinds (V4f)"). A support's likelihood costs memory as the square of
 its points per datum: give `batch_size` to `train`.
+* **`site_models.SiteVGP` reads censored data, step V4g.** A continuous
+variable with a `Gaussian` likelihood whose data carry censoring codes
+(`set_censoring`: a limit held as the measurement, the value below it, -1, or
+above it, +1) keeps those data, where it used to leave them out with a
+warning (the other likelihoods still do). The exact data stay Gaussian data
+(precision one over the noise, natural mean the value on the latent scale
+over it, at the parameters now) and have no site to fit; each censored datum
+has a site, fitted by the damped sweeps of `train_sites` from the expected
+log likelihood `E log Phi((c - f) / s)` of its side of the limit, by the
+likelihood's own 64-node Gauss-Hermite quadrature, and a neighbourhood of
+exact and censored data is solved as one of sites. `train_full` fits the
+noise and warping beside the kernel by rule S; `sites()` returns the sites of
+every datum with a value; `predict` needs `n_sim` of at least 1, as for the
+other continuous likelihoods with sites. A model with censored data refuses
+`train` and `log_likelihood` (they read every datum as a value), and a second
+layer's parent that has censored data is refused (`NotImplementedError`; it
+used to leave them out with a warning). A saved Gaussian `SiteVGP` whose data
+hold censored rows left them out when it was built; opened now it reads them,
+so its predictions change. A model without censored data, and
+every other likelihood, is bit-identical to the commit before (79 arrays).
+With `n_near` of the data's number the sites equal a dense NumPy mean-field
+reference to 3e-12 and the predictions to 5e-13, and `VGPNetwork` with
+inducing points at the data agrees to 4e-4 in its own standard deviations.
+Only a limit on one side is read: an interval is not a code the container
+holds. `latent.sites.site_targets` and `expected_log_lik` take an optional
+`censoring`. Gates in `docs/benchmarks/site_censored_gates.py`, tests in
+`geoml/test/test_site_censored.py`, record in `docs/subset-conditioning.md`,
+"Censored data (V4g)".
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

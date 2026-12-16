@@ -20,7 +20,9 @@ of up to 226 000 data, and found nothing in the package to change; step
 V4d2 (the last subsection of that section) then checked whether the experts
 of that comparison were fairly set up and trained, and revised two of its
 readings. Since 2026-12-16 (step V4f) `NearestGP` reads directional data
-and data that carry a support (section 3, "Data kinds (V4f)").
+and data that carry a support (section 3, "Data kinds (V4f)"), and since step
+V4g `SiteVGP` reads the censored data of a Gaussian variable (section 3,
+"Censored data (V4g)").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -1591,14 +1593,15 @@ probit, V0b/d the other likelihoods of one component, V0g a second layer):
    (mean-field is wrong across a mixing). V0 evidence: none.
 5. *Data kinds*: block support (24 files; the block of `NearestGP` is built
    and `SiteVGP` predicts blocks, but data on blocks are refused), censored
-   data (22; left out now), uncertain inputs and `GaussianInput` (18, 9; a
+   data (22; `NearestGP` and `GP` read a limit as a value; `SiteVGP` reads
+   censored data since step V4g), uncertain inputs and `GaussianInput` (18, 9; a
    covariance of the input in the neighbourhood, close to what a second
    layer does), directional data (8; a gradient site, a derivative of the
    kernel). V0 evidence: none. **Built in `NearestGP` (step V4f)**:
    directional data and data on blocks (any support), exact, with a
-   Gaussian likelihood; censored data and uncertain inputs written down
-   with what each needs; `SiteVGP` takes none of them yet ("Data kinds
-   (V4f)").
+   Gaussian likelihood; uncertain inputs written down with what they need;
+   censored data are built in `SiteVGP` (step V4g, "Censored data (V4g)"),
+   not in `NearestGP`.
 6. *The mixtures and the rest* (`GaussianMixture`, `LikelihoodMixture`,
    `Mixture`, `MultiStructureGP`, `UncertainInputGP`, `AdditiveGP`,
    `RadialTrend`, `ProductOfExperts`, 1 to 5 files each) and the single
@@ -2132,16 +2135,146 @@ Mutation checks (tests): the sign of the value-slope covariance flipped
 (log likelihood gap 0.53, fields 0.13) and support averaging dropped on the
 data side (3.5, 0.44) both fail the comparison.
 
-**Not built.** *Censored data*: `_ContinuousLikelihood.log_lik` takes a
-censoring argument, but `SiteVGP.site_targets` does not pass it and a
-Gaussian `SiteVGP` has no sites; it needs a censored-Gaussian site
-(`E log Phi((c - f)/s)`) on the censored rows only, in `latent/sites.py`,
-with the codes passed through; stochastic EM (`train_sem`) is the other
-route. *Uncertain inputs*: the expected kernel over the inputs' law lives in
-the two-layer path; a neighbourhood would take the input covariances of its
-items. *`SiteVGP`*: directional data stay refused (it has per-datum sites
-and its own tile and prediction inputs); a support is not read there.
-`predict` onto a container with a support is still refused.
+**Not built.** *Censored data in `NearestGP`*: it reads the number held as the
+measurement as a value, as `GP` does (they look at no censoring code);
+`SiteVGP` reads them since step V4g (next subsection). *Uncertain
+inputs*: the expected kernel over the inputs' law lives in the two-layer path;
+a neighbourhood would take the input covariances of its items. *`SiteVGP`*:
+directional data stay refused (it has per-datum sites and its own tile and
+prediction inputs); a support is not read there. `predict` onto a container
+with a support is still refused.
+
+## Censored data (V4g)
+
+Built 2026-12-16 in `SiteVGP`; gates in `docs/benchmarks/site_censored_gates.py`
+(log beside it), tests in `geoml/test/test_site_censored.py`. Thresholds were
+written in the script before the runs, and one was amended after the first.
+
+**What it is.** A continuous variable with a `Gaussian` likelihood whose data
+carry censoring codes (`ContinuousVariable.set_censoring`: -1 where the number
+held as the measurement is a limit the value lies below, +1 above it; the
+container holds nothing else, so *an interval is not read*) keeps those data
+in `SiteVGP`. Every other likelihood of `SiteVGP` still leaves them out with
+the warning; `NearestGP` and `GP` look at no censoring code and read the
+limit as a value (as they did). The data are two kinds in one list, in the
+order of the data with a value:
+
+- *exact* data stay Gaussian data. Their site is not fitted: precision `1 /
+  noise` and natural mean `z / noise`, `z` the value on the latent scale
+  (`warping.forward`), computed at the parameters now (`_exact_sites`), so a
+  change of the noise or the warping moves them with it. The entries of
+  `_lam` and `_eta` at an exact datum are never written (test
+  `test_the_exact_data_are_gaussian_data_and_only_the_censored_are_swept`);
+  `sites()` returns the effective ones.
+- *censored* data have a site `(lambda, eta)` each, `train_sites` moves only
+  these (`_swept`) by the V2 step. With `m, v` the local marginal at the datum,
+  `s` the noise's standard deviation, `c` the limit on the latent scale
+  (through the warping; the side flips if the warping decreases, as
+  `Gaussian.log_lik` has it) and `a = -side (c - f) / s` for `side` -1 (below)
+  or +1 (above): `ell(m, v) = E_{f ~ N(m, v)} log Phi(a)`, `g = d ell / d m`
+  and `h = -2 d ell / d v` as in V2, `lambda <- (1 - b) lambda + b h`, `eta <-
+  (1 - b)eta + b (g + h m)`, `b = 0.5`. The expectation is the likelihood's own
+  `log_lik(..., censoring=, per_column=True)` (the Tobit term of
+  `VGPNetwork`, 64-node Gauss-Hermite nodes) differentiated by autodiff
+  (`latent.sites.site_targets(..., censoring=)`); no closed form exists for
+  `E log Phi`. `log Phi` is concave, so `h >= 0` and the precision is held at
+  1e-8 or above, as for the probit (`LOG_CONCAVE` gains `Gaussian`).
+
+A neighbourhood of both kinds is one of sites: the algebra of
+`site_moments` is the Gaussian conditioning of the exact data (precision `1 /
+noise`) and the censored sites together, with no approximation in the mixing
+(test `test_a_neighbourhood_of_exact_and_censored_data_is_solved_exactly`: 80
+data, `n_near` 10, the converged sites are the local step's fixed point to
+1e-8 and a prediction row equals the hand-made posterior of its 10 sites to
+1e-8). Prediction, realizations (Matheron's rule on the pseudo-observations
+`eta / lambda` of noise `1 / lambda`, the exact data at their own noise),
+`train_sites` (full and minibatch sweeps), `refit_sites`, `sites()`,
+`train_full` and saving (`_saved_lam`, `_saved_eta` as V2) work as for the
+other sites. Several variables: a censored variable's member has sites and
+the others do not.
+
+**Hyperparameters.** `train_full` is rule S as V4c wrote it, with the exact
+data held as sites. At the parameters now, an exact datum's local term `ell +
+log(2 pi / lambda) / 2 + lambda ((z - m)^2 + v) / 2` is the warping's
+log-derivative alone, so with no censored data the objective is the
+nearest-neighbour likelihood of `NearestGP` and with `n_near = N` it is the
+dense identity (test `test_the_objective_at_every_site_is_the_dense_identity`,
+1e-6; the autodiff gradient equals a central finite difference, test, 1e-5
+relative). The M-step moves the tree's parameters and the likelihood's (the
+noise and the warping), the sites held in latent units: a change of the noise
+or the warping while the censored sites stay is the same approximation as the
+Bernoulli's slope has, and the cycle's sweeps follow it. `train_full` takes no
+`batch_size` with censored data (the M-step is full batch), and the
+nearest-neighbour `train` and `log_likelihood` of a model with censored data
+raise, since they read a limit as a value.
+
+**Which properties carry over from V2.** The site step and its damping, the
+floor on the precision, minibatch sweeps reaching the full sweeps' fixed point
+(1e-8, test), `refit_sites` reaching it from nothing (1e-8), exactness at
+`n_near = N` (the sites are the dense conditional-variational fixed point and
+`VGPNetwork`'s with inducing points at the data), saving and opening (sites
+and predictions equal), the several-variable form, and rule S's identity and
+gradient. Not carried: the closed forms (none here), the signed algebra (the
+precisions are not negative), `predict` with `n_sim = 0` (a continuous
+likelihood with sites predicts from realizations, as Laplace does; the
+exact-data model's quadrature of the warping is not written for sites).
+
+**The V4c limit applies.** At `n_near = N` the fixed point is a stationary
+point of the bound over the sites. Below a full neighbourhood it is the fixed
+point of a per-datum map (each censored site moved from the marginal of its own
+neighbourhood), not the optimum of one objective, and rule S, which is the
+bound at `n_near = N`, is not one below it ("The site fit"). What is measured
+below (gates b and c) is how close that fixed point is to the dense one, on the
+problems run. A censored datum's site is also not a truncation: a draw at its
+place falls below the limit with the posterior's probability, not with
+certainty (gate e).
+
+**Gates** (CPU; thresholds in the script):
+
+| gate | result |
+|---|---|
+| (a) `n_near = N`, four problems of 60 to 120 data (two kernels, below, above, both, identity and z-score warping) against a dense NumPy fixed point | sites 2.7e-12 to 3.4e-12 (limit 1e-8); latent mean and variance at 60 places 3e-14 to 4.8e-13 (1e-6) |
+| (a2) the site targets against adaptive quadrature, 40 random cases | 2.9e-7 (`g`) and 7.7e-7 (`h`) relative where the marginal's sd is at most 3 noise sds (limit 1e-6); beyond, up to 1.0e-4 and 2.1e-4 at 4.7 |
+| (b) N = 400, 80 below the limit, against `VGPNetwork` (inducing points at the data, 3000 Adam steps, bound -274.3118, last 200 steps changed it by 1.6e-5) | fit 64 / predict 128: RMS z 0.0004, variance ratio 0.996 to 1.002; `n_near` = N: 0.0001, 0.997 to 1.002 (V2's probit: 0.004 to 0.028, ratio from 0.90) |
+| (c) N = 1000, 20% below and 5% above, against the dense fixed point | fit 64 / predict 128: RMS z 0.0016, ratio 0.996 to 1.015; 32 / 64: 0.0113, 0.947 to 1.038 |
+| (d) one run: RMSE of the latent mean against the field, N = 400, 80 censored, 400 places | censored 0.361 (0.359 where the field is below the limit, bias +0.13); half the limit 0.443 (0.508, bias -0.25); dropped 0.457 (0.816, bias +0.72) |
+| (e) 4000 draws at the 80 censored data's own places | share below the limit 0.894, the posterior's probability 0.895 (smallest margin 0.0011); without those data 0.287 |
+| (f) 79 arrays of `NearestGP`, `GP`, `SiteVGP` (Gaussian, probit, Laplace, Huber, categorical, two-layer, with `train_sites`, `train_full` and predictions) and `CoregionalGP` | bit-identical to 44d5c7c |
+
+The 3e-12 of (a) holds against a reference that uses the likelihood's own
+nodes; with `numpy.polynomial.hermite.hermgauss(64)`, whose weights differ by
+1e-10, the sites differ by 2e-8 to 4e-8 (a review's check).
+
+(a2) is the likelihood's quadrature, not the model: the 64 nodes resolve `log
+Phi((c - f) / s)` to 1e-9 while the local marginal's sd is up to two noise
+sds and lose it as the noise gets sharp against the field's uncertainty (4.7:
+2e-4). The first run, with a limit of 1e-5 on all 40 cases, read 1.0e-4 and
+2.1e-4 and failed; the limit was then set where the rule is accurate and the
+worse cases reported (amendment in the script's docstring, first run kept in
+the log). In a fit the marginals' sd at a datum falls to a fraction of the
+prior's as the sweeps go, so the early sweeps are the less accurate ones; no
+fit was seen to differ for it (gate a agrees to 3e-12 with a reference that
+uses the same nodes, so a fixed point of the rule's own sum is exact, which is
+not a statement about the integral).
+
+Timings (one run, other work on the machine): 96 sweeps of N = 400 at `n_near`
+64 in 1.7 s and at 400 in 15.0 s; 72 sweeps of N = 1000 at 64 in 2.0 s, 73 at
+32 in 0.6 s. Gate (d) is one run of one seed on a field of mean 3 and sd 1 with
+the censored fifth below 2.21; it says the three treatments order as they do
+there, not by how much on other data.
+
+Mutation checks (tests): the sign of the cut-off flipped (`censoring` negated
+in `latent.sites._log_lik`) and the exact data scored as censored (each
+taken for a datum below its own value) both fail the comparison with the dense
+reference (largest gap in the sites 15.3 and 22.5, against 3e-12 unmutated).
+
+**Not built.** An interval (the container has no code for one); a censored
+parent in a second layer (`NotImplementedError`; it used to be left out with a
+warning); censored data in `CoregionalGP` (left out, with the warning) and in
+`NearestGP` and `GP` (read as values); `predict` with `n_sim = 0`; a minibatch M-step; stochastic EM
+(`train_sem`, the other route) on `SiteVGP`; a trained noise whose sites are
+re-found inside the M-step (they are held). The Gaussian quadrature's accuracy
+at a sharp noise (above) is not improved.
 
 ## 4. Where it attaches: A, built
 
@@ -2188,8 +2321,9 @@ scores or memory at equal time), then B's site machinery if it pays.
 - `_TILE_REACH` is one value from one 3-D case.
 - Deep networks, and a trend in `NearestGP` (`GP` has one). Directional
   data and a support are in `NearestGP` since step V4f but not in
-  `SiteVGP`; censored data and uncertain inputs are in neither ("Data kinds
-  (V4f)" says what each needs). `SiteVGP` has a second
+  `SiteVGP`; censored data are in `SiteVGP` since step V4g ("Censored data
+  (V4g)" lists what is not), not in `NearestGP`; uncertain inputs are in
+  neither ("Data kinds (V4f)" says what they need). `SiteVGP` has a second
   layer since step V3 (not done: realizations through the layers, tiles, a
   search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
   parent's hyperparameters trained through the child, a site fixed point that

@@ -1068,6 +1068,14 @@ approximation in blocks. The assessment:
   the neighbourhood), with the Vecchia likelihood, prediction and
   realizations; censored data and uncertain inputs written down, not built
   (`docs/subset-conditioning.md`, "Data kinds (V4f)").
+  Step V4g built on 2026-12-16, same branch: censored data in `SiteVGP`
+  (a Gaussian variable; the exact data stay Gaussian data and each censored
+  datum has a site, from `E log Phi((c - f) / s)`), equal to a dense NumPy
+  fixed point with every datum in the neighbourhood (3e-12) and to a
+  `VGPNetwork` with inducing points at the data (0.0004 sd at fit 64 /
+  predict 128); the censored fifth of 400 data scored as censored beats half
+  the limit and dropping, in one run (RMSE 0.36 against 0.44 and 0.46;
+  `docs/subset-conditioning.md`, "Censored data (V4g)").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; non-Gaussian correlated
   variables, the
@@ -1078,8 +1086,10 @@ approximation in blocks. The assessment:
   for `VGPNetwork`, option B of the record; step V4 of the plan, on
   `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with
   realizations, tiles or a non-`Bernoulli` child; directional data, sample
-  support, censored data and uncertain inputs in `SiteVGP` (the first two are
-  built in `NearestGP`); the Gaussian kernel in
+  support and uncertain inputs in `SiteVGP` (the first two are built in
+  `NearestGP`; censored data are built in `SiteVGP` since V4g, not in
+  `NearestGP`, `GP` or `CoregionalGP`; an interval is not a code the
+  container holds); the Gaussian kernel in
   one layer, which a neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
   one-block-at-a-time conditioning proposed above, which the nearest-data
   rule replaces and which was not built.

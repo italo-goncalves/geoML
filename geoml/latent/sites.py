@@ -740,11 +740,23 @@ def _closed_form(likelihood, y, m, v):
 
 _CLOSED_FORM = (_lk.Laplace, _lk.Huber, _lk.EpsilonInsensitive)
 # the likelihoods whose log-density is concave in the latent value: a site's
-# precision is then never below zero
-LOG_CONCAVE = (_lk.Bernoulli,) + _CLOSED_FORM
+# precision is then never below zero (the Gaussian's, and the probability of
+# a side of a limit, `Phi`, which a censored datum's site stands for)
+LOG_CONCAVE = (_lk.Gaussian, _lk.Bernoulli) + _CLOSED_FORM
 
 
-def site_targets(likelihood, y, m, v):
+def _log_lik(likelihood, y, m, v, censoring):
+    """The likelihood's `log_lik` at the means and variances `m`, `v` `[n]`:
+    one column at a time, each entry that `censoring` `[n]` marks scoring
+    the probability of its side of the limit held in `y` (the Tobit term),
+    when it is given."""
+    if censoring is None:
+        return likelihood.log_lik(m[:, None], v[:, None], y, _tf.ones_like(y))
+    return likelihood.log_lik(m[:, None], v[:, None], y, _tf.ones_like(y),
+                              censoring=censoring[:, None], per_column=True)
+
+
+def site_targets(likelihood, y, m, v, censoring=None):
     """
     What the site step reads of the likelihood at the local marginals:
     `g = d ell / d m` and `d ell / d v` of
@@ -765,6 +777,15 @@ def site_targets(likelihood, y, m, v):
         `[n, 1]`, the measurements as the variable holds them.
     m, v
         `[n]`, the means and variances to take the expectation at.
+    censoring
+        `[n]`, the data's codes as `ContinuousVariable.get_censoring` has
+        them (-1 where `y` is a limit the value lies below, +1 above it, 0
+        where it is the value), for a `Gaussian` likelihood: a censored
+        datum's `ell` is `E log Phi((c - f) / s)`, `c` the limit on the
+        latent scale and `s` the noise's standard deviation (`1 - Phi` for a
+        limit the value lies above), by the likelihood's own 64-node
+        Gauss-Hermite quadrature, differentiated by autodiff. Left out, every
+        datum is a value.
 
     Returns
     -------
@@ -777,8 +798,7 @@ def site_targets(likelihood, y, m, v):
                             m, v)
     with _tf.GradientTape() as tape:
         tape.watch([m, v])
-        total = likelihood.log_lik(m[:, None], v[:, None], y,
-                                   _tf.ones_like(y))
+        total = _log_lik(likelihood, y, m, v, censoring)
     g, dv = tape.gradient(total, [m, v])
     return g, dv
 
@@ -815,7 +835,7 @@ def indicator_targets(likelihood, y, m, v):
     return tape.gradient(total, [m, v])
 
 
-def expected_log_lik(likelihood, y, m, v):
+def expected_log_lik(likelihood, y, m, v, censoring=None):
     """
     `sum_i ell_i(m_i, v_i)`, a scalar whose gradient in `m` and `v` is
     `site_targets`'s: the likelihood's `log_lik` where that is
@@ -824,10 +844,10 @@ def expected_log_lik(likelihood, y, m, v):
 
     Parameters
     ----------
-    likelihood, y, m, v
+    likelihood, y, m, v, censoring
         As in `site_targets`.
     """
-    total = likelihood.log_lik(m[:, None], v[:, None], y, _tf.ones_like(y))
+    total = _log_lik(likelihood, y, m, v, censoring)
     if not isinstance(likelihood, _CLOSED_FORM):
         return total
     g, dv = site_targets(likelihood, y, _tf.stop_gradient(m),

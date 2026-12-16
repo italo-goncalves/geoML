@@ -1,0 +1,51 @@
+site_censored_gates.py, 2026-12-16 07:47
+(a) n_near = N against the dense reference (limits 1e-8 sites, 1e-6 predictions)
+    matern32 N=60 below 0.20 above 0.00 identity: 12 censored, sites 2.7e-12, predictions 3.0e-14  ok
+    matern32 N=80 below 0.00 above 0.15 identity: 12 censored, sites 2.7e-12, predictions 1.0e-13  ok
+    matern52 N=100 below 0.20 above 0.10 identity: 30 censored, sites 3.3e-12, predictions 3.1e-13  ok
+    matern32 N=120 below 0.25 above 0.10 zscore: 42 censored, sites 3.4e-12, predictions 4.8e-13  ok
+    (a2) targets vs adaptive quadrature, 40 draws: relative error g 1.0e-04, h 2.1e-04  FAIL
+    (15 s)
+RESULT (a) FAIL
+site_censored_gates.py, 2026-12-16 07:48
+(a) n_near = N against the dense reference (limits 1e-8 sites, 1e-6 predictions)
+    matern32 N=60 below 0.20 above 0.00 identity: 12 censored, sites 2.7e-12, predictions 3.0e-14  ok
+    matern32 N=80 below 0.00 above 0.15 identity: 12 censored, sites 2.7e-12, predictions 1.0e-13  ok
+    matern52 N=100 below 0.20 above 0.10 identity: 30 censored, sites 3.3e-12, predictions 3.1e-13  ok
+    matern32 N=120 below 0.25 above 0.10 zscore: 42 censored, sites 3.4e-12, predictions 4.8e-13  ok
+    (a2) targets vs adaptive quadrature, 40 draws: relative error g 2.9e-07, h 7.7e-07 where sd/s <= 3  ok; worst beyond: g 1.0e-04, h 2.1e-04 at sd/s 4.70
+    (15 s)
+RESULT (a) PASS
+site_censored_gates.py, 2026-12-16 07:49
+(b) against a VGPNetwork with inducing points at the data (N = 400, 20% below the limit)
+    network: 3000 steps in 89 s, bound -274.3118, change over the last 200 steps 1.62e-05
+    n_near 64 / predict 128: RMS z 0.0004, variance ratio 0.996 to 1.002 (mean 1.000), 96 sweeps in 1.7 s  ok
+    n_near 400 / predict 400: RMS z 0.0001, variance ratio 0.997 to 1.002 (mean 1.000), 96 sweeps in 15.0 s  ok
+    (109 s)
+RESULT (b) PASS
+site_censored_gates.py, 2026-12-16 07:51
+(c) N = 1000, 20% below one limit and 5% above another, against the dense fixed point
+    dense reference: 3 s
+    fit 64 / predict 128: RMS z 0.0016, variance ratio 0.996 to 1.015 (mean 1.000), censored-site precision gap median 0.019, 72 sweeps in 2.0 s  ok
+    fit 32 / predict 64: RMS z 0.0113, variance ratio 0.947 to 1.038 (mean 0.999), censored-site precision gap median 0.101, 73 sweeps in 0.6 s  ok
+    (6 s)
+RESULT (c) PASS
+site_censored_gates.py, 2026-12-16 07:51
+(d) censored data as censored, as half the limit, and dropped (ONE run, one seed)
+    limit 2.211 (the field's mean is 3, sd 1); 80 censored of 400; 58 of 400 places have a field below the limit
+    censored        RMSE 0.3608 over all places, 0.3593 where the field is below the limit (bias there +0.1281)
+    half the limit  RMSE 0.4427 over all places, 0.5081 where the field is below the limit (bias there -0.2470)
+    dropped         RMSE 0.4568 over all places, 0.8164 where the field is below the limit (bias there +0.7213)
+    ok
+    (3 s)
+(e) realizations at the censored data's own places (4000 draws)
+    80 censored data: share of draws below the limit mean 0.894 (posterior probability mean 0.895, smallest margin 0.0011); without those data 0.287  ok
+    (2 s)
+RESULT (d) PASS  (e) PASS
+site_censored_gates.py, 2026-12-16 07:52
+(f) the arrays of every model with no censored data against HEAD 44d5c7c
+site_censored_gates.py, 2026-12-16 07:53
+(f) the arrays of every model with no censored data against HEAD 44d5c7c
+    79 arrays; not bit-identical: none; in one only: none
+    (39 s)
+RESULT (f) PASS

@@ -54,12 +54,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     conditioned on its `n_near` nearest data, its *neighbourhood*. Design
     record: `docs/subset-conditioning.md`.
 
-    With a Gaussian likelihood there are no sites: the model is `NearestGP`
-    in the form `VGPNetwork` is built, with the likelihood's warping and
-    noise, and its training objective, `predict`, tiles, blocks, search
-    ellipsoid and realizations are `NearestGP`'s (`NearestGP.predict`
-    describes them). The field has variance one; the scale of the data is
-    the warping's and the noise's.
+    With a Gaussian likelihood and no censored data there are no sites: the
+    model is `NearestGP` in the form `VGPNetwork` is built, with the
+    likelihood's warping and noise, and its training objective, `predict`,
+    tiles, blocks, search ellipsoid and realizations are `NearestGP`'s
+    (`NearestGP.predict` describes them). The field has variance one; the
+    scale of the data is the warping's and the noise's.
 
     With a `Bernoulli` (probit; on a binary variable), `Laplace`, `Huber`,
     `EpsilonInsensitive` or `StudentT` likelihood (on a continuous one) each
@@ -140,11 +140,32 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     `Concatenate(root, inner)` and the other is `inner`, and of independent
     variables otherwise; correlated latents are not built.
 
+    **Censored data.** A continuous variable of a Gaussian likelihood whose
+    data carry censoring codes (`ContinuousVariable.set_censoring`: a limit
+    held as the measurement, the value known to lie below it, -1, or above
+    it, +1) keeps those data, where the other likelihoods leave them out
+    with a warning. The exact data stay Gaussian data of precision one over
+    the noise and natural mean the value on the latent scale over it, at the
+    parameters now, and have no site to fit; each censored datum has a site,
+    found by `train_sites` from the expected log likelihood `E log Phi((c -
+    f) / s)` of its side of the limit `c` (on the latent scale, through the
+    warping) at the local marginal, `s` the noise's standard deviation, by
+    the likelihood's own Gauss-Hermite quadrature. A neighbourhood of exact
+    and censored data is solved as one of sites (`sites()` returns both).
+    `train_full` fits the noise, the warping, the transform and the kernel
+    by rule S as for the sites above; `predict` writes the fields of the
+    Gaussian likelihood from realizations, so `n_sim` must be at least 1.
+    A model with censored data cannot be trained by `train` or scored by
+    `log_likelihood`, which read every datum as a value; a second layer's
+    parent takes none. Only a limit on one side is read: an interval is not
+    a code the data container holds.
+
     Parameters
     ----------
     data
         A `PointData` object from the `data` module. Rows with no value of
-        the variable, or a censored one, are left out.
+        the variable are left out, and so are the censored ones unless the
+        likelihood is a `Gaussian` (see "Censored data").
     variables
         The name of the variable to model, or a mapping from it to its
         likelihood, in which case `likelihoods` is left out. One variable,
@@ -297,6 +318,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     _DEEP_COST = 8
     # the one-variable models of a model of several variables; None of one
     models = None
+    # a Gaussian variable's censored data, where it has any: their codes
+    # (-1 below the limit held as the measurement, +1 above it, 0 at the
+    # exact data) and which are exact, `[n_data]` each. These have sites;
+    # the exact data are Gaussian data and have none
+    _codes = None
+    _exact = None
 
     def __init__(self, data: "_data.PointData",
                  variables: "str | Sequence[str] | dict",
@@ -420,15 +447,22 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise ValueError("SiteVGP models points, and the data carry a "
                              "support")
         y, has_value = data.variables[variable].get_measurements()
-        keep = (has_value[:, 0] == 1.0) \
-            & (_models._censoring_codes(data.variables[variable])[:, 0] == 0)
-        if (has_value[:, 0] == 1.0).sum() > keep.sum():
+        held = has_value[:, 0] == 1.0
+        codes = _models._censoring_codes(data.variables[variable])[:, 0]
+        # a Gaussian likelihood scores a censored datum by a site of its own
+        # (the uncensored data stay exact); the others leave it out
+        scored = type(likelihood) is _lk.Gaussian \
+            and likelihood._scores_censoring()
+        keep = held if scored else held & (codes == 0)
+        if held.sum() > keep.sum():
             _warnings.warn("SiteVGP leaves out the %d censored data of %r"
-                           % ((has_value[:, 0] == 1.0).sum() - keep.sum(),
-                              variable))
-        if keep.sum() < 2:
+                           % (held.sum() - keep.sum(), variable))
+        if (held & (codes == 0)).sum() < 2:
             raise ValueError("SiteVGP needs at least 2 data with a value of "
-                             "%r, got %d" % (variable, keep.sum()))
+                             "%r, got %d" % (variable,
+                                             (held & (codes == 0)).sum()))
+        # the censored data's codes, `[n_data]`, in the order of the data kept
+        censored = codes[keep] if (codes[keep] != 0).any() else None
 
         super().__init__(options=options)
 
@@ -455,7 +489,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         stored = data.metadata.get("declustering")
         likelihood.initialize(
             y[keep], weights=None if stored is None
-            else _np.asarray(stored.values, dtype=float).ravel()[keep])
+            else _np.asarray(stored.values, dtype=float).ravel()[keep],
+            **({} if censored is None else {"censoring": censored[:, None]}))
 
         self.training_log = []
         self.optimizer = _tf.keras.optimizers.Adam(
@@ -469,6 +504,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         self._n_data = int(keep.sum())
         self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
         self._y = _tf.constant(y[keep], _tf.float64)
+        if censored is not None:
+            self._codes = _tf.constant(censored, _tf.float64)
+            self._exact = _tf.constant(censored == 0)
         self._build_neighbourhoods(search)
         self._build_sites()
 
@@ -502,6 +540,13 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise NotImplementedError(
                 "a second layer does not take a search ellipsoid: the "
                 "parent's sites are the nearest of the child's frame")
+        held = data.variables[names[parent]].get_measurements()[1][:, 0] == 1
+        if (held & (_models._censoring_codes(
+                data.variables[names[parent]])[:, 0] != 0)).any():
+            raise NotImplementedError(
+                "the parent of a second layer takes no censored data: its "
+                "sites are its data over the noise, and a censored datum's "
+                "is fitted")
         parent_model = SiteVGP(
             data, {names[parent]: likelihoods[parent]},
             latent_network=leaves[parent], options=options,
@@ -597,6 +642,7 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "a model of several variables is trained by `train_full` "
                 "(or `train_sites` for the sites); each variable's own "
                 "model is in `models`")
+        self._refuse_censored("train")
         return super().train(*args, **kwargs)
 
     def log_likelihood(self, *args, **kwargs):
@@ -604,7 +650,18 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise NotImplementedError(
                 "a model of several variables has no single log "
                 "likelihood to evaluate: ask each of `models`")
+        self._refuse_censored("log_likelihood")
         return super().log_likelihood(*args, **kwargs)
+
+    def _refuse_censored(self, name):
+        """The nearest-neighbour likelihood reads every datum as a value,
+        which a censored one is not: `train_full` fits a model that has
+        censored data."""
+        if self._codes is not None:
+            raise NotImplementedError(
+                "%s reads every datum as a value, and a censored datum is a "
+                "limit: a model with censored data is trained by "
+                "`train_full`" % name)
 
     def _joint_objective(self, free):
         """The training objective of a model of several variables over the
@@ -778,7 +835,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
     def _has_sites(self):
         if self.models is not None:
             return any(m._has_sites for m in self.models)
-        return type(self.likelihoods[0]) is not _lk.Gaussian
+        return type(self.likelihoods[0]) is not _lk.Gaussian \
+            or self._codes is not None
 
     @property
     def _deep(self):
@@ -825,6 +883,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             return
         shape = [self._n_data, self._n_lat] if self._multi \
             else [self._n_data]
+        # the data whose sites `train_sites` moves: all, or the censored
+        self._swept = _np.arange(self._n_data) if self._codes is None \
+            else _np.flatnonzero(self._codes.numpy() != 0)
         self._lam = _tf.Variable(_tf.zeros(shape, _tf.float64),
                                  trainable=False)
         self._eta = _tf.Variable(_tf.zeros(shape, _tf.float64),
@@ -884,9 +945,23 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 member._lam.shape))
             first += size
 
+    def _exact_sites(self, lam, eta):
+        """`lam` and `eta` `[n_data]` with the exact data's sites put in:
+        precision one over the noise and natural mean the value on the
+        latent scale over it, at the parameters now (a Gaussian datum's own
+        likelihood). Unchanged where no datum is censored."""
+        if self._codes is None:
+            return lam, eta
+        self.warping.refresh()
+        noise = self._noise()
+        value = self.warping.forward(self._y)[0][:, 0]
+        return (_tf.where(self._exact, 1.0 / noise, lam),
+                _tf.where(self._exact, value / noise, eta))
+
     def sites(self):
         """
-        The sites of a likelihood that is not Gaussian.
+        The sites of a likelihood that is not Gaussian, and of a Gaussian
+        one's censored data.
 
         A site stands for a datum's likelihood in the posterior of the
         latent variable; `train_sites` fits them, `refit_sites` starts them
@@ -899,8 +974,12 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             variable, a column for each category), the precision `lambda`
             and the natural mean `eta` of each datum's site, in the order of
             the data that have a value; the pseudo-observation of a datum is
-            `eta / lambda`, of noise `1 / lambda`. With several variables, a
-            dictionary from each variable that has sites to its pair.
+            `eta / lambda`, of noise `1 / lambda`. A Gaussian variable's
+            exact data are Gaussian data: their precision is one over the
+            noise and their natural mean the value on the latent scale over
+            it, at the parameters now, and only the censored data's are
+            fitted. With several variables, a dictionary from each variable
+            that has sites to its pair.
 
         Raises
         ------
@@ -911,7 +990,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise ValueError("a Gaussian likelihood has no sites")
         if self.models is not None:
             return {m.variable: m.sites() for m in self._sited()}
-        return self._lam.numpy(), self._eta.numpy()
+        lam, eta = self._exact_sites(self._lam, self._eta)
+        return lam.numpy(), eta.numpy()
 
     def _refresh_site_neighbours(self):
         """Find each datum's `n_near` nearest data, itself first, in the
@@ -1039,6 +1119,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         `lam` and `eta` `[n_data]` if given. An indicator's, `[b, n_lat]`:
         each latent from its own sites, `lam` and `eta` `[n_data, n_lat]`;
         the neighbours and the kernel are the latents' one."""
+        if lam is None and eta is None:
+            lam, eta = self._exact_sites(self._lam, self._eta)
         lam = self._lam if lam is None else lam
         eta = self._eta if eta is None else eta
         near = _tf.gather(self._near_sites, rows)
@@ -1070,6 +1152,11 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             self.options.jitter, self._signed)
         return mean[:, 0], _tf.maximum(var[:, 0], 1e-12)
 
+    def _codes_at(self, rows):
+        """The censoring codes of the data `rows`, or None where no datum is
+        censored."""
+        return None if self._codes is None else _tf.gather(self._codes, rows)
+
     @_tf.function
     def _site_proposal(self, rows, damping=_DAMPING):
         """The sites of the data `rows` after one damped step (`damping`),
@@ -1080,7 +1167,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 self.likelihoods[0], _tf.gather(self._y, rows), mean, var)
         else:
             g, dv = _sites.site_targets(
-                self.likelihoods[0], _tf.gather(self._y, rows), mean, var)
+                self.likelihoods[0], _tf.gather(self._y, rows), mean, var,
+                self._codes_at(rows))
         return _sites.site_step(
             _tf.gather(self._lam, rows), _tf.gather(self._eta, rows), mean,
             g, dv, damping, self._signed, self._multi)
@@ -1163,8 +1251,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         Raises
         ------
         ValueError
-            For a Gaussian likelihood, which has no sites; for a
-            `batch_size` below 1.
+            For a Gaussian likelihood with no censored data, which has no
+            sites; for a `batch_size` below 1.
 
         Returns
         -------
@@ -1185,7 +1273,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise ValueError("batch_size must be at least 1, got %r"
                              % (batch_size,))
         self._refresh_site_neighbours()
-        n_data = self._n_data
+        # the sites that move: every datum's, or the censored data's
+        swept = self._swept
+        n_data = len(swept)
         clips = self.site_clips
         if self._multi:
             return self._indicator_sites(int(max_sweeps), batch_size,
@@ -1193,13 +1283,14 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         for sweep in range(int(max_sweeps)):
             lam0, eta0 = self._lam.numpy(), self._eta.numpy()
             if batch_size is None or batch_size >= n_data:
-                lam, eta = self._proposals(_np.arange(n_data))
-                self._lam.assign(lam)
-                self._eta.assign(eta)
+                lam, eta = self._proposals(swept)
+                index = _tf.constant(swept, _tf.int64)
+                self._lam.scatter_update(_tf.IndexedSlices(lam, index))
+                self._eta.scatter_update(_tf.IndexedSlices(eta, index))
             else:
                 rng = _np.random.Generator(_np.random.Philox(
                     [self.options.seed, 5, len(self.site_log)]))
-                order = rng.permutation(n_data)
+                order = swept[rng.permutation(n_data)]
                 for first in range(0, n_data, int(batch_size)):
                     rows = order[first:first + int(batch_size)]
                     lam, eta = self._proposals(rows)
@@ -1375,7 +1466,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             own.add(id(self.leaves[0].parameters["ranges"]))
         else:
             own = {id(p) for p in self.leaves[0].all_parameters}
-        if type(self.likelihoods[0]) is _lk.Bernoulli:
+        if type(self.likelihoods[0]) is _lk.Bernoulli \
+                or self._codes is not None:
             own |= {id(p) for p in self.likelihoods[0].all_parameters}
         return [p for p in self._all_parameters
                 if id(p) in own and not p.fixed]
@@ -1390,7 +1482,7 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         the shift: `lambda r^2` and `r (eta + lambda c0) - lambda r^2 c`.
         Any other likelihood has the sites as they are."""
         if self._fitted_at is None:
-            return self._lam, self._eta
+            return self._exact_sites(self._lam, self._eta)
         slope0, shift0 = self._fitted_at[0], self._fitted_at[1]
         slope = self.likelihoods[0].parameters["slope"].get_value()
         shift = self.likelihoods[0].parameters["shift"].get_value()
@@ -1444,7 +1536,7 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 lam_rows = _tf.gather(lam, rows)
                 local = _sites.expected_log_lik(
                     self.likelihoods[0], _tf.gather(self._y, rows), mean,
-                    var) + _tf.reduce_sum(
+                    var, self._codes_at(rows)) + _tf.reduce_sum(
                         0.5 * _tf.math.log(2.0 * _np.pi / lam_rows)
                         + 0.5 * lam_rows
                         * ((_tf.gather(z, rows) - mean) ** 2 + var))
@@ -1680,7 +1772,9 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
         (`train_sites`) and an M-step. The M-step moves the kernel's, the
         transform's and the ranges' parameters (and a Bernoulli
         likelihood's, `shift` and `slope`, the field having variance one so
-        that `slope` is the sill's square root) to maximise rule S: the
+        that `slope` is the sill's square root; a Gaussian likelihood with
+        censored data, its noise and warping, the exact data held as the
+        Gaussian data they are) to maximise rule S: the
         nearest-neighbour log density, in the ordering above, of the
         pseudo-observations `eta / lambda` of noise `1 / lambda`, plus the
         local terms `ell_i(m_i, v_i) + log(2 pi / lambda_i) / 2 +
@@ -1762,8 +1856,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             self._parent_tree = _spatial.cKDTree(
                 self.parent_model._transform(self.parent_model._x).numpy())
         # the sites, in the place of the values: `_tile_answers` reads them
-        return (_tf.stack([self._lam, self._eta], axis=-1), None,
-                self._field_variance())
+        return (_tf.stack(self._exact_sites(self._lam, self._eta), axis=-1),
+                None, self._field_variance())
 
     def _tile_answers(self, x_data, safe, present, x_rows, n_here, n_rows,
                       n_sub, valid, n_sim, dim, y_data, noise, variance,

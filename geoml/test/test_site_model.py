@@ -499,8 +499,11 @@ def test_censored_data_are_left_out_with_a_warning():
         pd.DataFrame({"X": data.coordinates[:, 0], "Y": data.coordinates[:, 1],
                       "V": values}), ["X", "Y"])
     cens.add_continuous_variable("V", values, censoring=censoring)
+    # a likelihood with no term for a limit leaves them out; the Gaussian
+    # one gives each a site of its own (`test_site_censored`)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        site = _build(data=cens)
+        site = _build(data=cens, likelihood=lk.Laplace())
     assert any("6 censored" in str(w.message) for w in caught)
     assert site._n_data == 54
+    assert _build(data=cens)._n_data == 60
