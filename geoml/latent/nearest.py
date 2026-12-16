@@ -37,6 +37,16 @@ batch:
 The prior draw comes from random Fourier features whose frequencies are
 placed by `lattice_frequencies` and evaluated by `lattice_features`.
 
+A neighbourhood's data can be of three kinds. Plain data are values of the
+field at a point. `Slopes` are derivatives of the field along a direction
+(a structural datum: a dip, a normal), whose covariances with the values
+and with each other are the kernel's derivatives. `Supports` are averages
+of the field over a few support points, each a ball of its own variance,
+whose covariances are the expected kernel's (`docs/support.md`). The
+functions below take the kind of the neighbourhood's data, and of the rows,
+as `kinds_near` and `kinds_rows`; left out, every datum is a plain value and
+nothing changes.
+
 Conventions: coordinates arrive already transformed and divided by the
 ranges, so distances are in ranges and `kernel.kernelize` applies
 directly; the field has variance `variance`; `noise` is a variance. An
@@ -58,13 +68,29 @@ Machine Learning Research* 22(105), 1-47.
 
 __all__ = ["local_moments", "local_draws", "tile_moments", "tile_draws",
            "conditional_log_density", "mixed_moments", "mixed_draws",
-           "mixed_log_density",
+           "mixed_log_density", "Slopes", "Supports",
            "lattice_frequencies", "lattice_features",
-           "lattice_features_d1"]
+           "lattice_features_d1", "lattice_features_support"]
+
+import collections as _collections
 
 import numpy as _np
 import tensorflow as _tf
 from scipy import stats as _stats
+
+import geoml.kernels as _kr
+import geoml.latent.network as _network
+
+# the data of a neighbourhood that are not plain values (`_cov`): `tangent`
+# `[b, n, d]` the direction of each datum carried through the coordinates'
+# transform (so its length is in ranges, and zero for a value) and `flag`
+# `[b, n]` 1 for a slope and 0 for a value; and `points` `[b, n, m, d]` the
+# support points in ranges, `variance` `[b, n, m, d]` each one's ball in
+# squared ranges along each coordinate, `weights` `[b, n, m]` summing to one
+# over the points of a datum
+Slopes = _collections.namedtuple("Slopes", ["tangent", "flag"])
+Supports = _collections.namedtuple("Supports",
+                                   ["points", "variance", "weights"])
 
 # the golden ratio's fractional part and the plastic number: the steps of
 # the lattices over a circle's angle and over a sphere
@@ -86,19 +112,98 @@ def _distance(x, y):
     return _tf.where(square > 1e-30, _tf.sqrt(safe), _tf.zeros_like(square))
 
 
-def _factor(kernel, x_near, noise_near, present, variance, jitter):
+def _slope_covariance(kernel, x, y, kx, ky):
+    """The unit-variance covariance `[..., n, m]` between data that are
+    values or slopes (`Slopes`; None is values): with `K = f(r)`, `r` the
+    distance, `phi = f'(r) / r` and `psi = (f''(r) - phi) / r ** 2`, `a`
+    the slope of `y` along its direction times `x - y`, `b` that of `x`,
+    `c` the product of the two directions,
+
+        value-value  f,        value-slope  -phi a,
+        slope-value  phi b,    slope-slope  -(psi a b + phi c),
+
+    the same expressions `kernels.Covariance` writes for its own
+    derivatives, here on stacks of neighbourhoods. `phi` and `psi` have
+    removable singularities at the origin, where `phi` is `f''(0)` and the
+    terms that carry `psi` vanish."""
+    if kx is None:
+        kx = Slopes(_tf.zeros_like(x), _tf.zeros_like(x[..., 0]))
+    if ky is None:
+        ky = Slopes(_tf.zeros_like(y), _tf.zeros_like(y[..., 0]))
+    h = x[..., :, None, :] - y[..., None, :, :]
+    r = _distance(x, y)
+    first, second = _kr._kernel_derivatives(kernel, r)
+    apart = r > 0.0
+    safe = _tf.where(apart, r, _tf.ones_like(r))
+    phi = _tf.where(apart, first / safe, second)
+    psi = _tf.where(apart, (second - phi) / safe ** 2, _tf.zeros_like(r))
+    a = _tf.einsum("...nmd,...md->...nm", h, ky.tangent)
+    b = _tf.einsum("...nmd,...nd->...nm", h, kx.tangent)
+    c = _tf.einsum("...nd,...md->...nm", kx.tangent, ky.tangent)
+    value_x = 1.0 - kx.flag[..., :, None]
+    value_y = 1.0 - ky.flag[..., None, :]
+    return (value_x * value_y * kernel.kernelize(r) - value_x * phi * a
+            + value_y * phi * b - psi * a * b - phi * c)
+
+
+def _support_covariance(kernel, x, y, kx, ky):
+    """The unit-variance covariance `[..., n, m]` between data that are
+    averages over support points (`Supports`; None is a point): the
+    weighted sum over the two data's points of the expected kernel
+    (`latent.network._expected_kernel`) of balls of the points' variances,
+    the variance of the difference being the two balls' sum, as `BasicGP`
+    reads a support's covariance with itself and with other rows."""
+    def as_support(z, k):
+        if k is not None:
+            return k
+        return Supports(z[..., :, None, :], _tf.zeros_like(z[..., :, None, :]),
+                        _tf.ones_like(z[..., :, None, 0]))
+    kx, ky = as_support(x, kx), as_support(y, ky)
+    n, m = kx.points.shape[-3], ky.points.shape[-3]
+    p, q = kx.points.shape[-2], ky.points.shape[-2]
+
+    def flat(a):
+        return _tf.reshape(a, _tf.concat([_tf.shape(a)[:-3], [-1, a.shape[-1]]],
+                                         axis=0))
+    full = _network._expected_kernel(
+        kernel, _tf.ones([kx.points.shape[-1]], _tf.float64),
+        flat(kx.points), flat(kx.variance), flat(ky.points),
+        flat(ky.variance))
+    full = _tf.reshape(full, _tf.concat(
+        [_tf.shape(full)[:-2], [n, p, m, q]], axis=0))
+    return _tf.einsum("...npmq,...np,...mq->...nm", full, kx.weights,
+                      ky.weights)
+
+
+def _cov(kernel, x, y, kx=None, ky=None):
+    """The unit-variance covariance `[..., n, m]` between the data `x`
+    `[..., n, d]` and `y` `[..., m, d]` of the kinds `kx` and `ky` (see the
+    module's note): the kernel at the distance for plain data."""
+    if kx is None and ky is None:
+        return kernel.kernelize(_distance(x, y))
+    if isinstance(kx, Supports) or isinstance(ky, Supports):
+        return _support_covariance(kernel, x, y, kx, ky)
+    return _slope_covariance(kernel, x, y, kx, ky)
+
+
+def _factor(kernel, x_near, noise_near, present, variance, jitter,
+            kinds_near=None):
     """The Cholesky factor `[b, n, n]` of each neighbourhood's covariance,
     noise included; an empty place is a unit diagonal entry tied to
-    nothing."""
+    nothing. The jitter is a share of each datum's own variance, which is
+    not `variance` for a slope."""
     both = _tf.cast(present[:, :, None] & present[:, None, :], _tf.float64)
-    cov = variance * kernel.kernelize(_distance(x_near, x_near)) * both
+    cov = variance * _cov(kernel, x_near, x_near, kinds_near, kinds_near) \
+        * both
     there = _tf.cast(present, _tf.float64)
-    diagonal = there * (noise_near + jitter * variance) + (1.0 - there)
+    scale = variance if kinds_near is None \
+        else _tf.linalg.diag_part(cov)
+    diagonal = there * (noise_near + jitter * scale) + (1.0 - there)
     return _tf.linalg.cholesky(cov + _tf.linalg.diag(diagonal))
 
 
 def tile_moments(kernel, x_near, y_near, noise_near, present, x_rows,
-                 variance=1.0, jitter=1e-9):
+                 variance=1.0, jitter=1e-9, kinds_near=None, kinds_rows=None):
     """
     The mean and variance of the field at each of a tile's rows, given the
     tile's one neighbourhood: one factorization for all of them.
@@ -120,35 +225,44 @@ def tile_moments(kernel, x_near, y_near, noise_near, present, x_rows,
     variance
         The field's variance.
     jitter
-        Added to the diagonal, as a share of `variance`.
+        Added to the diagonal, as a share of each datum's own variance.
+    kinds_near, kinds_rows
+        The kinds of the neighbouring data and of the rows (`Slopes` or
+        `Supports`), None where they are plain values. A slope's or a
+        support's `y` and `noise` are its own measurement's.
 
     Returns
     -------
     mean, variance, weights
         `[b, m]`, `[b, m]` and `[b, m, n]`. The variance is the field's,
-        without noise, and is never above `variance`: a datum left out can
-        only raise it. The weights are what `tile_draws` takes.
+        without noise, and is never above the rows' own (`variance`, for a
+        value): a datum left out can only raise it. The weights are what
+        `tile_draws` takes.
     """
-    chol = _factor(kernel, x_near, noise_near, present, variance, jitter)
+    chol = _factor(kernel, x_near, noise_near, present, variance, jitter,
+                   kinds_near)
     there = _tf.cast(present, _tf.float64)
-    cross = variance * kernel.kernelize(_distance(x_rows, x_near)) \
+    cross = variance * _cov(kernel, x_rows, x_near, kinds_rows, kinds_near) \
         * there[:, None, :]
     weights = _tf.linalg.matrix_transpose(_tf.linalg.cholesky_solve(
         chol, _tf.linalg.matrix_transpose(cross)))
     mean = _tf.einsum("bmn,bn->bm", weights, y_near * there)
-    var = _tf.maximum(variance - _tf.reduce_sum(weights * cross, axis=2), 0.0)
+    prior = variance if kinds_rows is None else variance * _tf.linalg.diag_part(
+        _cov(kernel, x_rows, x_rows, kinds_rows, kinds_rows))
+    var = _tf.maximum(prior - _tf.reduce_sum(weights * cross, axis=2), 0.0)
     return mean, var, weights
 
 
 def local_moments(kernel, x_near, y_near, noise_near, present, x_rows,
-                  variance=1.0, jitter=1e-9):
+                  variance=1.0, jitter=1e-9, kinds_near=None, kinds_rows=None):
     """
     `tile_moments` with one row to a neighbourhood: `x_rows` is `[b, d]`
-    and the three results are `[b]`, `[b]` and `[b, n]`.
+    and the three results are `[b]`, `[b]` and `[b, n]`; the row's kind,
+    where it has one, is shaped for one row (`[b, 1, ...]`).
     """
     mean, var, weights = tile_moments(
         kernel, x_near, y_near, noise_near, present, x_rows[:, None, :],
-        variance, jitter)
+        variance, jitter, kinds_near, kinds_rows)
     return mean[:, 0], var[:, 0], weights[:, 0]
 
 
@@ -202,7 +316,7 @@ def local_draws(weights, y_near, noise_near, present, prior_rows,
 
 def conditional_log_density(kernel, x_near, y_near, noise_near, present,
                             x_rows, y_rows, noise_rows, variance=1.0,
-                            jitter=1e-9):
+                            jitter=1e-9, kinds_near=None, kinds_rows=None):
     """
     `log p(y_row | y_near)` for each row: one term of a nearest-neighbour
     likelihood.
@@ -213,7 +327,8 @@ def conditional_log_density(kernel, x_near, y_near, noise_near, present,
 
     Parameters
     ----------
-    kernel, x_near, y_near, noise_near, present, x_rows, variance, jitter
+    kernel, x_near, y_near, noise_near, present, x_rows, variance, jitter,
+    kinds_near, kinds_rows
         As in `local_moments`.
     y_rows
         `[b]`, the values at the rows.
@@ -225,7 +340,8 @@ def conditional_log_density(kernel, x_near, y_near, noise_near, present,
     `[b]` log densities.
     """
     mean, var, _ = local_moments(kernel, x_near, y_near, noise_near,
-                                 present, x_rows, variance, jitter)
+                                 present, x_rows, variance, jitter,
+                                 kinds_near, kinds_rows)
     total = var + noise_rows
     return -0.5 * ((y_rows - mean) ** 2 / total + _tf.math.log(total)
                    + _np.log(2.0 * _np.pi))
@@ -523,6 +639,46 @@ def lattice_features(points, frequencies, amplitudes, constant=0.0):
     if constant:
         columns.append(_tf.sqrt(_tf.cast(constant, _tf.float64))
                        * _tf.ones_like(phase[..., :1]))
+    return _tf.concat(columns, axis=-1)
+
+
+def lattice_features_support(points, variance, weights, frequencies,
+                             amplitudes, constant=0.0):
+    """
+    The features of a support's average of the field: the weighted sum over
+    its points of the features of a point that is a ball, which is the
+    features at the point times `exp(-w' V w / 2)` for a frequency `w` and
+    the ball's variance `V` along each coordinate (the expectation of a
+    cosine and of a sine over a Gaussian). A product of two supports'
+    features is then the weighted sum of the expected kernel over their
+    points, with the two balls' variances added, which is `Supports`'
+    covariance.
+
+    Parameters
+    ----------
+    points, variance
+        `[m, p, d]`, the support points and their balls, in ranges.
+    weights
+        `[m, p]`.
+    frequencies, amplitudes, constant
+        As in `lattice_features`.
+
+    Returns
+    -------
+    `[m, 2 count]`, or one column more where the kernel has a `constant`
+    part.
+    """
+    frequencies = _tf.convert_to_tensor(frequencies, _tf.float64)
+    scale = _tf.sqrt(_tf.convert_to_tensor(amplitudes, _tf.float64))
+    phase = _tf.einsum("mpd,kd->mpk", points, frequencies)
+    decay = _tf.exp(-0.5 * _tf.einsum("mpd,kd->mpk", variance,
+                                      frequencies ** 2))
+    w = weights[:, :, None] * decay
+    columns = [scale * _tf.reduce_sum(w * _tf.cos(phase), axis=1),
+               scale * _tf.reduce_sum(w * _tf.sin(phase), axis=1)]
+    if constant:
+        columns.append(_tf.sqrt(_tf.cast(constant, _tf.float64))
+                       * _tf.reduce_sum(weights, axis=1, keepdims=True))
     return _tf.concat(columns, axis=-1)
 
 

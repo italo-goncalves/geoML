@@ -1062,6 +1062,12 @@ approximation in blocks. The assessment:
   (a learned mixing of `SiteGP` latents) for Gaussian variables, cokriging in a
   moving neighbourhood, equal to the dense model with every row in the
   neighbourhood (`docs/subset-conditioning.md`, "Correlated variables").
+  Step V4f built on 2026-12-16, same branch: directional data and data that
+  average the field over a support in `NearestGP`, both exact (equal to `GP`,
+  and to a dense NumPy posterior of the expected kernel, with every datum in
+  the neighbourhood), with the Vecchia likelihood, prediction and
+  realizations; censored data and uncertain inputs written down, not built
+  (`docs/subset-conditioning.md`, "Data kinds (V4f)").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; non-Gaussian correlated
   variables, the
@@ -1071,7 +1077,9 @@ approximation in blocks. The assessment:
   categorical variable (the entry's "model change"
   for `VGPNetwork`, option B of the record; step V4 of the plan, on
   `SiteVGP`, which does not touch `VGPNetwork`); deeper networks than two layers, a second layer with
-  realizations, tiles or a non-`Bernoulli` child; sample support; the Gaussian kernel in
+  realizations, tiles or a non-`Bernoulli` child; directional data, sample
+  support, censored data and uncertain inputs in `SiteVGP` (the first two are
+  built in `NearestGP`); the Gaussian kernel in
   one layer, which a neighbourhood does not serve (0.35 sd of error at 64 neighbours); the
   one-block-at-a-time conditioning proposed above, which the nearest-data
   rule replaces and which was not built.
@@ -3817,7 +3825,8 @@ Not fixed, seen on the way:
 - `GP` with directional data does not warp the values (`refresh` leaves the
   `warping.forward` out) yet `predict` takes the realizations and
   `prediction` back through the warping, so directional data want
-  `warping.Identity`; as before.
+  `warping.Identity`; as before. `NearestGP(directional_data=)` takes it as
+  a rule: the warping is `Identity` or left out, and any other is refused.
 - `GPEnsemble.predict` fails with a `KeyError: 'average_sim'` (it combines
   the members' moments only, and the variable's `update` wants the
   prediction), before and after; it also forwards the variable's cut-offs

@@ -311,7 +311,8 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
             raise ValueError("n_near_predict must be an integer of at least "
                              "1, got %r" % (n_near_predict,))
         if directional_data is not None:
-            raise ValueError("SiteVGP does not take directional data")
+            raise ValueError("SiteVGP does not take directional data; "
+                             "NearestGP does (a Gaussian likelihood)")
 
         # `variables={"V": lik}` names the likelihood beside its variable,
         # as `VGPNetwork` accepts

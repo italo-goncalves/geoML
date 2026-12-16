@@ -364,6 +364,35 @@ independent `SiteVGP` variables at identity weights; other likelihoods raise
 identical to the last bit (the shared `predict` code was factored, no result
 changed; save and open as before). Design record
 `docs/subset-conditioning.md`, "Correlated variables".
+* **`NearestGP` reads directional data and data with a support, step V4f.**
+`NearestGP(directional_data=)` (the last constructor argument) takes a
+`DirectionalData` as `GP` does: each datum the slope of the field along its
+direction, with the kernel's own derivatives for its covariances (the
+values and slopes are one list, a neighbourhood the `n_near` nearest of both
+kinds, a slope has no noise), in the Vecchia likelihood, in prediction and in
+realizations (the prior draw's slope from the derivative of its cosine-sine
+features, as `GP`'s). The values are read in the field's units as `GP` reads
+them, so the warping must be `Identity` or left out; `Exponential` and
+`Spherical`, whose field has no derivative, are refused. A `PointData` that
+carries a support (`set_support`) is now read as one: each datum the average
+of the field over its support points, each a ball of its own variance, with
+the covariances of the network's expected kernel (`BasicGP`'s own reading;
+the Matern kernels through its fitted mixture), the noise the one of every
+datum, and realizations that average the prior draw over the same points.
+**A model on data that carry a support changes**: it used to read them as
+points without a word. Directional data and a support together, a support
+under `Spherical` or `Cubic`, and a `predict` onto a support set are refused
+with a `ValueError`; `SiteVGP` still refuses directional data and a support.
+With every datum in the neighbourhood the model equals `GP` (directional
+data: log likelihood 9e-11, fields 3e-14, realizations draw for draw) and a
+dense NumPy posterior (support: 4e-11, 3e-13); every earlier array of
+`NearestGP`, `GP`, `SiteVGP` and `CoregionalGP` without these kinds is
+bit-identical. New internal `latent.nearest.Slopes`, `Supports` and
+`lattice_features_support`; gates in
+`docs/benchmarks/nearest_data_kinds_gates.py`. Censored data and uncertain
+inputs are not built (what each needs is in `docs/subset-conditioning.md`,
+"Data kinds (V4f)"). A support's likelihood costs memory as the square of
+its points per datum: give `batch_size` to `train`.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

@@ -1,0 +1,54 @@
+nearest_data_kinds_gates.py, 2026-12-16 06:29
+(a) directional data: NearestGP with every datum in the neighbourhood against GP
+    2D Matern52 N=70+12: |dll| 4.68e-11  fields 2.01e-14  realizations 0.00e+00
+    2D Matern32 N=70+12: |dll| 3.97e-11  fields 2.74e-14  realizations 0.00e+00
+    2D Gaussian N=70+12: |dll| 6.67e-11  fields 1.73e-14  realizations 0.00e+00
+    3D Matern52 N=70+12: |dll| 6.90e-11  fields 8.10e-15  realizations 0.00e+00
+    3D Matern32 N=70+12: |dll| 5.74e-11  fields 8.55e-15  realizations 0.00e+00
+    3D Gaussian N=70+12: |dll| 8.96e-11  fields 9.66e-15  realizations 0.00e+00
+    worst: ll 8.96e-11 (1e-8)  fields 2.74e-14 (1e-6)  realizations 0.00e+00 (1e-6)  -> PASS
+    (7 s)
+(b) data with a support: NearestGP with every datum in the neighbourhood against a dense NumPy reference (GP has no support)
+    2D Gaussian extent 0: |dll| 3.50e-11  mean/variance 2.21e-13
+    2D Gaussian extent 100: |dll| 3.29e-11  mean/variance 2.43e-13
+    2D Matern32 extent 0: |dll| 2.42e-11  mean/variance 2.15e-13
+    2D Matern32 extent 100: |dll| 2.40e-11  mean/variance 2.85e-13
+    2D Matern52 extent 0: |dll| 2.80e-11  mean/variance 2.13e-13
+    2D Matern52 extent 100: |dll| 2.72e-11  mean/variance 2.81e-13
+    3D Gaussian extent 0: |dll| 4.18e-11  mean/variance 1.39e-13
+    3D Gaussian extent 100: |dll| 4.01e-11  mean/variance 1.54e-13
+    3D Matern32 extent 0: |dll| 2.91e-11  mean/variance 1.20e-13
+    3D Matern32 extent 100: |dll| 2.96e-11  mean/variance 1.28e-13
+    3D Matern52 extent 0: |dll| 3.39e-11  mean/variance 1.14e-13
+    3D Matern52 extent 100: |dll| 3.34e-11  mean/variance 1.22e-13
+    worst: ll 4.18e-11 (1e-8)  fields 2.85e-13 (1e-6)  -> PASS
+    (6 s)
+(c) accuracy of the neighbourhood with directional data (N = 1000 values + 200 slopes, 3-D)
+    the draw: Matern52, range 50, amplitude 1, noise 0.04; dense ML on N=1000+200 (117 evaluations, 21 s): range 59.33  amplitude 0.926  noise 0.045
+    n_near 32: sd RMS difference / mean sd 0.0131 (limit 0.10)  variance ratio mean 1.0188  range [1.000, 1.112] (band (0.9, 1.15))  mean RMS / sd 0.1396  Vecchia ll -290.20 (exact -288.50)  -> PASS
+    n_near 64: sd RMS difference / mean sd 0.0028 (limit 0.05)  variance ratio mean 1.0039  range [1.000, 1.026] (band (0.95, 1.1))  mean RMS / sd 0.0614  Vecchia ll -287.19 (exact -288.50)  -> PASS
+    (24 s)
+(d) realizations: 2000 draws
+    values and slopes (2-D): mean |z| max 3.08 (4.0)  variance ratio [0.897, 1.072] (0.88-1.12) -> PASS
+    slope of 200 draws at the 14 slope data (central difference, h = 0.01 range): max |draw - datum| 4.13e-04 (2e-3), spread of the draws 1.25e-04 -> PASS
+    slope of 2000 draws at 8 places with no datum, against the posterior's (finite difference of h = 0.01 range, whose bias is O(h^2)): mean |z| max 2.42 (4.0)  variance ratio [0.932, 1.060] (0.85-1.15) -> PASS
+    data with a support, balls of variance 100 (2-D): mean |z| max 2.61 (4.0)  variance ratio [0.927, 1.066] (0.88-1.12) -> PASS
+    support, 8 data, smallest eigenvalue of Kbar 1.9e-02, 1000 draws, average over the 4 points against the datum: max |gap| 3.85e-03, in units of the noise sd 1e-03: spread 1.004, mean over the draws |z| max 1.70
+        well conditioned: the average is the datum (spread 0.85-1.15, |z| < 4.0) -> PASS
+    support, 8 data, smallest eigenvalue of Kbar 1.9e-02, 1000 draws, average over the 4 points against the posterior mean of the average: max |gap| 3.86e-03, in units of the noise sd 1e-03: spread 1.004, mean over the draws |z| max 1.63
+        the average is the posterior's mean of it (spread 0.85-1.15, |z| < 4.0) -> PASS
+    support, 40 data, smallest eigenvalue of Kbar 1.4e-05, 1000 draws, average over the 4 points against the datum: max |gap| 1.20e-02, in units of the noise sd 1e-03: spread 2.554, mean over the draws |z| max 293.27
+    support, 40 data, smallest eigenvalue of Kbar 1.4e-05, 1000 draws, average over the 4 points against the posterior mean of the average: max |gap| 4.13e-03, in units of the noise sd 1e-03: spread 0.995, mean over the draws |z| max 2.60
+        the average is the posterior's mean of it (spread 0.85-1.15, |z| < 4.0) -> PASS
+    (1 s)
+(e) training recovers the dense maximum-likelihood parameters
+    n_near 32, 300 Adam steps (61 s): range 59.40 / 59.33 = 1.001  amplitude 0.926 / 0.926 = 1.000  noise 0.045 / 0.045 = 0.984  (limits 10%, 10%, 25%) -> PASS
+    (61 s)
+(f) the arrays of every model with none of these kinds against HEAD 6622cac
+    59 arrays; not bit-identical: none
+    (32 s)
+timing (CPU, one thread of the process's own pool; each figure the median of 3 repeats after one warm-up)
+    values only            N 1000: likelihood 0.009 s  predict 2000 rows 0.067 s  with 20 draws 0.142 s
+    values + 200 slopes    N 1200: likelihood 0.047 s  predict 2000 rows 0.211 s  with 20 draws 0.293 s
+    supports of 4 points   N 1000: likelihood 1.637 s  predict 2000 rows 5.026 s  with 20 draws 5.856 s
+RESULT (a) PASS  (b) PASS  (c) PASS  (d) PASS  (e) PASS  (f) PASS

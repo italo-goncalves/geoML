@@ -343,6 +343,15 @@ latents, which `Independent variables` do not), cokriging model (the rule, not
 the model), coregionalization node (it is a leaf of the tree, not a node
 that coregionalizes anything else)
 
+**Slope datum** (`NearestGP(directional_data=)`):
+A directional datum read as the derivative of the field along its direction
+(a dip's or a normal's), in the field's own units; the covariance of a
+value with it, and of two of them, are the kernel's derivatives, as `GP`
+writes them. In a neighbourhood it is one datum of the list, counted with
+the values, and has no noise. Step V4f of `docs/subset-conditioning.md`.
+_Avoid_: gradient datum (`GradientConstrainedInput`'s word for a field
+constrained to follow a direction), orientation datum
+
 **Neighbourhood**:
 The data a location conditions on, chosen by count and optionally limited
 by a search ellipsoid with a maximum per octant: the `n_near` data nearest
@@ -351,7 +360,9 @@ or, with a search ellipsoid, at most `n_near` of the nearest inside it, so
 that it may hold fewer or none. A prediction row has one among all the data
 (on a regular grid, the rows of a tile share one, of twice the data);
 a datum has one among the data before it in the ordering, which is what
-the training likelihood conditions on.
+the training likelihood conditions on. Slope data and data with a support
+(`NearestGP`) are data of the list like any other: the nearest `n_near` of
+all the kinds, found at each datum's reference location.
 _Avoid_: window, patch, subset (the research's word; the package says
 neighbourhood)
 

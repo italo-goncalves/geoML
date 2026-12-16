@@ -19,7 +19,8 @@ with `VGPNetwork`'s blended experts on Walker Lake and on synthetic drillholes
 of up to 226 000 data, and found nothing in the package to change; step
 V4d2 (the last subsection of that section) then checked whether the experts
 of that comparison were fairly set up and trained, and revised two of its
-readings.
+readings. Since 2026-12-16 (step V4f) `NearestGP` reads directional data
+and data that carry a support (section 3, "Data kinds (V4f)").
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -144,8 +145,9 @@ here.
     refused with a message, the moments work.
   - `interpolation=True` fixes the noise at 1e-6 and leaves it out of
     training, as `GP`'s does; it is the last constructor argument, so a
-    model saved before opens unchanged. Trend and directional data stay
-    out of `NearestGP`.
+    model saved before opens unchanged. A trend stays out of `NearestGP`;
+    directional data and a support are read since step V4f ("Data kinds
+    (V4f)").
 - `GP` as the reference (2026-12-14). `GP` keeps its class, arguments,
   parameters and one factorization, and writes what `NearestGP` writes,
   by the helpers they share in `models.py` (`_prior_draw`, `_prior_at`,
@@ -1592,7 +1594,11 @@ probit, V0b/d the other likelihoods of one component, V0g a second layer):
    data (22; left out now), uncertain inputs and `GaussianInput` (18, 9; a
    covariance of the input in the neighbourhood, close to what a second
    layer does), directional data (8; a gradient site, a derivative of the
-   kernel). V0 evidence: none.
+   kernel). V0 evidence: none. **Built in `NearestGP` (step V4f)**:
+   directional data and data on blocks (any support), exact, with a
+   Gaussian likelihood; censored data and uncertain inputs written down
+   with what each needs; `SiteVGP` takes none of them yet ("Data kinds
+   (V4f)").
 6. *The mixtures and the rest* (`GaussianMixture`, `LikelihoodMixture`,
    `Mixture`, `MultiStructureGP`, `UncertainInputGP`, `AdditiveGP`,
    `RadialTrend`, `ProductOfExperts`, 1 to 5 files each) and the single
@@ -2053,6 +2059,90 @@ of the warpings dropped each fail at least two of the tests of
 `test_site_coregional` (the first two ran against a dense reference built from
 the likelihoods' own parameters).
 
+## Data kinds (V4f)
+
+Built 2026-12-16 on `NearestGP`; gates in
+`docs/benchmarks/nearest_data_kinds_gates.py` (log beside it), tests in
+`geoml/test/test_nearest_kinds.py`. Thresholds were written in the script
+before the runs.
+
+**Directional data** (`NearestGP(directional_data=)`, the last argument).
+The values and the slopes are one list of items (values first), so a
+neighbourhood is the `n_near` nearest items of both kinds found by one
+search at each item's reference location. Per-kind counts were rejected:
+they need a second neighbours interface and, with dip data as sparse as in
+a structural model, the joint rule already takes the slopes that are near.
+A slope datum has no noise; its jitter is a share of its own prior variance
+(as `GP`). Covariances, with `phi = f'(r)/r`, `psi = (f'' - phi)/r^2`,
+`a = (x - y).t_y`, `b = t_x.(x - y)`, `c = t_x.t_y`: value-slope `-phi a`,
+slope-value `phi b`, slope-slope `-(psi a b + phi c)`
+(`latent/nearest.py::_slope_covariance`, kernel derivatives from
+`kernels._kernel_derivatives`; tangents pushed through the transform by
+`kernels._transform_jvp`, as `GP`). The values are not warped (`GP`'s rule):
+the warping is `Identity` or left out. Realizations: the prior draw at a
+slope is `sqrt(variance) * lattice_features_d1(...) @ weights`, the
+derivative of the cosine-sine pairs.
+
+**Data with a support.** Each datum is the weighted average of the field
+over its support points, each a ball. The convention is `VGPNetwork`'s:
+`latent/network.py::_expected_kernel` (line 1230) with unit range on the
+transformed coordinates; a ball's variance in transformed space is its
+extent times the squared Jacobian (`_input_jacobian_squared`, 3147), a pair's
+variance the sum (`BasicInput`, about 3066 to 3082 and 4197); the covariance
+of two data is `sum w_ip w_jq E[k]`. Matern and Exponential go through the
+fitted Gaussian-mixture tables (`_KERNEL_MIXTURES`, 906); `Spherical` and
+`Cubic` are refused (935). Rows predicted into are points; the noise is the
+single conflated noise. The Matern and Exponential support covariances are
+exact only to about 1e-5 (the mixture fit; against Gauss-Hermite quadrature
+the log likelihood differs by 1.5e-7, 2-D Matern52), as in the network.
+`GP` does not read a support, so gate (b) compares
+with a dense NumPy posterior that uses the same tables. Realizations average
+the prior draw over the same points (`lattice_features_support`, each
+frequency damped by `exp(-w'Vw/2)`). Cost: the expected kernel is
+`[batch, nM, nM, d]` per mixture component, so give `train(batch_size=)`
+about 1000 with supports. Data that carry a support were silently read as
+points before; this changed on purpose.
+
+**Gates** (CPU; thresholds in the script):
+
+| gate | result |
+|---|---|
+| (a) directional vs `GP`, every datum in the neighbourhood, 2-D and 3-D, three kernels | log likelihood 9e-11 at most (1e-8), fields 3e-14 (1e-6), realizations equal draw for draw |
+| (b) support vs dense NumPy, extents 0 and 100, 2-D and 3-D | 4.2e-11, 2.9e-13 |
+| (c) N = 1000 + 200 slopes, 3-D Matern52 | n_near 32: sd RMS 1.3% of the mean sd, variance ratio mean 1.019 (1.00 to 1.11); n_near 64: 0.28%, 1.004 (1.00 to 1.03) |
+| (d) 2000 draws, 2-D | mean |z| 3.08 (4.0), variance ratio 0.90 to 1.07; slope of draws at the slope data 4.1e-4 from the datum; support with variance 100: |z| 2.61, ratio 0.93 to 1.07 |
+| (e) training, n_near 32, 300 steps | range 1.001, amplitude 1.000, noise 0.984 of the dense maximum likelihood |
+| (f) 59 arrays of `NearestGP`, `GP`, `SiteVGP`, `CoregionalGP` | bit-identical to 6622cac |
+
+Timings (median of 3, N = 1000): likelihood 0.009 s for values, 0.047 s with
+200 slopes, 1.64 s with supports of 4 points; predict 2000 rows with 20
+draws 0.14, 0.29 and 5.9 s.
+
+Amendments, all made in the script's docstring: the first structural
+problem had a degenerate dense maximum (range 2421) and was replaced by a
+joint Matern52 draw before any result on the new one was seen; the support
+average of draws had a limit of 1e-3 that the draws' own noise (sd 1e-3,
+interpolating) exceeds: the first run gave 7.9e-3 and failed it. The
+average of a draw is the datum only where the data's averaged covariance
+has no eigenvalue comparable to or below the noise variance times the data's scale (8 data: spread 1.004 sd, passes); at 40
+data it is the posterior mean of the average, and the check is against that
+(spread 0.995).
+
+Mutation checks (tests): the sign of the value-slope covariance flipped
+(log likelihood gap 0.53, fields 0.13) and support averaging dropped on the
+data side (3.5, 0.44) both fail the comparison.
+
+**Not built.** *Censored data*: `_ContinuousLikelihood.log_lik` takes a
+censoring argument, but `SiteVGP.site_targets` does not pass it and a
+Gaussian `SiteVGP` has no sites; it needs a censored-Gaussian site
+(`E log Phi((c - f)/s)`) on the censored rows only, in `latent/sites.py`,
+with the codes passed through; stochastic EM (`train_sem`) is the other
+route. *Uncertain inputs*: the expected kernel over the inputs' law lives in
+the two-layer path; a neighbourhood would take the input covariances of its
+items. *`SiteVGP`*: directional data stay refused (it has per-datum sites
+and its own tile and prediction inputs); a support is not read there.
+`predict` onto a container with a support is still refused.
+
 ## 4. Where it attaches: A, built
 
 Three ways, in the order of how much they change; A was chosen and built.
@@ -2093,10 +2183,13 @@ scores or memory at equal time), then B's site machinery if it pays.
 - Block support and tiles in `GP`; `dispersion` without realizations.
 - A support set (`PointData.set_support`) in `NearestGP.predict`: refused with
   a `ValueError`; its weighted sub-points would need `VGPNetwork`'s
-  `_support_weights`.
+  `_support_weights`. (The *data* may carry a support since step V4f; the
+  rows predicted into may not.)
 - `_TILE_REACH` is one value from one 3-D case.
-- Deep networks, sample support, and a trend or
-  directional data in `NearestGP` (`GP` has them). `SiteVGP` has a second
+- Deep networks, and a trend in `NearestGP` (`GP` has one). Directional
+  data and a support are in `NearestGP` since step V4f but not in
+  `SiteVGP`; censored data and uncertain inputs are in neither ("Data kinds
+  (V4f)" says what each needs). `SiteVGP` has a second
   layer since step V3 (not done: realizations through the layers, tiles, a
   search, a non-`Bernoulli` child, a non-Gaussian parent, three layers, the
   parent's hyperparameters trained through the child, a site fixed point that

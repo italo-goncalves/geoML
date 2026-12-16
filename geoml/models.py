@@ -1256,6 +1256,84 @@ class GP(_GPModel):
             print("\n")
 
 
+class _DataKinds:
+    """
+    The data of a nearest-data model that are not plain values, in the
+    model's own units: directional data (slopes of the field), or data that
+    average the field over a support. A model holds one, beside its data
+    `x` `[n, d]` (every kind in one list of `n`, the values first). It
+    gathers the data of a neighbourhood in the transform's coordinates, in
+    the form `latent.nearest` takes them (`Slopes`, `Supports`).
+
+    Parameters
+    ----------
+    n
+        The number of data.
+    noisy
+        `[n]`, 1 for the data that carry the model's noise and 0 for those
+        that are read without it (a slope).
+    tangent
+        `[n, d]`, each datum's direction, zero for a value; or None.
+    offsets, extents, weights
+        `[n, m, d]`, `[n, m]` and `[n, m]`, the support of each datum as
+        `PointData.get_batched_support` gives it; or None.
+    """
+    def __init__(self, noisy, tangent=None, offsets=None, extents=None,
+                 weights=None):
+        self.noisy = _tf.constant(noisy, _tf.float64)
+        self.slopes = tangent is not None
+        if self.slopes:
+            self.tangent = _tf.constant(tangent, _tf.float64)
+        else:
+            self.offsets = _tf.constant(offsets, _tf.float64)
+            self.extents = _tf.constant(extents, _tf.float64)
+            self.weights = _tf.constant(weights, _tf.float64)
+
+    @staticmethod
+    def _ball(transform, points, extent):
+        """A ball of variance `extent` `[b]` at `points` `[b, d]`, carried
+        through the transform as the diagonal of `J diag(var) J^T`, as
+        `BasicInput` does (`latent.network._input_jacobian_squared`): the
+        Jacobian is read off one probe point where the transform is affine."""
+        if transform.linear:
+            squares = _latent.network._input_jacobian_squared(
+                transform, _tf.zeros([1, points.shape[1]], _tf.float64))[0]
+            return extent[:, None] * _tf.reduce_sum(squares, axis=0)[None, :]
+        return extent[:, None] * _tf.reduce_sum(
+            _latent.network._input_jacobian_squared(transform, points),
+            axis=1)
+
+    def at(self, transform, x, index):
+        """The data numbered `index` (any shape `s`) in the transform's
+        coordinates: their locations `[*s, d]` and their kind, `Slopes` or
+        `Supports` with a leading shape `s`."""
+        lead = _tf.shape(index)
+        flat = _tf.reshape(index, [-1])
+        rows = _tf.gather(x, flat)
+        if self.slopes:
+            moved, pushed = _kr._transform_jvp(
+                transform, rows, _tf.gather(self.tangent, flat))
+            width = moved.shape[1]
+            shape = _tf.concat([lead, [width]], axis=0)
+            return _tf.reshape(moved, shape), _nearest.Slopes(
+                _tf.reshape(pushed, shape),
+                _tf.reshape(_tf.gather(1.0 - self.noisy, flat), lead))
+        offsets = _tf.gather(self.offsets, flat)
+        count = int(offsets.shape[1])
+        points = _tf.reshape(rows[:, None, :] + offsets,
+                             [-1, int(rows.shape[1])])
+        moved = transform(points)
+        width = moved.shape[1]
+        ball = self._ball(transform, points, _tf.reshape(
+            _tf.gather(self.extents, flat), [-1]))
+        shape = _tf.concat([lead, [count, width]], axis=0)
+        return _tf.reshape(transform(rows), _tf.concat([lead, [width]], 0)), \
+            _nearest.Supports(
+                _tf.reshape(moved, shape), _tf.reshape(ball, shape),
+                _tf.reshape(_tf.gather(self.weights, flat),
+                            _tf.concat([lead, [count]], axis=0)))
+
+
 class _NearestConditioning:
     """
     What a model of nearest-data conditioning does once it holds its data:
@@ -1283,6 +1361,10 @@ class _NearestConditioning:
     _TILE_SIDE = 0.5
     _TILE_NEIGHBOURS = 2
     _TILE_REACH = 0.6
+    # the data that are slopes or supports (`_DataKinds`), where a model has
+    # them; and what `predict` makes of them once a call (`_prediction_kinds`)
+    _kinds = None
+    _data_kinds = None
 
     @staticmethod
     def _check_neighbours(n_near, search):
@@ -1353,6 +1435,49 @@ class _NearestConditioning:
         """Writes a block's answers `output` at the `rows` of `newdata`."""
         newdata.variables[self.variable].update(rows, **output)
 
+    def _noise_at(self, index, noise):
+        """The noise variance of the data numbered `index`: `noise` for all
+        of them, and none for a slope."""
+        if self._kinds is None:
+            return _tf.fill(_tf.shape(index), noise)
+        return noise * _tf.gather(self._kinds.noisy, index)
+
+    def _near_kinds(self, safe):
+        """The kinds of the data of each neighbourhood `safe` `[tiles, n]`,
+        as `predict` holds them, or None where they are plain values."""
+        if self._data_kinds is None:
+            return None
+        return type(self._data_kinds)(
+            *[_tf.gather(field, safe) for field in self._data_kinds])
+
+    def _prior_items(self, x_data, used, prior, variance):
+        """The prior draw `[len(used), s]` at the data numbered `used`:
+        the field's value at a plain datum, its slope at a slope and its
+        average over the support's points at a support (the cosine-sine
+        features of a ball scaled by the ball's decay,
+        `latent.nearest.lattice_features_support`), by the same random
+        features as the rows'."""
+        if self._data_kinds is None:
+            return _prior_at(_tf.constant(x_data[used]), prior, variance)
+        if isinstance(self._data_kinds, _nearest.Slopes):
+            x = _tf.constant(x_data[used])
+            flag = _tf.gather(self._data_kinds.flag, used)[:, None]
+            slope = _tf.sqrt(variance) * (_nearest.lattice_features_d1(
+                x, _tf.gather(self._data_kinds.tangent, used), *prior[:3])
+                @ prior[3])
+            return (1.0 - flag) * _prior_at(x, prior, variance) \
+                + flag * slope
+        points, ball, weights = (_tf.gather(field, used)
+                                 for field in self._data_kinds)
+        # a chunk of data at a time: each makes a feature per frequency and
+        # support point
+        chunk = max(1, 4096 // int(points.shape[1]))
+        return _tf.sqrt(variance) * _tf.concat([
+            _nearest.lattice_features_support(
+                points[i:i + chunk], ball[i:i + chunk], weights[i:i + chunk],
+                *prior[:3]) @ prior[3]
+            for i in range(0, int(points.shape[0]), chunk)], axis=0)
+
     def _refresh_neighbourhoods(self):
         """Order the data and find each one's earlier neighbours in the
         transform's current coordinates, unless the table already stands for
@@ -1386,19 +1511,27 @@ class _NearestConditioning:
 
         y_warped, log_derivative = self.warping.forward(self._y)
         y_warped = y_warped[:, 0]
-        x_near = _tf.reshape(
-            self._transform(_tf.reshape(_tf.gather(self._x, safe),
-                                        [-1, self._x.shape[1]])),
-            [_tf.size(rows), width, -1])
-        x_rows = self._transform(_tf.gather(self._x, rows))
+        if self._kinds is None:
+            x_near = _tf.reshape(
+                self._transform(_tf.reshape(_tf.gather(self._x, safe),
+                                            [-1, self._x.shape[1]])),
+                [_tf.size(rows), width, -1])
+            x_rows = self._transform(_tf.gather(self._x, rows))
+            kinds_near = kinds_rows = None
+        else:
+            x_near, kinds_near = self._kinds.at(self._transform, self._x,
+                                                safe)
+            x_rows, kinds_rows = self._kinds.at(self._transform, self._x,
+                                                rows[:, None])
+            x_rows = x_rows[:, 0]
         noise = self._noise()
         variance = self._field_variance()
 
         terms = _nearest.conditional_log_density(
             self._kernel, x_near, _tf.gather(y_warped, safe),
-            _tf.fill(_tf.shape(safe), noise), present, x_rows,
-            _tf.gather(y_warped, rows), _tf.fill(_tf.shape(rows), noise),
-            variance, jitter)
+            self._noise_at(safe, noise), present, x_rows,
+            _tf.gather(y_warped, rows), self._noise_at(rows, noise),
+            variance, jitter, kinds_near, kinds_rows)
         total = _tf.reduce_sum(terms + _tf.gather(log_derivative, rows))
         return total * (self._n_data / _tf.cast(_tf.size(rows), _tf.float64))
 
@@ -1414,7 +1547,8 @@ class _NearestConditioning:
             `(b,)` integers, the data whose terms are summed, rescaled by
             the number of data over `b`; all the data, exactly, if left
             out. The data are numbered as `data` holds them, rows with no
-            value left out.
+            value left out; directional data come after them, in their
+            order.
 
         Returns
         -------
@@ -1507,10 +1641,11 @@ class _NearestConditioning:
         `valid` the rows that lie inside the grid, and `prior` the prior
         draw's weights (None without realizations)."""
         y_near = _tf.gather(y_data, safe)
-        noise_near = _tf.fill(safe.shape, noise)
+        noise_near = self._noise_at(safe, noise)
         mean, var, weights = _nearest.tile_moments(
             self._kernel, _tf.constant(x_data[safe]), y_near,
-            noise_near, _tf.constant(present), x_rows, variance, jitter)
+            noise_near, _tf.constant(present), x_rows, variance, jitter,
+            self._near_kinds(safe))
         total = var + noise
         mean_flat = _tf.reshape(mean, [-1])
         total_flat = _tf.reshape(total, [-1])
@@ -1573,7 +1708,7 @@ class _NearestConditioning:
         # the data the block's neighbourhoods use, once each
         used, back = _np.unique(safe, return_inverse=True)
         back = back.reshape(safe.shape)
-        prior_used = _prior_at(_tf.constant(x_data[used]), prior, variance)
+        prior_used = self._prior_items(x_data, used, prior, variance)
         # one noise draw per datum, a function of its number
         normals_used = _latent.network._location_normals(
             _tf.constant(used[:, None], _tf.float64), n_sim,
@@ -1787,6 +1922,10 @@ class _NearestConditioning:
 
         x_data = self._transform(self._x).numpy()
         tree = _spatial.cKDTree(x_data)
+        if self._kinds is not None:
+            self._data_kinds = self._kinds.at(
+                self._transform, self._x,
+                _tf.range(self._n_data, dtype=_tf.int64))[1]
         y_data, noise, variance = self._prediction_inputs()
         jitter = self.options.jitter
         prior = None
@@ -1821,6 +1960,10 @@ class _NearestConditioning:
         # rows' draws [rows, n_sim]
         per_tile = n_rows * (n_tile * dim + n_sim) \
             + n_tile * max(n_tile, n_sim)
+        if self._kinds is not None and not self._kinds.slopes:
+            # the neighbourhood's expected kernel, over every pair of the
+            # support points of its data
+            per_tile += (n_tile * int(self._kinds.weights.shape[1])) ** 2 * dim
         tiles_per_block = max(1, min(
             self._BLOCK // per_tile,
             self.options.prediction_batch_size // n_rows))
@@ -1946,6 +2089,15 @@ class NearestGP(_NearestConditioning, _GPModel):
         every `predict`, and saved with it; `predict` cannot replace it.
         `None`, the default, is the `n_near` nearest data. A neighbourhood
         then holds fewer than `n_near` data, or none: see `predict`.
+    directional_data
+        A `DirectionalData` whose `variable` holds the slope of the field
+        along each datum's direction, as in `GP`. Its data join the values
+        in one list, and a neighbourhood is the `n_near` nearest of both
+        kinds together; a slope has no noise. The values are read in the
+        field's own units, as `GP` reads them with directional data, so
+        `warping` must be `Identity` or left out (then `Identity`), and the
+        kernel one whose field has a derivative (not `Exponential` or
+        `Spherical`). Not together with data that have a support.
 
     Attributes
     ----------
@@ -1959,7 +2111,10 @@ class NearestGP(_NearestConditioning, _GPModel):
         At construction, for `n_near` below 1, fewer than two data with a
         value, a covariance or kernel that is not supported, a `search`
         that does not fit the data's dimension, or one whose `min_data` is
-        more than `n_near`.
+        more than `n_near`; for directional data with a warping, a kernel
+        with no derivative, or data that have a support too; and for data
+        with a support under a kernel the expected kernel does not take
+        (`Spherical`, `Cubic`).
 
     Notes
     -----
@@ -1981,6 +2136,21 @@ class NearestGP(_NearestConditioning, _GPModel):
     features, which `Spherical` and `Cubic` do not have: `predict` refuses
     them with `n_sim` above zero, and the mean and variance still work.
 
+    **Support.** A `PointData` with a support (`set_support`) is read as
+    its rows are: each datum is the average of the field over its support
+    points, each a ball of its own variance, and the covariance of two data,
+    and of a datum with a place, is the weighted sum of the expected kernel
+    over the points (`BasicGP`'s own reading of a support,
+    `docs/support.md`). The noise is the one of every datum, the
+    measurement error and the nugget together as in a model with no nugget
+    declared; the neighbourhoods are found at the data's reference
+    locations. Predictions are of the field at points (and at a grid's
+    blocks, by their sub-points): a container with a support of its own is
+    refused by `predict`. Realizations are at the same support, averaged
+    over the support's points in the prior draw. The covariance of a
+    neighbourhood costs memory as (`n_near` times the support points)
+    squared per row, so give `train(batch_size=)` when data have a support.
+
     References
     ----------
     Vecchia, A. V. (1988). Estimation and model identification for
@@ -2000,7 +2170,8 @@ class NearestGP(_NearestConditioning, _GPModel):
                  warping: "_warp._Warping | None" = None,
                  n_near: int = 32, options: "GPOptions | None" = None,
                  interpolation: bool = False,
-                 search: "_neighbours.SearchEllipsoid | None" = None):
+                 search: "_neighbours.SearchEllipsoid | None" = None,
+                 directional_data: "_data.DirectionalData | None" = None):
         self._check_neighbours(n_near, search)
         base = covariance.base_covariance \
             if isinstance(covariance, _kr.Scale) else covariance
@@ -2018,6 +2189,45 @@ class NearestGP(_NearestConditioning, _GPModel):
         if keep.sum() < 2:
             raise ValueError("NearestGP needs at least 2 data with a value "
                              "of %r, got %d" % (variable, keep.sum()))
+        support = data.get_batched_support(_np.flatnonzero(keep))
+        if directional_data is not None:
+            if not isinstance(directional_data, _data.DirectionalData):
+                raise ValueError(
+                    "directional_data must be a DirectionalData, got %s"
+                    % type(directional_data).__name__)
+            if support is not None:
+                raise ValueError(
+                    "NearestGP does not read data with a support and "
+                    "directional data together: give one or the other")
+            if directional_data.n_dim != data.n_dim \
+                    or variable not in directional_data.variables:
+                raise ValueError(
+                    "the directional data must have the data's %d "
+                    "coordinates and a variable %r" % (data.n_dim, variable))
+            if isinstance(base.kernel, (_kr.Exponential, _kr.Spherical)):
+                raise ValueError(
+                    "directional data need a field with a derivative, which "
+                    "%s has not: use Matern32, Matern52, Gaussian, "
+                    "RationalQuadratic or Cubic" % type(base.kernel).__name__)
+            if warping is None:
+                warping = _warp.Identity(1)
+            elif not isinstance(warping, _warp.Identity):
+                raise ValueError(
+                    "directional data are read in the field's own units, as "
+                    "in `GP`: the warping must be Identity or left out, got "
+                    "%s" % type(warping).__name__)
+            slopes = directional_data.variables[variable] \
+                .measurements.values.to_numpy()
+            if _np.isnan(slopes).any():
+                raise ValueError("the directional data have rows with no "
+                                 "value of %r" % variable)
+        if support is not None \
+                and not _latent.network._expected_kernel_supported(
+                    base.kernel):
+            raise ValueError(
+                "data with a support need a kernel the expected kernel "
+                "takes: Gaussian, Exponential, Matern32, Matern52 or "
+                "RationalQuadratic, not %s" % type(base.kernel).__name__)
 
         super().__init__(options)
 
@@ -2044,8 +2254,25 @@ class NearestGP(_NearestConditioning, _GPModel):
         self._kernel = base.kernel
         self._transform = base.transform
         self._n_data = int(keep.sum())
-        self._x = _tf.constant(data.coordinates[keep, :], _tf.float64)
-        self._y = _tf.constant(measured[keep, None], _tf.float64)
+        x, y = data.coordinates[keep, :], measured[keep, None]
+        if directional_data is not None:
+            # one list of data, the values first: a neighbourhood is the
+            # nearest of both kinds
+            n_values = self._n_data
+            self._n_data += directional_data.n_data
+            x = _np.concatenate([x, _np.asarray(directional_data.coordinates)])
+            y = _np.concatenate([y, slopes[:, None]])
+            self._kinds = _DataKinds(
+                _np.r_[_np.ones(n_values), _np.zeros(directional_data.n_data)],
+                tangent=_np.concatenate([
+                    _np.zeros([n_values, x.shape[1]]),
+                    _np.asarray(directional_data.directions)]))
+        elif support is not None:
+            self._kinds = _DataKinds(
+                _np.ones(self._n_data), offsets=support[0], weights=support[1],
+                extents=support[2])
+        self._x = _tf.constant(x, _tf.float64)
+        self._y = _tf.constant(y, _tf.float64)
         self._build_neighbourhoods(search)
 
     def __repr__(self):
