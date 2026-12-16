@@ -57,7 +57,8 @@ Machine Learning Research* 22(105), 1-47.
 """
 
 __all__ = ["local_moments", "local_draws", "tile_moments", "tile_draws",
-           "conditional_log_density",
+           "conditional_log_density", "mixed_moments", "mixed_draws",
+           "mixed_log_density",
            "lattice_frequencies", "lattice_features",
            "lattice_features_d1"]
 
@@ -228,6 +229,174 @@ def conditional_log_density(kernel, x_near, y_near, noise_near, present,
     total = var + noise_rows
     return -0.5 * ((y_rows - mean) ** 2 / total + _tf.math.log(total)
                    + _np.log(2.0 * _np.pi))
+
+
+def _mixed_covariance(kernels, scales, weights, x, y):
+    """The covariance `[b, n M, m M]` between the outputs of a linear model
+    of coregionalization at the points `x` `[b, n, d]` and `y` `[b, m, d]`,
+    in ranges of the first latent: `sum_l w_l w_l^T k_l`, the entries
+    ordered point-major (entry `i M + p` is output `p` at point `i`). The
+    latents' coordinates are `x * scales[l]`."""
+    k = _tf.stack([kernel.kernelize(_distance(x * s, y * s))
+                   for kernel, s in zip(kernels, _tf.unstack(scales))])
+    c = _tf.einsum("lbnm,pl,ql->bnpmq", k, weights, weights)
+    return _tf.reshape(c, [-1, x.shape[1] * weights.shape[0],
+                           y.shape[1] * weights.shape[0]])
+
+
+def _mixed_factor(kernels, scales, weights, x_near, taken, noise, jitter):
+    """The Cholesky factor `[b, n M, n M]` of the covariance of a
+    neighbourhood's data, noise included, and the mask `[b, n M]` of the
+    entries that are there; an empty entry is a unit diagonal term tied to
+    nothing."""
+    flat = _tf.reshape(taken, [-1, x_near.shape[1] * weights.shape[0]])
+    both = flat[:, :, None] * flat[:, None, :]
+    cov = _mixed_covariance(kernels, scales, weights, x_near, x_near) * both
+    diagonal = flat * (_tf.tile(noise, [x_near.shape[1]]) + jitter) \
+        + (1.0 - flat)
+    return _tf.linalg.cholesky(cov + _tf.linalg.diag(diagonal)), flat
+
+
+def _mixed_solve(kernels, scales, weights, x_near, z_near, taken, noise,
+                 x_rows, jitter):
+    """`mixed_moments`, and the cross-covariance `[b, m M, n M]` of the rows
+    with the neighbourhood's entries that are there."""
+    chol, flat = _mixed_factor(kernels, scales, weights, x_near, taken,
+                               noise, jitter)
+    cross = _mixed_covariance(kernels, scales, weights, x_rows, x_near) \
+        * flat[:, None, :]
+    kriging = _tf.linalg.matrix_transpose(_tf.linalg.cholesky_solve(
+        chol, _tf.linalg.matrix_transpose(cross)))
+    z = _tf.reshape(z_near * taken, [-1, x_near.shape[1] * weights.shape[0]])
+    shape = [-1, x_rows.shape[1], weights.shape[0]]
+    mean = _tf.reshape(_tf.einsum("bkn,bn->bk", kriging, z), shape)
+    prior = _tf.reduce_sum(weights ** 2, axis=1)
+    var = _tf.maximum(
+        prior - _tf.reshape(_tf.reduce_sum(kriging * cross, axis=2), shape),
+        0.0)
+    return mean, var, kriging, cross
+
+
+def mixed_moments(kernels, scales, weights, x_near, z_near, taken, noise,
+                  x_rows, jitter=1e-9):
+    """
+    The mean and variance of each output at a tile's rows given the tile's
+    one neighbourhood, for outputs that are linear mixtures of independent
+    unit-variance latent fields: cokriging in a moving neighbourhood.
+
+    Output `p` is `sum_l weights[p, l] g_l` with `g_l` a Gaussian process of
+    kernel `kernels[l]` of the coordinates `x * scales[l]`, plus noise of
+    variance `noise[p]` at a datum. Every output is a datum's possible
+    value: `taken` says which of them are there.
+
+    Parameters
+    ----------
+    kernels
+        `L` `geoml.kernels` kernels; only `kernelize` is used.
+    scales
+        `[L, d]`, what multiplies the coordinates for each latent.
+    weights
+        `[M, L]`.
+    x_near
+        `[b, n, d]`, the neighbouring locations.
+    z_near
+        `[b, n, M]`, their values, with anything where `taken` is False.
+    taken
+        `[b, n, M]` floats, 1 where the datum has a value of the output
+        and is in the neighbourhood, 0 elsewhere.
+    noise
+        `[M]`, the noise variance of each output.
+    x_rows
+        `[b, m, d]`, the rows.
+    jitter
+        Added to the neighbours' diagonal.
+
+    Returns
+    -------
+    mean, variance, kriging
+        `[b, m, M]`, `[b, m, M]` and `[b, m M, n M]`. The variance is the
+        field's, without noise. The kriging weights are what `mixed_draws`
+        takes.
+    """
+    mean, var, kriging, _ = _mixed_solve(
+        kernels, scales, weights, x_near, z_near, taken, noise, x_rows,
+        jitter)
+    return mean, var, kriging
+
+
+def mixed_draws(kriging, z_near, taken, noise, prior_rows, prior_near,
+                normals_near):
+    """
+    Realizations of the outputs at a tile's rows by Matheron's rule on the
+    joint neighbourhood: the prior draw of every output at the rows plus the
+    kriging weights times `z - f(X) - e`, the same correction for all the
+    outputs, so that the cross-covariance of the draws is the model's.
+
+    Parameters
+    ----------
+    kriging
+        `[b, m M, n M]`, from `mixed_moments`.
+    z_near, taken, noise
+        As in `mixed_moments`.
+    prior_rows
+        `[b, m, M, s]`, the prior draws of the outputs at the rows.
+    prior_near, normals_near
+        `[b, n, M, s]`, the prior draws at the neighbours, and standard
+        normals, one per datum, output and realization.
+
+    Returns
+    -------
+    `[b, m, M, s]`, without noise.
+    """
+    residual = (z_near[..., None] - prior_near
+                - _tf.sqrt(noise)[None, None, :, None] * normals_near) \
+        * taken[..., None]
+    n_out = _tf.shape(prior_rows)[2]
+    flat = _tf.reshape(residual, [-1, _tf.shape(residual)[1] * n_out,
+                                  _tf.shape(residual)[3]])
+    correction = _tf.einsum("bkn,bns->bks", kriging, flat)
+    return prior_rows + _tf.reshape(correction, _tf.shape(prior_rows))
+
+
+def mixed_log_density(kernels, scales, weights, x_near, z_near, taken, noise,
+                      x_row, z_row, there, jitter=1e-9):
+    """
+    `log p(z_row | z_near)` for each row: one term of the nearest-neighbour
+    likelihood of outputs that are linear mixtures of latent fields, the
+    row's own outputs given jointly (`mixed_moments` for the model).
+
+    Parameters
+    ----------
+    kernels, scales, weights, x_near, z_near, taken, noise, jitter
+        As in `mixed_moments`.
+    x_row
+        `[b, d]`.
+    z_row
+        `[b, M]`, the row's values, anything where `there` is 0.
+    there
+        `[b, M]` floats, 1 for each output the row has a value of.
+
+    Returns
+    -------
+    `[b]` log densities of the values the row has. A row with no value of
+    any output has the density one.
+    """
+    mean, _, kriging, cross = _mixed_solve(
+        kernels, scales, weights, x_near, z_near, taken, noise,
+        x_row[:, None], jitter)
+    cov = _tf.matmul(weights, weights, transpose_b=True) \
+        - _tf.matmul(kriging, cross, transpose_b=True)
+    both = there[:, :, None] * there[:, None, :]
+    cov = (cov + _tf.linalg.diag(noise)) * both \
+        + _tf.linalg.diag(1.0 - there)
+    chol = _tf.linalg.cholesky(cov)
+    residual = ((z_row - mean[:, 0]) * there)[:, :, None]
+    quad = _tf.reduce_sum(residual * _tf.linalg.cholesky_solve(chol, residual),
+                          axis=[1, 2])
+    logdet = 2.0 * _tf.reduce_sum(
+        _tf.math.log(_tf.linalg.diag_part(chol)), axis=1)
+    return -0.5 * (quad + logdet
+                   + _tf.reduce_sum(there, axis=1) * _np.log(2.0 * _np.pi))
 
 
 def _modulus(rates, share, u, dim):

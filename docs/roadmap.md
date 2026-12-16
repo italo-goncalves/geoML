@@ -1058,8 +1058,13 @@ approximation in blocks. The assessment:
   datum is the exact GP. V4d's RMSE ratios of the experts were probably
   overstated by 2% to 7% (their `prediction` there was a mean of two draws); the CRPS ones
   stand (`docs/subset-conditioning.md`, "Were the experts fair?").
+  Step V4e built on 2026-12-16, same branch: `CoregionalGP`, correlated latents
+  (a learned mixing of `SiteGP` latents) for Gaussian variables, cokriging in a
+  moving neighbourhood, equal to the dense model with every row in the
+  neighbourhood (`docs/subset-conditioning.md`, "Correlated variables").
   Not done, so the entry stays open: block support and tiles
-  in `GP`; `dispersion` without realizations; correlated latents, the
+  in `GP`; `dispersion` without realizations; non-Gaussian correlated
+  variables, the
   other categorical likelihoods, the compositional and the joint-draw
   likelihoods, a signed-precision local solve that stays stable below
   `n_near = N` and a trained kernel for a

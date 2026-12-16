@@ -1333,6 +1333,26 @@ class _NearestConditioning:
         one."""
         return self.n_near
 
+    def _realization_mixture(self):
+        """What `_prior_draw` needs of the kernel, or an error where it has
+        no random features."""
+        return _kernel_mixture(self._kernel)
+
+    def _prior_draw(self, mixture, dim, n_sim):
+        """The prior draw of a prediction's realizations."""
+        return _prior_draw(mixture, dim, n_sim, self.options.seed)
+
+    def _declare_outputs(self, newdata, n_sim):
+        """Gives `newdata` the variable `predict` writes, with room for
+        `n_sim` realizations."""
+        if self.variable not in newdata.variables.keys():
+            self.data.variables[self.variable].copy_to(newdata)
+        newdata.variables[self.variable].allocate_simulations(n_sim)
+
+    def _store_outputs(self, newdata, rows, output):
+        """Writes a block's answers `output` at the `rows` of `newdata`."""
+        newdata.variables[self.variable].update(rows, **output)
+
     def _refresh_neighbourhoods(self):
         """Order the data and find each one's earlier neighbours in the
         transform's current coordinates, unless the table already stands for
@@ -1761,11 +1781,9 @@ class _NearestConditioning:
                              % (n_sim,))
         n_sim = int(n_sim)
         if n_sim > 0:
-            mixture = _kernel_mixture(self._kernel)
+            mixture = self._realization_mixture()
 
-        if self.variable not in newdata.variables.keys():
-            self.data.variables[self.variable].copy_to(newdata)
-        newdata.variables[self.variable].allocate_simulations(n_sim)
+        self._declare_outputs(newdata, n_sim)
 
         x_data = self._transform(self._x).numpy()
         tree = _spatial.cKDTree(x_data)
@@ -1774,8 +1792,7 @@ class _NearestConditioning:
         prior = None
         if n_sim > 0:
             # the prior draw's weights, once for every row of the call
-            prior = _prior_draw(mixture, x_data.shape[1], n_sim,
-                                self.options.seed)
+            prior = self._prior_draw(mixture, x_data.shape[1], n_sim)
 
         # a tile is a box of cells of a regular grid, and otherwise one
         # location, a block with its sub-points or a point alone
@@ -1861,7 +1878,7 @@ class _NearestConditioning:
                 output["unconditioned"] = _tf.fill(
                     [int(_np.sum(valid))],
                     _tf.constant(_np.nan, _tf.float64))
-            newdata.variables[self.variable].update(flat[valid], **output)
+            self._store_outputs(newdata, flat[valid], output)
 
         if self.options.verbose:
             print("\n")

@@ -1,0 +1,86 @@
+# gates of step V4e, one run each, CPU, thresholds in site_coregional_gates.py
+# a, c, f: first run (b's heterotopic n_sim 3 row failed on the noise-stream difference and the gate was corrected to compare realizations on complete data only; b below is the rerun)
+a isotopic rows / entries                              60 / 180
+a isotopic |log likelihood - dense|                    3.524e-12  (<= 1.000e-08)  PASS
+a isotopic max |latent_mean - dense|                   1.932e-12  (<= 1.000e-06)  PASS
+a isotopic max |latent_variance - dense|               5.442e-13  (<= 1.000e-06)  PASS
+a isotopic default jitter, relative log lik gap        1.287e-11  (<= 1.000e-08)  PASS
+a heterotopic rows / entries                           60 / 140
+a heterotopic |log likelihood - dense|                 2.598e-11  (<= 1.000e-08)  PASS
+a heterotopic max |latent_mean - dense|                1.312e-12  (<= 1.000e-06)  PASS
+a heterotopic max |latent_variance - dense|            6.078e-13  (<= 1.000e-06)  PASS
+a heterotopic default jitter, relative log lik gap     1.075e-10  (<= 1.000e-08)  PASS
+c rows / values of C                                   600 / 150
+c dense cokriging, RMSE against the field              0.4751
+c n_near 32: RMS sd difference / mean dense sd         0.0000 / 0.6669
+c n_near 32: RMS sd difference over dense sd           3.216830865182716e-05
+c n_near 32: variance ratio mean, min, max             1.0000 1.0000 1.0003
+c n_near 32: RMS mean difference / dense sd            0.0073
+c n_near 32: cokriging RMSE against the field          0.4751
+c n_near 64: RMS sd difference / mean dense sd         0.0000 / 0.6669
+c n_near 64: RMS sd difference over dense sd           1.413e-06  (<= 5.000e-02)  PASS
+c n_near 64: variance ratio mean, min, max             1.0000 1.0000 1.0000
+c n_near 64: |mean variance ratio - 1|                 1.455e-06  (<= 5.000e-02)  PASS
+c n_near 64: RMS mean difference / dense sd            0.0012
+c n_near 64: cokriging RMSE against the field          0.4751
+c alone, dense, RMSE against the field                 0.6572
+c alone, n_near 32, RMSE against the field             0.6570
+c alone, n_near 64, RMSE against the field             0.6572
+c cokriging (64) RMSE minus its own data alone (dense) -1.821e-01  (<= 0.000e+00)  PASS
+f n_near all, 3 rows x 3 variables: max |z|, max abs gap 
+f   max |z|                                            2.370e+00  (<= 4.500e+00)  PASS
+f   max abs gap (posterior entries up to 0.51)         0.0267
+f   row 0, 64 neighbours: max |z|, max abs gap         1.77 0.0043
+f   row 1, 64 neighbours: max |z|, max abs gap         1.22 0.0018
+f   row 2, 64 neighbours: max |z|, max abs gap         1.57 0.0055
+f   64 neighbours, worst max |z|                       1.765e+00  (<= 4.500e+00)  PASS
+b isotopic |log likelihood - sum of the three|         5.684e-14  (<= 1.000e-08)  PASS
+b isotopic n_near_predict 100 n_sim 0, max fields gap  1.554e-14  (<= 1.000e-08)  PASS
+b isotopic n_near_predict 100 n_sim 3, max fields gap  1.887e-14  (<= 1.000e-08)  PASS
+b isotopic n_near_predict 15 n_sim 0, max fields gap   9.326e-15  (<= 1.000e-08)  PASS
+b isotopic n_near_predict 15 n_sim 3, max fields gap   1.910e-14  (<= 1.000e-08)  PASS
+b heterotopic |log likelihood - sum of the three|      8.527e-13  (<= 1.000e-08)  PASS
+b heterotopic n_near_predict 100 n_sim 0, max fields gap 2.753e-14  (<= 1.000e-08)  PASS
+b heterotopic n_near_predict 100 n_sim 3, max fields gap 3.553e-15  (<= 1.000e-08)  PASS
+# b: 13 s; d: 112 s (model 97 s for 800 Adam steps, full batch, n=300)
+d dense maximum likelihood, seconds / log likelihood   4.8 / 69.827
+d dense: ranges, noises                                [1.153 0.328] [0.099 0.153 0.135]
+d generating: ranges, noises                           [1.  0.3] [0.1  0.15 0.2 ]
+d model training (n_near 32, 800 Adam steps, rate 0.05), s 96.9
+d model log likelihood, first / last step              -1707.88 / -757.04
+d model: ranges, noises                                [1.166 0.328] [0.099 0.153 0.135]
+d max relative range error against dense               1.137e-02  (<= 2.000e-01)  PASS
+d max |covariance at lag 0 - dense|                    1.736e-02  (<= 1.000e-01)  PASS
+d max |covariance at lag 0.3 range - dense|            1.690e-02  (<= 1.000e-01)  PASS
+d dense covariance at lag 0 (rows)                     
+[[ 1.16   0.599 -0.152]
+ [ 0.599  0.719 -0.661]
+ [-0.152 -0.661  0.848]]
+d model covariance at lag 0                            
+[[ 1.178  0.61  -0.157]
+ [ 0.61   0.727 -0.665]
+ [-0.157 -0.665  0.85 ]]
+# e: 500 minibatch steps (64 rows), 305 s for the whole gate
+e CoregionalGP (L=3, n_near default, minibatch 64) trained in 273 s 
+e   CoregionalGP (L=3, n_near default, minibatch 64) Cd RMSE/sd, CRPS/sd 1.070 0.618
+e   CoregionalGP (L=3, n_near default, minibatch 64) Co RMSE/sd, CRPS/sd 0.758 0.425
+e   CoregionalGP (L=3, n_near default, minibatch 64) Cr RMSE/sd, CRPS/sd 0.954 0.543
+e   CoregionalGP (L=3, n_near default, minibatch 64) Cu RMSE/sd, CRPS/sd 1.001 0.475
+e   CoregionalGP (L=3, n_near default, minibatch 64) Ni RMSE/sd, CRPS/sd 0.832 0.484
+e   CoregionalGP (L=3, n_near default, minibatch 64) Pb RMSE/sd, CRPS/sd 0.993 0.447
+e   CoregionalGP (L=3, n_near default, minibatch 64) Zn RMSE/sd, CRPS/sd 0.973 0.493
+e   CoregionalGP (L=3, n_near default, minibatch 64) mean RMSE/sd, CRPS/sd 0.940 0.498
+e   CoregionalGP log likelihood, first / last          -7908.9 / -5772.6
+e VGPNetwork (L=3, 120 inducing points) trained in 12 s 
+e   VGPNetwork (L=3, 120 inducing points) Cd RMSE/sd, CRPS/sd 1.162 0.713
+e   VGPNetwork (L=3, 120 inducing points) Co RMSE/sd, CRPS/sd 0.724 0.419
+e   VGPNetwork (L=3, 120 inducing points) Cr RMSE/sd, CRPS/sd 0.915 0.544
+e   VGPNetwork (L=3, 120 inducing points) Cu RMSE/sd, CRPS/sd 1.003 0.490
+e   VGPNetwork (L=3, 120 inducing points) Ni RMSE/sd, CRPS/sd 0.827 0.495
+e   VGPNetwork (L=3, 120 inducing points) Pb RMSE/sd, CRPS/sd 0.989 0.441
+e   VGPNetwork (L=3, 120 inducing points) Zn RMSE/sd, CRPS/sd 1.009 0.522
+e   VGPNetwork (L=3, 120 inducing points) mean RMSE/sd, CRPS/sd 0.947 0.518
+e   VGPNetwork bound, first / last                     -13726.4 / -6077.0
+# g: HEAD 44be0bb against this tree
+g 98 arrays, bit-identical                             98
+g largest difference                                   0.000e+00  (<= 1.000e-12)  PASS

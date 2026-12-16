@@ -30,8 +30,8 @@ that scale the coordinates to it, and nothing else. The nodes are not for
 See `docs/subset-conditioning.md`.
 """
 
-__all__ = ["SiteInput", "SiteGP", "neighbour_radius", "site_moments",
-           "gram_moments", "gram_row_moments", "second_moment_rows",
+__all__ = ["SiteInput", "SiteGP", "SiteMixing", "neighbour_radius",
+           "site_moments", "gram_moments", "gram_row_moments", "second_moment_rows",
            "parent_law",
            "expected_gram", "gram_log_density", "site_targets",
            "expected_log_lik", "indicator_targets", "site_step", "SITE_FLOOR"]
@@ -206,6 +206,89 @@ class SiteGP(_network._FunctionalLatentVariable):
         """The range of the inner node's output, a scalar: the last of a
         second layer's `ranges`."""
         return self.parameters["ranges"].get_value()[0, 0, -1]
+
+
+class SiteMixing(_network._Operation):
+    """
+    Linear mixing of independent `SiteGP` latents into several outputs.
+
+    The linear model of coregionalization: output `p` is `sum_l w[p, l]
+    g_l`, `g_l` the `l`-th latent (a zero-mean field of unit variance with
+    a kernel and ranges of its own) and `w` a learned weight matrix of
+    shape `[size, number of latents]`. Two outputs that lean on a latent in
+    common are correlated through it. The node is the leaf of a
+    `CoregionalGP` (`site_models`): one output for each of its variables.
+    Not a node of `VGPNetwork`, whose `Linear` it resembles.
+
+    The weights start near `1 / sqrt(L)` and are free (bounded by 10 in
+    absolute value); the sign of a latent is not identified, so a column
+    may come out negated. The coordinates a neighbourhood is searched in
+    are the root's, over the smallest range of the latents along each axis
+    (`in_ranges`).
+    """
+    _GAUSSIAN = True
+
+    def __init__(self, *latents: "SiteGP", size: int,
+                 name: "str | None" = None):
+        """
+        Initializer for SiteMixing.
+
+        Parameters
+        ----------
+        latents
+            The `SiteGP` nodes to mix, each of one latent variable, none a
+            second layer, all on one `SiteInput`.
+        size
+            The number of outputs.
+        name : str
+            A name for this node, shown in the printed network and accepted
+            by `get_node`. Numbered automatically if omitted.
+        """
+        if int(size) != size or size < 1:
+            raise ValueError("SiteMixing: size must be an integer of at "
+                             "least 1, got %r" % (size,))
+        for node in latents:
+            if not isinstance(node, SiteGP) or node.deep or node.size != 1:
+                raise ValueError(
+                    "SiteMixing mixes SiteGP nodes of one latent variable "
+                    "that read the SiteInput directly; got %s" % (
+                        type(node).__name__ if not isinstance(node, SiteGP)
+                        else "a SiteGP of size %d%s" % (
+                            node.size, " in a second layer"
+                            if node.deep else "")))
+        if len({id(node) for node in latents}) != len(latents):
+            raise ValueError("SiteMixing: a latent is given twice")
+        super().__init__(*latents, name=name)
+        if not self.same_root:
+            raise ValueError("SiteMixing: the latents must read one "
+                             "SiteInput")
+        self._size = int(size)
+        rng = _np.random.Generator(_np.random.Philox(
+            [self._size, len(latents)]))
+        start = (1.0 + 0.3 * rng.standard_normal(
+            [self._size, len(latents)])) / _np.sqrt(len(latents))
+        self._add_parameter(
+            "weights",
+            _gpr.RealParameter(start, -10.0 * _np.ones_like(start),
+                               10.0 * _np.ones_like(start)))
+
+    def ranges(self):
+        """The ranges of the latents, `[L, d]`, one row each."""
+        ones = _tf.ones([1, self.root.size], _tf.float64)
+        return _tf.concat([node.parameters["ranges"].get_value()[0] * ones
+                           for node in self.parents], axis=0)
+
+    def scales(self):
+        """What multiplies `in_ranges` to give each latent's own
+        coordinates, `[L, d]`: the smallest range over the latent's."""
+        ranges = self.ranges()
+        return _tf.reduce_min(ranges, axis=0)[None] / ranges
+
+    def in_ranges(self, x):
+        """The locations `x` `[n, d]` in the unit the neighbourhoods are
+        searched in `[n, d']`: the root's transform, each coordinate over
+        the smallest range of the latents along it."""
+        return self.root.transform(x) / _tf.reduce_min(self.ranges(), axis=0)
 
 
 def neighbour_radius(x, n_near):

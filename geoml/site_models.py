@@ -21,7 +21,7 @@ and a tree of latent nodes -- but conditions each location on the data
 nearest it instead of on inducing points. See `docs/subset-conditioning.md`.
 """
 
-__all__ = ["SiteVGP"]
+__all__ = ["SiteVGP", "CoregionalGP"]
 
 from collections.abc import Sequence
 
@@ -1972,3 +1972,419 @@ class SiteVGP(_models._NearestConditioning, _models._GPModel):
                 "a %s likelihood predicts from realizations: n_sim must be "
                 "at least 1" % type(self.likelihoods[0]).__name__)
         super().predict(newdata, n_sim, n_near, tiles)
+
+
+class CoregionalGP(_models._NearestConditioning, _models._GPModel):
+    """
+    Several continuous variables that share latent fields, each location
+    conditioned on the data nearest it.
+
+    The linear model of coregionalization with Gaussian noise: variable `p`
+    is its warping of `sum_l w[p, l] g_l` plus noise, the `g_l` independent
+    fields of unit variance with a kernel and ranges of their own and `w` a
+    learned weight matrix (`geoml.latent.sites.SiteMixing`). The model is
+    still conjugate, so there are no sites: a row is cokriged on its
+    *neighbourhood*, the `n_near` nearest rows that carry a value of any
+    variable, with all the values of all the variables those rows carry, and
+    the kernels, ranges, weights, noises and warpings are trained on the
+    nearest-neighbour (Vecchia 1988) likelihood in which each row's values
+    are given jointly after its earlier neighbours'. A row need not carry
+    every variable. Built as `SiteVGP` is, and of the same shared code
+    (`models._NearestConditioning`: tiles, blocks, search ellipsoid,
+    realizations). Design record: `docs/subset-conditioning.md`.
+
+    ```python
+    root = geoml.latent.sites.SiteInput(data, transform)
+    g1 = geoml.latent.sites.SiteGP(root, kernel=geoml.kernels.Matern32())
+    g2 = geoml.latent.sites.SiteGP(root, kernel=geoml.kernels.Matern32())
+    mixing = geoml.latent.sites.SiteMixing(g1, g2, size=3)
+    model = geoml.site_models.CoregionalGP(
+        data, {"A": geoml.likelihood.Gaussian(),
+               "B": geoml.likelihood.Gaussian(),
+               "C": geoml.likelihood.Gaussian()}, mixing)
+    ```
+
+    Parameters
+    ----------
+    data
+        A `PointData` object. Each variable's rows with no value (and its
+        censored ones, with a warning) are left out of that variable.
+    variables
+        The names of the variables, a list, or a mapping from each name to
+        its likelihood (then `likelihoods` is left out).
+    likelihoods
+        One `Gaussian` of one component for each variable, in order, each
+        with its own warping and noise. Any other likelihood is not built.
+    latent_network
+        The `SiteMixing` leaf, of as many outputs as there are variables.
+    options
+        Only `verbose`, `jitter`, `prediction_batch_size` and `seed` are
+        read. Realizations take the seed `options.seed + l` for latent `l`'s
+        prior draw and `options.seed + p` for variable `p`'s noise draws,
+        as `SiteVGP`'s independent variables take them.
+    n_near, n_near_predict
+        The neighbourhood's size in rows, to train and to predict. The
+        cokriging system has `M n_near` entries, so a cost of
+        `O((M n_near)^3)` a row. A row whose neighbourhood carries no value
+        of variable `p` is predicted at the prior for `p`; `unconditioned`
+        flags only rows with no data of any variable at all.
+    search
+        A `SearchEllipsoid`, as in `SiteVGP`.
+
+    Raises
+    ------
+    NotImplementedError
+        For a likelihood that is not a `Gaussian` of one component.
+    ValueError
+        For a leaf that is not a `SiteMixing` of as many outputs as
+        variables, a kernel that is not a function of the distance alone,
+        or a variable with fewer than two values.
+    """
+    def __init__(self, data: "_data.PointData",
+                 variables: "Sequence[str] | dict",
+                 likelihoods: "Sequence[_lk.Gaussian] | None" = None,
+                 latent_network: "_sites.SiteMixing | None" = None,
+                 options: "_models.GPOptions | None" = None,
+                 n_near: int = 64, n_near_predict: int = 128,
+                 search: "_neighbours.SearchEllipsoid | None" = None):
+        self._check_neighbours(n_near, search)
+        if int(n_near_predict) != n_near_predict or n_near_predict < 1:
+            raise ValueError("n_near_predict must be an integer of at least "
+                             "1, got %r" % (n_near_predict,))
+        if isinstance(variables, dict):
+            if likelihoods is not None:
+                raise ValueError(
+                    "the likelihoods were given twice: once beside each "
+                    "variable and once as `likelihoods`; give one or the "
+                    "other")
+            names, likelihoods = list(variables.keys()), \
+                list(variables.values())
+        else:
+            names = [variables] if isinstance(variables, str) \
+                else list(variables)
+            if likelihoods is None:
+                raise ValueError(
+                    "no likelihoods: pass one per variable, or name each "
+                    "beside its variable as `variables={name: likelihood}`")
+            likelihoods = [likelihoods] \
+                if isinstance(likelihoods, _lk._Likelihood) \
+                else list(likelihoods)
+        if len(names) != len(likelihoods):
+            raise ValueError(
+                "%d variable(s) but %d likelihood(s); each variable takes "
+                "exactly one" % (len(names), len(likelihoods)))
+        if len(set(names)) != len(names):
+            raise ValueError("a variable is named twice")
+        for name, likelihood in zip(names, likelihoods):
+            if type(likelihood) is not _lk.Gaussian or likelihood.size != 1:
+                raise NotImplementedError(
+                    "CoregionalGP takes a Gaussian likelihood of one "
+                    "component for each variable: the model is conjugate "
+                    "only then, and a likelihood that is not Gaussian on "
+                    "mixed outputs needs sites that are joint across the "
+                    "variables, which are not built; %r has %s of size %d"
+                    % (name, type(likelihood).__name__, likelihood.size))
+            if likelihood.sharpness != 1 \
+                    or getattr(likelihood, "nugget_range", None) is not None:
+                raise ValueError("CoregionalGP reads a likelihood without a "
+                                 "`sharpness` or a `nugget`")
+        if not isinstance(latent_network, _sites.SiteMixing):
+            raise ValueError(
+                "latent_network must be the tree's leaf, a SiteMixing; got "
+                "%s" % ("nothing" if latent_network is None
+                        else type(latent_network).__name__))
+        if latent_network.size != len(names):
+            raise ValueError(
+                "the leaf has %d outputs and there are %d variables: one "
+                "output each" % (latent_network.size, len(names)))
+        for node in latent_network.parents:
+            if not isinstance(node.kernel, self._KERNELS):
+                raise ValueError(
+                    "CoregionalGP takes kernels of %s, functions of the "
+                    "distance alone; got %s" % (
+                        ", ".join(k.__name__ for k in self._KERNELS),
+                        type(node.kernel).__name__))
+        if isinstance(data, _data.GaussianData):
+            raise ValueError("CoregionalGP reads the coordinates alone, and "
+                             "the data's locations are uncertain")
+        if data.get_batched_support([0] if data.n_data else []) is not None:
+            raise ValueError("CoregionalGP models points, and the data carry "
+                             "a support")
+        raw, keeps = [], []
+        for name in names:
+            if name not in data.variables:
+                raise ValueError("%r is not a variable of the data" % name)
+            variable = data.variables[name]
+            if not isinstance(variable, _data.ContinuousVariable):
+                raise ValueError(
+                    "CoregionalGP models continuous variables, %r is a %s"
+                    % (name, type(variable).__name__))
+            y, has_value = variable.get_measurements()
+            keep = (has_value[:, 0] == 1.0) \
+                & (_models._censoring_codes(variable)[:, 0] == 0)
+            if (has_value[:, 0] == 1.0).sum() > keep.sum():
+                _warnings.warn("CoregionalGP leaves out the %d censored "
+                               "data of %r" % (
+                                   (has_value[:, 0] == 1.0).sum()
+                                   - keep.sum(), name))
+            if keep.sum() < 2:
+                raise ValueError("CoregionalGP needs at least 2 data with a "
+                                 "value of %r, got %d" % (name, keep.sum()))
+            raw.append(y[:, 0])
+            keeps.append(keep)
+
+        super().__init__(options=options)
+
+        self.data = data
+        self.variables = list(names)
+        self.likelihoods = list(likelihoods)
+        self.leaves = [latent_network]
+        self.latent_network = latent_network
+        self.n_near = int(n_near)
+        self.n_near_predict = int(n_near_predict)
+        self._register(latent_network)
+        for likelihood in self.likelihoods:
+            self._register(likelihood)
+        stored = data.metadata.get("declustering")
+        for variable, likelihood, y, keep in zip(
+                names, self.likelihoods, raw, keeps):
+            likelihood._bind(data.variables[variable])
+            likelihood.initialize(
+                y[keep, None], weights=None if stored is None
+                else _np.asarray(stored.values, dtype=float).ravel()[keep])
+
+        self.training_log = []
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(1e-2, 1, 0.999),
+            amsgrad=True
+        )
+
+        # the rows that carry a value of some variable, and which values
+        # they carry; where a variable has none the value is a placeholder
+        # that the mask hides
+        rows = _np.any(keeps, axis=0)
+        there = _np.stack(keeps, axis=1)[rows]
+        values = _np.stack([_np.where(k, y, _np.median(y[k]))
+                            for y, k in zip(raw, keeps)], axis=1)[rows]
+        self._kernel = [node.kernel for node in latent_network.parents]
+        self._n_data = int(rows.sum())
+        self._x = _tf.constant(data.coordinates[rows, :], _tf.float64)
+        self._y = _tf.constant(values, _tf.float64)
+        self._there = _tf.constant(there, _tf.float64)
+        # an array of M outputs makes arrays M^2 as large as one variable's
+        self._BLOCK = max(1, type(self)._BLOCK // len(names) ** 2)
+        self._build_neighbourhoods(search)
+
+    def __repr__(self):
+        s = "Coregional Gaussian process model of %d variables\n\n" \
+            % len(self.variables)
+        s += "Variables: %s\n" % ", ".join(self.variables)
+        s += "Neighbourhood: %d rows to train, %d to predict\n" % (
+            self.n_near, self.n_near_predict)
+        if self.search is not None:
+            s += "Search: %r\n" % (self.search,)
+        s += "\nLatent layer:\n" + str(self.leaves[0])
+        for name, likelihood in zip(self.variables, self.likelihoods):
+            s += "\nLikelihood of %s:\n%s" % (name, likelihood)
+        return s
+
+    def set_learning_rate(self, rate):
+        self.optimizer = _tf.keras.optimizers.Adam(
+            _tf.keras.optimizers.schedules.ExponentialDecay(rate, 1, 0.999),
+            amsgrad=True
+        )
+
+    def _transform(self, x):
+        return self.leaves[0].in_ranges(x)
+
+    def _noise(self):
+        """The noise variances of the variables, `[M]`."""
+        return _tf.stack([lik.parameters["noise"].get_value()[0, 0, 0]
+                          for lik in self.likelihoods])
+
+    def _predict_neighbours(self):
+        return self.n_near_predict
+
+    def _warped(self):
+        """The values on the latent scale `[n, M]` and the log-derivative
+        of each variable's warping `[n, M]`, as the warpings are now."""
+        values, derivatives = [], []
+        for m, likelihood in enumerate(self.likelihoods):
+            likelihood.warping.refresh()
+            z, log_derivative = likelihood.warping.forward(
+                self._y[:, m:m + 1])
+            values.append(z[:, 0])
+            derivatives.append(_tf.reshape(log_derivative, [-1]))
+        return _tf.stack(values, axis=1), _tf.stack(derivatives, axis=1)
+
+    @_tf.function
+    def _log_likelihood(self, rows, jitter):
+        """Sum over the rows of `log p(z_i | z_G(i))` plus the warpings'
+        log-derivatives, times the number of rows over those summed; the
+        values of a row are given jointly and the missing ones left out."""
+        earlier = _tf.gather(self._earlier, rows)
+        present = earlier < self._n_data
+        safe = _tf.where(present, earlier, 0)
+        width = int(self._earlier.shape[1])
+        node = self.leaves[0]
+        z, log_derivative = self._warped()
+        x_near = _tf.reshape(
+            self._transform(_tf.reshape(_tf.gather(self._x, safe),
+                                        [-1, self._x.shape[1]])),
+            [_tf.size(rows), width, -1])
+        there = _tf.gather(self._there, rows)
+        taken = _tf.gather(self._there, safe) \
+            * _tf.cast(present, _tf.float64)[:, :, None]
+        terms = _nearest.mixed_log_density(
+            self._kernel, node.scales(),
+            node.parameters["weights"].get_value(), x_near,
+            _tf.gather(z, safe), taken, self._noise(),
+            self._transform(_tf.gather(self._x, rows)),
+            _tf.gather(z, rows), there, jitter)
+        total = _tf.reduce_sum(terms + _tf.reduce_sum(
+            _tf.gather(log_derivative, rows) * there, axis=1))
+        return total * (self._n_data / _tf.cast(_tf.size(rows), _tf.float64))
+
+    def train_full(self, max_iter: "int | None" = None,
+                   batch_size: "int | None" = None):
+        """
+        Model training: `NearestGP.train` on the joint nearest-neighbour
+        likelihood. Adam on its negative over the transform's, kernels',
+        ranges', weights', warpings' and noises' parameters together; a
+        call continues where the last stopped and appends to
+        `training_log`. The ordering and neighbourhoods are those of the
+        rows, found at the start of the call.
+
+        A full batch builds arrays `M^2 L` times those of one variable
+        (`M` variables, `L` latents) for every row at once: for many rows
+        give `batch_size`.
+
+        Parameters
+        ----------
+        max_iter
+            The number of iterations, 1000 if left out.
+        batch_size
+            How many rows' terms each iteration sums, drawn without
+            replacement and scaled by the number of rows over `batch_size`;
+            `None` is the full batch.
+        """
+        self.train(1000 if max_iter is None else max_iter, batch_size)
+
+    # ------------------------------------------------------------------ #
+    # prediction: what the shared `predict` asks of a model
+    # ------------------------------------------------------------------ #
+    def _prediction_inputs(self):
+        z, _ = self._warped()
+        node = self.leaves[0]
+        return ((z, self._there, node.scales(),
+                 node.parameters["weights"].get_value()), self._noise(),
+                None)
+
+    def _realization_mixture(self):
+        return [_models._kernel_mixture(kernel) for kernel in self._kernel]
+
+    def _prior_draw(self, mixture, dim, n_sim):
+        return [_models._prior_draw(m, dim, n_sim, self.options.seed + l)
+                for l, m in enumerate(mixture)]
+
+    def _declare_outputs(self, newdata, n_sim):
+        for name in self.variables:
+            if name not in newdata.variables.keys():
+                self.data.variables[name].copy_to(newdata)
+            newdata.variables[name].allocate_simulations(n_sim)
+
+    def _store_outputs(self, newdata, rows, output):
+        for name in self.variables:
+            newdata.variables[name].update(
+                rows, unconditioned=output["unconditioned"], **output[name])
+
+    def _tile_realizations(self, x_data, safe, present, x_rows, n_here,
+                           n_rows, n_sim, dim, prior, kriging, z_near, taken,
+                           noise, scales, weights):
+        """The realizations `[tiles, rows, M, n_sim]` of the outputs by
+        Matheron's rule (`geoml.latent.nearest.mixed_draws`): one prior draw
+        of every latent, mixed, and one noise draw per datum and variable,
+        shared by every row that uses them."""
+        used, back = _np.unique(safe, return_inverse=True)
+        back = back.reshape(safe.shape)
+        x_rows_flat = _tf.reshape(x_rows, [-1, dim])
+        one = _tf.constant(1.0, _tf.float64)
+        near = _tf.stack([_models._prior_at(
+            _tf.constant(x_data[used]) * s, draw, one)
+            for s, draw in zip(_tf.unstack(scales), prior)])
+        rows = _tf.stack([_models._prior_at(x_rows_flat * s, draw, one)
+                          for s, draw in zip(_tf.unstack(scales), prior)])
+        prior_used = _tf.einsum("pl,lus->ups", weights, near)
+        prior_rows = _tf.reshape(
+            _tf.einsum("pl,lrs->rps", weights, rows),
+            [n_here, n_rows, weights.shape[0], n_sim])
+        normals_used = _tf.stack([_network._location_normals(
+            _tf.constant(used[:, None], _tf.float64), n_sim,
+            [self.options.seed + m, 3], _models._NOISE_KEY)
+            for m in range(len(self.variables))], axis=1)
+        return _nearest.mixed_draws(
+            kriging, z_near, taken, noise, prior_rows,
+            _tf.gather(prior_used, back), _tf.gather(normals_used, back))
+
+    def _tile_answers(self, x_data, safe, present, x_rows, n_here, n_rows,
+                      n_sub, valid, n_sim, dim, y_data, noise, variance,
+                      jitter, prior):
+        """The fields `predict` writes for a block of tiles, for each
+        variable, as `{name: mapping for update}`: what
+        `_NearestConditioning._tile_answers` writes for one variable, from
+        the cokriging of all of them."""
+        z, there, scales, weights = y_data
+        z_near = _tf.gather(z, safe)
+        taken = _tf.gather(there, safe) \
+            * _tf.constant(present, _tf.float64)[:, :, None]
+        mean, var, kriging = _nearest.mixed_moments(
+            self._kernel, scales, weights, _tf.constant(x_data[safe]),
+            z_near, taken, noise, x_rows, jitter)
+        if n_sim > 0:
+            draws = self._tile_realizations(
+                x_data, safe, present, x_rows, n_here, n_rows, n_sim, dim,
+                prior, kriging, z_near, taken, noise, scales, weights)
+
+        def by_location(x):
+            x = _tf.reshape(x, [n_here * n_rows // n_sub, n_sub, -1])
+            return _tf.boolean_mask(x, valid.ravel())
+
+        output = {}
+        for m, (name, likelihood) in enumerate(
+                zip(self.variables, self.likelihoods)):
+            warping = likelihood.warping
+            mean_flat = _tf.reshape(mean[:, :, m], [-1])
+            var_flat = _tf.reshape(var[:, :, m], [-1])
+            total_flat = var_flat + noise[m]
+            average = _models._integrate_back(
+                warping, mean_flat[:, None], _tf.sqrt(total_flat)[:, None],
+                _lk._ROOTS_64, _lk._WEIGHTS_64)[0][:, 0]
+            if n_sim == 0:
+                spread = _models._noise_variance(
+                    warping, mean_flat, _tf.sqrt(var_flat),
+                    _tf.sqrt(noise[m]))
+            else:
+                sims, spread = _models._integrate_back(
+                    warping, _tf.reshape(draws[:, :, m, :], [-1, n_sim]),
+                    _tf.sqrt(noise[m]), _lk._ROOTS_8, _lk._WEIGHTS_8)
+                spread = _tf.reduce_mean(spread, axis=1)
+            fields = {
+                "mean": _tf.reduce_mean(by_location(mean_flat),
+                                        axis=1)[:, 0],
+                "variance": _tf.reduce_mean(by_location(total_flat),
+                                            axis=1)[:, 0],
+                "average_sim": _tf.reduce_mean(by_location(average),
+                                               axis=1)[:, 0],
+                "noise_variance": _tf.reduce_mean(by_location(spread),
+                                                  axis=1)[:, 0]}
+            if n_sim > 0:
+                within = by_location(sims)
+                fields["simulations"] = _tf.reduce_mean(within, axis=1)
+            if n_sub > 1:
+                fields["dispersion"] = _tf.reduce_mean(
+                    _tf.math.reduce_variance(within, axis=1), axis=1) \
+                    if n_sim > 0 else _tf.fill(
+                        [int(_np.sum(valid))],
+                        _tf.constant(_np.nan, _tf.float64))
+            output[name] = fields
+        return output

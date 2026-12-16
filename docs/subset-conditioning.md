@@ -1995,6 +1995,64 @@ nearest arms' prediction does not grow with the number of data (1 s for 73
 s at 226k), and its training has the cost of the number of conditionals in
 a step, not of N (97 s at N = 20 000 against 61 s at 5 000, `near32`).
 
+### Correlated variables (2026-12-16, step V4e)
+
+`site_models.CoregionalGP` (a model of its own beside `SiteVGP`: its
+parameters and its neighbourhoods differ, and `SiteVGP`'s registration order
+stays as it was) is the linear model of coregionalization with Gaussian
+noise. Variable `p` is its warping of `sum_l w[p, l] g_l` plus noise
+`s_p`; the `g_l` are independent unit-variance fields, each with its own
+kernel and ranges (`SiteGP` leaves), and `w` is the `[M, L]` weight matrix of
+`SiteMixing` (`geoml.latent.sites`). The model stays conjugate: no sites.
+
+**Conditioning.** The joint covariance of the outputs at rows `i`, `j` is the
+`M x M` block `C_ij = sum_l w_l w_l^T k_l(x_i, x_j)`, plus `diag(s)` when
+`i = j`. A row's *neighbourhood* is its `n_near` nearest rows that carry a value
+of *any* variable (one search, one set of neighbours for all variables: simple,
+and a variable measured at few rows still borrows from the rows of the
+others); the system holds every observed value of those rows, `<= M n_near`
+entries, an absent value being left out (a unit diagonal and zero off the
+diagonal in the code, which does not change the others). The prediction is
+simple kriging on that system, so cokriging in a moving neighbourhood, and
+`n_near >= N` gives the dense cokriging. A row whose neighbourhood holds no
+value of variable `p` is the prior for `p`; `unconditioned` flags only rows with
+no data of any variable.
+
+**Likelihood.** Each row, in the coarse-to-fine ordering of `NearestGP`, gives
+its own observed values jointly (an `M x M` block, not variable by variable)
+given its earlier neighbours' values; the warpings' log-derivatives enter once
+per observed value. Kernels, ranges, weights, noises and warpings are trained
+together (`train_full`, Adam). A full batch builds arrays `M^2 L` times one
+variable's, so for many rows give `batch_size`.
+
+**Realizations** draw one random-feature prior per latent (`options.seed + l`)
+and one noise draw per row and variable (`options.seed + p`), and correct each
+by the Matheron rule on the joint neighbourhood, so the cross-correlation of
+the outputs is kept. Non-Gaussian likelihoods raise `NotImplementedError`.
+
+**Identifiability.** A latent's sign is not identified (a weight column may come
+out negated), nor are weights and kernel scale apart from the unit variance.
+
+**Gates** (`docs/benchmarks/site_coregional_gates.py`, its log
+`site_coregional_gates.log`; one run each, CPU, thresholds fixed in the script
+before the runs):
+
+| Gate | Result |
+|---|---|
+| (a) `n_near` all, against NumPy's dense joint Gaussian, jitter 1e-12 | log likelihood 3.5e-12 (isotopic), 2.6e-11 (heterotopic: 140 of 180 values); fields 2e-12; at the default jitter 1e-9 the log likelihood differs by 5e-8 in absolute terms (1e-11 relative to its size) |
+| (b) identity weights held against `SiteVGP`'s independent variables | log likelihood 6e-14, 9e-13; fields and realizations 2e-14 (isotopic, neighbourhoods 15 and all), fields 3e-14 (heterotopic). With values missing the noise normals are indexed by row, and a one-variable model numbers only its own rows, so realizations and `noise_variance` then differ in the stream, not in the law |
+| (c) 600 rows in 2-D, two latents, three variables, the third at 150 rows | neighbourhoods 32 and 64 against the dense cokriging at the generating parameters: RMS sd difference 3e-5 and 1e-6 of the dense sd, variance ratio 1.0000 to 1.0003, RMS mean difference 0.007 and 0.001 dense sd; RMSE of the third variable against the field 0.475 with cokriging, 0.657 from its own data alone. The problem is easy: ranges of 1.0 and 0.3 of 40 with 600 rows, so 32 rows already hold nearly all the information |
+| (d) training from a neutral start, 300 rows, 800 full-batch steps (97 s) | ranges 1.166 and 0.328 against the dense maximum likelihood's 1.153 and 0.328 (generating 1.0 and 0.3), noises 0.099, 0.153, 0.135 against 0.099, 0.153, 0.135; the output covariance at lag zero and at 0.3 range within 0.017 of the dense one (tolerance 0.1) |
+| (e) Jura, seven metals, held-out RMSE/sd and CRPS/sd, trained by their own defaults, one run | `CoregionalGP` (3 latents, 500 minibatch steps of 64 rows, 273 s) 0.940 and 0.498 on the mean over metals; `VGPNetwork` (`Linear(BasicGP(size=3))`, 120 inducing points, 12 s) 0.947 and 0.518. The values are close, per metal a difference of up to 0.09 in either direction (Cd 1.070 against 1.162; Zn 0.973 against 1.009; Co 0.758 against 0.724); a difference of this size is within what a second run could change, and the isotopic Jura gains little from cokriging (`docs/roadmap.md`) |
+| (f) 2000 realizations at held-out rows | every covariance entry within 2.4 standard errors (all rows in the neighbourhood) and 1.8 (64 neighbours); the means of draws of the random-feature prior are biased as they are in `SiteVGP` (a property of the feature prior, not of this step) |
+| (g) `NearestGP`, `GP`, `SiteVGP` (one variable, independent variables, probit and Laplace sites) against HEAD 44be0bb | 98 arrays, bit-identical |
+
+**Mutation checks**: a transposed weight matrix, the noise of one variable
+dropped, the noise draw of the Matheron correction dropped, and the Jacobian
+of the warpings dropped each fail at least two of the tests of
+`test_site_coregional` (the first two ran against a dense reference built from
+the likelihoods' own parameters).
+
 ## 4. Where it attaches: A, built
 
 Three ways, in the order of how much they change; A was chosen and built.

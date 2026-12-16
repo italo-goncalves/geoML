@@ -6,7 +6,7 @@ points, every location conditioned on its nearest data. Design record:
 
 ```{eval-rst}
 .. automodule:: geoml.site_models
-   :members: SiteVGP
+   :members: SiteVGP, CoregionalGP
    :show-inheritance:
 ```
 
@@ -15,6 +15,6 @@ Its tree is built of the nodes of `geoml.latent.sites`, not of
 
 ```{eval-rst}
 .. automodule:: geoml.latent.sites
-   :members: SiteInput, SiteGP, neighbour_radius, indicator_targets
+   :members: SiteInput, SiteGP, SiteMixing, neighbour_radius, indicator_targets
    :show-inheritance:
 ```

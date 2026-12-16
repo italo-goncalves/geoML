@@ -320,12 +320,28 @@ data rows (a row with no value of it has no site for it), its sites and its
 neighbourhoods, and the model trains them together as the sum of their
 objectives; the root's transform is shared, nothing else is. Two variables
 where one leaf reads the other are a second layer instead; latents that
-share nodes (a `LinearCombination`) are not independent and are not built.
-Step V4a of `docs/subset-conditioning.md`.
+share nodes are not independent, and with Gaussian likelihoods are
+*correlated variables* (below). Step V4a of `docs/subset-conditioning.md`.
 A categorical variable is the other case of several latents: one variable, a
 `CategoricalGaussianIndicator`, and a `SiteGP` of one latent a category, which
 are independent a priori and mean-field in the posterior (step V4b).
 _Avoid_: multi-output site model, multitask (the variables share no latent)
+
+**Correlated variables** (`site_models.CoregionalGP`):
+Several continuous variables, each with a Gaussian likelihood of one component
+and its own warping and noise, that share latent fields: variable `p` is its
+warping of `sum_l w[p, l] g_l`, the `g_l` independent `SiteGP` latents of
+unit variance and `w` a learned weight matrix (`latent.sites.SiteMixing`, the
+linear model of coregionalization). The model is conjugate, so there are no
+sites: a row is cokriged on its neighbourhood, the nearest rows that carry a
+value of any variable, with every value of every variable they carry, and the
+row's own values are one term of the nearest-neighbour likelihood, given
+jointly. A row may carry some variables and not others; a row with none is
+left out. Step V4e of `docs/subset-conditioning.md`.
+_Avoid_: multi-output site model, multitask (the variables here do share
+latents, which `Independent variables` do not), cokriging model (the rule, not
+the model), coregionalization node (it is a leaf of the tree, not a node
+that coregionalizes anything else)
 
 **Neighbourhood**:
 The data a location conditions on, chosen by count and optionally limited

@@ -351,6 +351,19 @@ datum equals it; and the experts' RMSE in the step above was probably overstated
 2% to 7%, apparently because their `prediction` was the mean of two draws (CRPS and
 coverage are not affected). The verdict of the step above is restated in
 `docs/subset-conditioning.md` ("Were the experts fair?").
+* **`site_models.CoregionalGP` and `latent.sites.SiteMixing`, step V4e:
+correlated variables.** Several continuous variables that share latents by a
+learned weight matrix (the linear model of coregionalization, Gaussian
+likelihoods only, each variable with its warping and noise): each row is
+cokriged on its `n_near` nearest rows that carry any variable, trained on the
+joint nearest-neighbour likelihood, with missing values per variable and
+realizations that keep the cross-correlation. Equal to the dense model with
+every row in the neighbourhood (1e-11 in the log likelihood) and to
+independent `SiteVGP` variables at identity weights; other likelihoods raise
+`NotImplementedError`. `SiteVGP`, `NearestGP`, `GP` and saved models are
+identical to the last bit (the shared `predict` code was factored, no result
+changed; save and open as before). Design record
+`docs/subset-conditioning.md`, "Correlated variables".
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop
