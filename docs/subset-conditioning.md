@@ -13,7 +13,10 @@ tiles on regular grids and block support (section 3, "Tiles and blocks"), and
 "Search ellipsoid"). Since 2026-12-15 (step V1) `site_models.SiteVGP` builds
 the same model in `VGPNetwork`'s form, ready for per-datum sites (section 3,
 "The site model"), and since step V3 it takes a second layer, a deep GP of
-two layers with a site to each datum (section 3, "A second layer").
+two layers with a site to each datum (section 3, "A second layer"). Since
+2026-12-16 (step V4d) section 3, "Large data against the experts", compares it
+with `VGPNetwork`'s blended experts on Walker Lake and on synthetic drillholes
+of up to 226 000 data, and found nothing in the package to change.
 
 The research behind this record is in the project "High density inducing
 points" (`report/subset_conditioning.pdf`, tests R0 to R8, each with its
@@ -1598,6 +1601,227 @@ Of the rest of what `SiteVGP` lacks, the ranking leaves out what is not a
 feature of the network: tiles through layers, `cross_validate` and
 `open(path, data=...)`.
 
+### Large data against the experts (step V4d)
+
+The test of the stated goal: does conditioning on the nearest data replace
+the blended experts of `VGPNetwork`? The script is
+`docs/benchmarks/nearest_vs_experts_large.py` (seed 20261215, Philox named
+where a geoML generator is made, CPU only; `queue`, `summary`, `figures`),
+the claims and the verdict rule were written before any full run in
+`docs/benchmarks/nearest_vs_experts_large_claims.txt` (not edited since),
+every run's row is in `docs/benchmarks/nearest_vs_experts_large.jsonl`, the
+derived tables (seams, variograms, fidelity) in
+`nearest_vs_experts_large_analysis.json`, and the figures in
+`docs/benchmarks/figures/nearest_vs_experts_*`. **Every figure below is one
+run, one seed, one layout, on a machine that was shared with other work**:
+seconds and memory are single measurements, not medians; memory is the
+process's peak working set (the whole run: data, build, training, the
+prediction of the grid, the 20 realizations and, for the experts, the
+weights read for the seam figures; read with `GetProcessMemoryInfo` because
+`psutil` is not installed) and so says what the run needed, not what the
+prediction alone did. The jsonl also holds the peak at the end of the moments
+(`peak_mb_moments`) and of training. No package code changed in this step.
+The rows carry no start and end times (the script now writes them, for
+runs from here on); the arrays of predictions were not kept (the runs
+folder is ignored by git and was deleted), so `summary` and `figures` need the
+arms re-run; and the queue in the script lacks `expAlong`, `expBlong` and the
+54k `expB`, which were run by hand. A re-run of one 5 000-point arm by a
+reviewer, from another seed, gave the same scores to 0.4% in RMSE.
+Convergence: the experts' objectives were still rising at the end in
+every arm, and so were the nearest arms' at 20 000 and 226 000 (a noisy
+minibatch estimate: its change over the last fifth of the steps is noise,
+not a gain), and the exact GP's was not at its optimum; the verdicts
+below, C4 included, are for these budgets.
+
+*What was run.* All arms learn the kernel end to end from the same start.
+`NearestGP` (`near32`, `near64`: 32 and 64 neighbours; Adam, learning rate
+0.05, minibatches of 4 000 conditionals from N = 20 000) against
+`VGPNetwork` of experts (`BasicInput(experts, ...)`, `train_full` in 400 to
+800 steps up to N = 5 000, `train_svi` above, same learning rate): `expA`
+the manual's construction (`grid_experts(step 10, block 8)` on Walker, 16
+experts of 100 points; on the drillholes k-means centres, 3 000 points in
+24 experts) and `expB` a larger budget (step 5, block 14: 20 experts of 256
+points; 6 000 points in 48 experts, run only in the long form below).
+Problems: **P1** the Walker exhaustive grid (78 000 cells, V with
+`BoxCox(shift=1)` and `ZScore` as the manual's case study), N = 5 000
+(random and preferentially clustered samples) and N = 20 000 (the same two),
+the rest held out as the truth (73 000 and 58 000 cells); **P2** a
+synthetic 3-D drillhole set, N = 53 804 (1 200 holes) and 225 714, data from an anisotropic Matern 3/2 field (ranges 300, 120 and
+30 m, azimuth 30 degrees, noise variance 0.1225 of a unit field) simulated by circulant embedding on a
+200 x 150 x 60 grid (verified against the theoretical semivariance, within
+2% at six lags), so neither model's construction favours it; predicted on a
+225 000-cell block model and scored on the cells with no datum; **P3** Walker thresholded in
+3 classes (at the 0.40 and 0.75 quantiles), N = 5 000, `SiteVGP` against
+`VGPNetwork` of experts. The reference **M3** is the exact `GP` at N = 5 000
+only, trained by L-BFGS-B on its own log likelihood in 25 evaluations (687 s;
+Adam is not feasible there, one gradient takes 28 s) and *not at its
+optimum* (the objective was still rising by about 1 nat per 5 evaluations).
+
+*What was cut.* Against the targets: N = 20 000 clustered ran `near64` and
+`expA` only; N = 200 000 ran `near64` and `expA` only, `expA` at 20 epochs
+(the objective still falling by about 300 nats an epoch at the end); no
+`expB` at either 50 000 or 200 000 apart from the long form below (12 000
+inducing points in 96 experts took 242 s an epoch and over 19 minutes of
+cold prediction at 14 GB in a pilot, killed; the budget was cut to 6 000 in
+48); the `exact` reference at N = 5 000 random only. The experts at N = 53 804 were not settled at 20 epochs, so they were
+run again at 100 epochs (`expAlong`) and `expB` at 40 (`expBlong`); their
+objectives were still creeping at the end (`expAlong` by about 7 nats an epoch
+between epochs 60 and 90 at a total near -102 000, `expBlong` by about 90 an
+epoch at epoch 35 of 40), and the
+experts of Walker at N = 5 000 likewise (`expB` about 12 nats per 50 steps at
+its end). The number of steps was set by pilots, not tuned per metric. Whether
+a different learning rate, more inducing points or a different trainer would
+bring the experts to the exact GP was not tried.
+
+*Scores* (held-out cells; RMSE and CRPS in the field's units; cover90 the
+share inside the 90% interval; var z the variance of the standardized errors;
+train and predict in seconds, the experts' build in brackets; peak in MB):
+
+| problem | arm | RMSE | CRPS | cover90 | var z | train s | predict s | peak MB |
+|---|---|---|---|---|---|---|---|---|
+| Walker 5k random | near32 | 109.7 | 54.19 | 0.908 | 1.03 | 61 | 1 | 1 674 |
+| | near64 | 109.7 | 54.19 | 0.908 | 1.03 | 270 | 1 | 4 648 |
+| | expA | 132.5 | 66.97 | 0.942 | 0.73 | 419 | 17 | 4 994 |
+| | expB | 125.2 | 61.40 | 0.939 | 0.76 | 716 | 48 | 7 542 |
+| | exact GP | 109.7 | 54.24 | 0.909 | 1.02 | 687 | 59 | 5 674 |
+| Walker 5k clustered | near32 | 121.0 | 61.46 | 0.927 | 0.84 | 59 | 1 | 1 780 |
+| | near64 | 120.3 | 61.11 | 0.927 | 0.83 | 267 | 1 | 4 630 |
+| | expA | 145.6 | 73.62 | 0.921 | 0.88 | 421 | 17 | 4 980 |
+| | expB | 139.9 | 67.52 | 0.926 | 0.85 | 711 | 49 | 7 568 |
+| Walker 20k random | near32 | 92.66 | 45.02 | 0.911 | 1.02 | 97 | 1 | 1 451 |
+| | near64 | 92.63 | 45.02 | 0.911 | 1.02 | 434 | 1 | 3 562 |
+| | expA (60 epochs) | 121.5 | 61.96 | 0.937 | 0.77 | 137 | 17 | 3 698 |
+| | expB (20 epochs) | 119.5 | 59.52 | 0.936 | 0.80 | 171 | 49 | 4 765 |
+| Walker 20k clustered | near64 | 85.72 | 42.08 | 0.929 | 0.79 | 433 | 1 | 3 558 |
+| | expA | 116.4 | 58.51 | 0.946 | 0.66 | 136 | 17 | 3 701 |
+| drillholes 54k | near32 | 0.938 | 0.500 | 0.906 | 0.97 | 112 | 9 | 1 710 |
+| | near64 | 0.935 | 0.498 | 0.907 | 0.96 | 481 | 8 | 3 997 |
+| | expA (20 epochs) | 1.503 | 0.914 | 0.527 | 6.21 | 344 (81) | 92 | 5 578 |
+| | expAlong (100) | 1.380 | 0.836 | 0.543 | 5.87 | 1 559 (71) | 92 | 5 568 |
+| | expBlong (40) | 1.250 | 0.713 | 0.635 | 3.53 | 1 390 (160) | 288 | 8 741 |
+| drillholes 226k | near64 | 0.576 | 0.303 | 0.902 | 0.99 | 497 | 43 | 4 996 |
+| | expA (20 epochs) | 1.335 | 0.846 | 0.456 | 10.38 | 1 313 (343) | 89 | 5 547 |
+
+The truth is the noise-free field on the drillholes and the exhaustive
+value, a measurement, on Walker, where the noise stays in the predictive
+variance. Categorical (P3,
+73 000 cells): the network with experts 0.759 accuracy, log score 0.582,
+Brier 0.339 (206 s of training, 23 s to predict, 4 741 MB); `SiteVGP` with
+the kernel *fixed at the network's trained range* (`train_full` is refused
+for a categorical variable, so the range cannot be trained there; the sites
+are fitted by `train_sites`, 26 s) 0.784, 0.578, 0.319 (3 s to predict, 1 266
+MB). The comparison is therefore not of two trainings: the kernel is the
+network's in both.
+
+*Against the exact GP* (N = 5 000, random, the 73 000 held-out cells,
+differences in the exact GP's predictive sd): `near32` 0.014, `near64` 0.011,
+variance ratio median 0.993 (5% 0.975, 95% 1.02 and 1.01); `expA` 1.08 sd,
+variance ratio median 2.04 (1.17 to 6.4); `expB` 0.81 sd, 1.67 (1.09 to
+3.9). The learned kernels: exact range 70.4, noise 0.0732; `near32` 63.8 and
+0.0738, `near64` 64.4 and 0.0733 (the range 8% to 9% short); the experts'
+effective range 486 and 323 and noise 0.283 and 0.241: three to seven times
+the range and a third of the signal in the noise, in every Walker problem
+(range 300 to 490, noise 0.24 to 0.37) and at the drillholes (maximum range
+1 156 to 1 459 against the truth's 300, 874 for `expBlong`). On the
+drillholes `near64` gives maximum, middle and minimum ranges 292, 123 and 30 m
+against 300, 120 and 30 and noise 0.1159 against 0.109 of the standardized
+field (`near32` 297 and 0.1158); the experts' ranges, 1 268, 416 and 131 m
+for `expAlong`, do not recover the geometry.
+
+*Realizations* (20 draws, on the whole Walker grid and on a mid-depth slab
+of the block model; semivariance at lags of 1, 2, 4, 8, 16 cells): at the
+drillholes `near64` gives 0.518, 1.369, 2.743, 3.859, 4.045 against the
+truth's 0.512, 1.378, 2.743, 3.817, 3.953; `expA` 0.083, 0.305, 0.910,
+1.672, 1.951 and `expBlong` 0.179, 0.623, 1.673, 2.643, 2.867 (too smooth at
+every lag, as the range says). On Walker (5 000 random) the exact GP's own
+realizations are at 3 229 at lag 1 against the truth's 5 778, `near64` at
+3 303 and the experts at 384 and 244: the shortfall against the truth is the
+exponential model's, which the nearest model shares with the exact GP, and
+the experts add a second one on top. *Seams*: the ratio of the increment
+variance across a boundary to that within it, divided by the same ratio of
+the truth on the same pairs (1 is no seam). The nearest model's tile
+boundaries: 1.00 to 1.05 on Walker, 1.02 (`near64`) and 1.17 (`near32`) at
+the 54k drillholes, 1.08 (`near64`) at 226k. The experts' own boundaries:
+`expB` 1.20, 1.32 and 1.22 on Walker and, at the drillholes,
+1.66 (`expA`), 1.56 (`expAlong`) and 1.69 (`expBlong`), where `near64` shows
+1.06, 1.06 and 1.00 at the same pairs. The experts'
+`expA` boundaries on Walker are not distinguishable from the exact GP's
+(1.03 to 1.10 for all models, the exact GP included: that part is the truth's
+own). The seam is real only at the drillholes and at `expB`.
+
+*Verdicts against the claims* (C1 to C7 of the claims file; "nearest is as
+good as the experts" if RMSE and CRPS of the best nearest arm are within 2%
+of the best experts', refuted above 5% worse):
+- **C1, accuracy: kept on all six continuous problems, and the other
+  way round**: the best nearest arm's RMSE over the best experts' is 0.88 and
+  0.86 (Walker 5 000 random, clustered), 0.78 and 0.74 (20 000), 0.75 (54k
+  drillholes against the long `expBlong`) and 0.43 (226k, against an
+  unsettled `expA`); CRPS 0.88, 0.91, 0.76, 0.72, 0.70, 0.36.
+- **C2, calibration: kept** except one marginal case: cover90 0.902 to 0.929
+  and variance of z 0.83 to 1.03 on every nearest arm, but 0.79 for `near64`
+  on Walker 20 000 clustered (the band is 0.80 to 1.25; the refutation bound
+  0.6 is not met). The experts cover 0.92 to 0.95 on Walker, over-wide
+  intervals with variance of z 0.66 to 0.88, and 0.46 to 0.64 at the
+  drillholes with variance of z 3.5 to 10.4: overconfident by a factor of two
+  to three in sd.
+- **C3, cost: kept on five of six.** Training plus cold prediction of the
+  best nearest arm against the best experts' with their build: 61 s against
+  765 s (5 000 random), 268 against 760 (clustered), 436 against 220 (20 000
+  random), 434 against 154 (20 000 clustered), 489 against 1 838 (54k), 540
+  against 1 745 (226k); peak memory smaller at 5 000 and at the drillholes, **not at 20 000**,
+  where the peaks at the end of the moments are 3 501 MB (`near64`, random)
+  and 3 512 (clustered) against 3 392 and 3 391 for `expA`, and the training
+  peak of `near64` is twice the experts' (3 482 against 1 829 MB; `near32`
+  1 403 MB at the end of the moments). **The nearest arm is slower at 20 000** (`near64`
+  434 s against the experts' 154 s and 220 s at 20 to 60 epochs, the second
+  only just inside the factor of two; `near32` took 97 s on the random
+  layout and was not run on the clustered one): the experts' training is
+  cheaper per step at that size, and what they pay is in accuracy. The
+  436 against 220 s at 20 000 random is one run each (the claims file asks
+  for a repeat under a ratio of 2; none was made), and `near32` (97 s,
+  RMSE 92.66 against 92.63) is the better cost point there. One
+  limit of the comparison: the experts were not trained to convergence.
+- **C4, fidelity to the exact GP: kept by the nearest arms** (0.011 and
+  0.014 sd, variance ratio 0.993) **and failed by the experts** (0.81 to 1.08
+  sd).
+- **C5, the kernel: kept by the nearest arms** (range 8% to 9% short at 5 000,
+  within 3% of the truth in the three ranges at the drillholes, noise 6%
+  high) and **failed by the experts**. The first run's azimuth for `near32`
+  (22.7 degrees against 30) was not checked against the convention of the
+  transform.
+- **C6, seams: kept** by `near64` at 54k (1.02, against 1.00 at the experts'
+  boundaries) and 226k (1.08, 0.97), and on Walker; **not kept by `near32`
+  at the 54k drillholes** (1.17: the tile's neighbours stretched over a
+  long thin range); the
+  experts' own-boundary ratios of 1.2 to 1.7 are the seam the nearest rule
+  removes.
+- **C7, categorical: kept** (accuracy 0.784 against 0.759, log score 0.578
+  against 0.582), with the caveat above that the kernel was the network's.
+
+*Where the nearest data do not replace the experts.* (1) The Gaussian
+kernel, which a neighbourhood does not serve (0.35 sd of error at 64
+neighbours, section 3); no problem here used it, so this step neither
+confirms nor refutes the limit. (2) A domain much wider than the range with
+sparse data: the cases here have 5 000 to 226 000 data over a few to
+several ranges; the wide-domain limit already measured stays. (3) Training:
+`near64` takes 430 to 480 s from N = 20 000 up and, at N = 5 000, is slower
+than `near32` by a factor of four with no gain in the scores (the two agree
+to the fourth digit); 32 neighbours is the default to ask for. (4) The
+experts take less time to train at N = 20 000 (see C3), and a categorical
+variable's range still comes from the network. (5) The experts were not trained to convergence in
+several arms (ELBO still falling at the end); the sign of the comparison does not depend on it at the
+drillholes (RMSE 1.50, 1.38 and 1.25 against 0.94 for `expA`, `expAlong` and
+`expBlong`) but the size of it may, and at Walker the experts' objectives
+were close to flat at their end. (6) Only one seed and one layout per
+problem: the differences in the table smaller than a few per cent should
+not be read.
+
+Two things that were not rediscovered here but confirmed on larger data: the
+nearest arms' prediction does not grow with the number of data (1 s for 73
+000 cells at 5 000 and at 20 000 data, 8 s for 225 000 cells at 54k data, 43
+s at 226k), and its training has the cost of the number of conditionals in
+a step, not of N (97 s at N = 20 000 against 61 s at 5 000, `near32`).
+
 ## 4. Where it attaches: A, built
 
 Three ways, in the order of how much they change; A was chosen and built.
@@ -1658,6 +1882,11 @@ scores or memory at equal time), then B's site machinery if it pays.
   the likelihood parameters of the kinked likelihoods, the Student-t's
   parameters, `cross_validate` and `open(path, data=...)` are not there
   either. V0e was not rerun in V2.
+- The large-data comparison (step V4d) is one seed and one layout a problem;
+  the experts were not trained to convergence at the drillholes and at
+  N = 20 000 and above, `expB` was run only at N = 54 000 (40 epochs) and
+  Walker, no Gaussian-kernel problem was included, and the categorical
+  comparison fixes `SiteVGP`'s kernel at the network's.
 - Random features for `Spherical` and `Cubic` (none exist today either).
 - A data container edited after construction: the data are read once.
 - The change to `BasicGP`'s whitened prior that section 2 describes.

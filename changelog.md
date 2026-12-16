@@ -317,6 +317,21 @@ categorical variable stays, but its reason changed: the range optimum it was
 measured against (0.60) is the non-negative bound's, the signed one is 0.672
 and rule S's 0.676 and 0.687 are within 2.2% of it (interpolated from a 7-point grid, one seed). Every model is identical
 to the last bit.
+* **Nearest data against the experts on large data (step V4d), no behaviour
+change.** `docs/benchmarks/nearest_vs_experts_large.py` (claims written before
+the runs in `..._claims.txt`, one seed a problem) trains `NearestGP` and
+`VGPNetwork` of blended experts end to end on Walker Lake (5 000 and 20 000
+data, random and clustered), on synthetic 3-D drillholes (54 000 and 226 000
+data) and, for a categorical variable, `SiteVGP` against the network. With 64
+neighbours the nearest model has the smaller RMSE and CRPS on every continuous
+problem (0.43 to 0.88 of the best experts' RMSE), matches the exact GP at 5 000
+data (0.011 sd) and learns the drillholes' ranges to 3%, with no seam at its
+tiles larger than 1.08 at 64 neighbours (1.17 at 32); the experts' effective
+ranges come out three to seven times too long and their drillhole intervals
+are overconfident. It trains 2 to 3 times more slowly than the experts, and peaks no lower in
+memory, at 20 000 data; the experts were not trained to convergence.
+Results in `docs/subset-conditioning.md` ("Large data against the
+experts"); the figures are in `docs/benchmarks/figures`.
 
 ## version 0.12.0
 Detection limits in `CensoredSimplex`, stochastic EM behind links that drop

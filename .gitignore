@@ -27,5 +27,9 @@
 # The doubly stochastic benchmark's per-run maps (23 MB), remade by its runs.
 /docs/benchmarks/figures/doubly_stochastic/maps/
 
+# The per-run arrays of the large-data benchmark (hundreds of MB), remade by
+# `docs/benchmarks/nearest_vs_experts_large.py`.
+/docs/benchmarks/nearest_vs_experts_large_runs/
+
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/

@@ -1,0 +1,80 @@
+Claims of docs/benchmarks/nearest_vs_experts_large.py (step V4d), written on
+2026-12-15 before any run of that script and not edited afterwards. The
+sizes below are targets; where a pilot's timing forces a smaller size, the
+design record (docs/subset-conditioning.md, "Large data against the experts")
+lists what was cut and the claims are read on what was run.
+
+QUESTION. The goal of the branch is to replace the blended experts of
+VGPNetwork by conditioning on the nearest data. Does it, on data large enough
+that the experts are what one would use, with the kernel learned end to end
+from the same start in both models?
+
+DEFINITIONS (all on held-out truth; the rows of the held-out set exclude every
+location that carries a datum).
+  arms: near32, near64 (NearestGP, n_near 32 and 64, predict at the model's
+  n_near and tiles on grids); expA, expB (VGPNetwork with experts, the manual's
+  lattice experts of 100 points and a larger budget); exact (GP, N = 5000
+  only). "Best nearest" is the arm of near32/near64 with the smaller RMSE at
+  that problem, "best experts" likewise over expA/expB.
+  RMSE, MAE: of `prediction` against the truth, in data units.
+  z = (warped truth - latent mean) / sqrt(predictive variance), latent units of
+  the arm's own warping; predictive variance is the field's plus the noise
+  where the truth is a measurement (Walker Lake cells) and the field's alone
+  where the truth is the noise-free field (the synthetic holes).
+  cover90 = share of |z| <= 1.645; varz = variance of z; CRPS from 20 quantiles
+  of the predictive law mapped back through the warping.
+  seam ratio of a set of boundary pairs (adjacent cells with different expert
+  of largest weight, or different tile): mean squared increment of the
+  realizations over the boundary pairs divided by the same over the other
+  pairs, over the same ratio of the truth on the same pairs.
+  wall seconds of training and of prediction are separate single runs on a
+  shared machine (a repeat is run where the claim depends on a ratio under 2).
+
+C1 ACCURACY. Nearest data replace the experts at a problem if
+  RMSE(best nearest) <= 1.02 RMSE(best experts) and CRPS(best nearest) <=
+  1.02 CRPS(best experts). They are refuted at that problem if
+  RMSE(best nearest) > 1.05 RMSE(best experts).
+C2 CALIBRATION. At a problem the nearest arms are calibrated if cover90 is in
+  [0.86, 0.94] and varz in [0.8, 1.25]; refuted if cover90 is outside
+  [0.80, 0.97] or varz outside [0.6, 1.6].
+C3 COST. Nearest data are at least as cheap if, at a problem where C1 holds,
+  (training seconds + prediction seconds of the best nearest) <= 2 x those of
+  the best experts, and the peak working set after prediction is not larger.
+C4 FIDELITY (N = 5000 only, the exact GP as reference). RMS difference of the
+  mean in the exact GP's posterior sd (read in the exact GP's warped scale) is
+  <= 0.15 for the best nearest and smaller than the best experts'; the ratio of
+  predictive variances (arm / exact) has a median within [0.9, 1.1].
+C5 KERNEL. The learned effective range of the best nearest is within 20 % of
+  the exact GP's (N = 5000), or, on the synthetic holes, within 25 % of the
+  truth's along each of the three axes; the noise variance within 30 % of the
+  exact GP's (Walker Lake) or of the truth's (holes).
+C6 SEAMS. The seam ratio of the best nearest, at the experts' boundaries and at
+  its own tile edges, lies in [0.9, 1.1], and is closer to 1 (in |ln|) than the
+  best experts' at the experts' boundaries.
+C7 CATEGORICAL (P3, N = 5000, three classes). SiteVGP at the network's
+  trained kernel has held-out accuracy >= the network's - 0.01 and a mean log
+  score (negative log of the probability given to the true class) <= the
+  network's + 0.02.
+
+VERDICT RULE. "Nearest data replace the experts" is stated for a class of
+problem (Walker Lake, holes, categorical) only if C1 holds at every problem of
+the class that was run, except at most one, and C2 does not refute at any.
+It is refuted for a class if C1 is refuted at two of its problems. Anything
+else is reported as mixed, with the problems on each side. C3 to C7 are
+reported as met or not met, each with its numbers, and do not change the
+verdict on accuracy; a replacement that is accurate but more expensive than
+2 x is said to replace the experts at a cost.
+
+NOT TESTED HERE, ALREADY KNOWN (docs/subset-conditioning.md): the Gaussian
+kernel, and domains of tens of ranges. The kernels are Exponential (Walker
+Lake, categorical) and Matern32 (holes). A claim about them is not made.
+
+REFUTATION BY THE RUN ITSELF. A crash, memory above 24 GB, a training that
+does not settle in the budget, or a prediction that takes more than an hour
+is a result and is reported as such; it is not repaired by a package change
+unless it is a defect (crash, memory blow-up, accidental O(N^2), a Python loop
+over rows), and then with a test.
+
+SEEDS. One seed per problem, SEED = 20261215 in the script, data layouts,
+truth fields and models from numpy Philox generators and geoml.set_seed; one
+replicate per cell unless the design record says otherwise.

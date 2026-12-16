@@ -1035,6 +1035,15 @@ approximation in blocks. The assessment:
   solve reaches that on two of four problems and diverges on the other two,
   and the two-layer child's gap is the sweeps' fixed point not being the
   bound's maximum (`docs/subset-conditioning.md`, "The site fit").
+  Step V4d run on 2026-12-15 and 16, same branch, and changed no code: the
+  gate's large-data arm ("goes on only if it beats the blend on scores or
+  memory at equal time") is met on scores, against experts as trained here
+  (not at convergence, one seed), not at equal time: on six continuous
+  problems of 5 000 to 226 000 data nearest 64 has 0.43 to 0.88 of the best
+  experts' RMSE and its kernel is the exact GP's or the truth's to 10% where
+  the experts' is three to seven times too long; it trains 2 to 3 times
+  slower and peaks no lower at 20 000 data (`docs/subset-conditioning.md`,
+  "Large data against the experts").
   Not done, so the entry stays open: block support and tiles
   in `GP`; `dispersion` without realizations; correlated latents, the
   other categorical likelihoods, the compositional and the joint-draw
