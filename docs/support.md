@@ -497,6 +497,26 @@ Where the build departs from the decisions above, and why.
   marginal case names the two options that switch a model to the joint
   rule. The user chose this over keeping the fan-out for old saves
   (9 December 2026), for a minor version that documents it.
+- **A prediction's realizations on a support are drawn as at points
+  (D12 reversed, 16 December 2026).** D12's independent within-support
+  draw, and the noise keyed by each row's location that carried what the
+  inducing points leave unexplained, made neighbouring blocks independent
+  in that part: on Assen 0.17's Run 8 (a reader on a walk, little
+  explained) residuals of face-adjacent 20 m blocks correlated at 0.02
+  under a 75 m range, and a contoured categorical realization came out a
+  lattice of one rounded cube per coarse block. A GP node now draws a
+  support's points through the route a point takes -- the shared
+  random-feature residual at a certain input, the parent's realizations
+  under a walk (`_support_point_draws`), the bare points standing for
+  their balls -- and the likelihood averages them as before. Gate
+  (`test_neighbouring_blocks_are_correlated_as_the_field_is`): the
+  neighbour correlation of block realizations against points averaged
+  into the same blocks, 0.54 / 0.95 before and 0.95 / 0.95 after on the
+  coordinates, 0.35 / 0.80 and 0.80 / 0.80 under a walk, whose block
+  variance had also been 27% high. Training keeps D12's draws (marginal
+  per row, `marginal_draws`), as does a node that draws its points'
+  residual as noise of its own (a kernel without random features, a
+  network not under the full variance).
 - **Supports of unequal weights** (a drillhole's intervals cut into
   different numbers of pieces) are read by their weights in prediction
   since stage 16, as in training.

@@ -1,3 +1,42 @@
+## version 0.12.2
+* **Neighbouring blocks are correlated in their realizations again.** Since
+0.11.0 a block's realization drew what the inducing points leave
+unexplained, and the variation inside it, from normals keyed by the block's
+own location, so in that part every block was independent of the next. On
+a network that explains little -- a reader on a `GPWalk` far from the holes
+-- that is nearly all of the variance: on Assen's Run 8 the residuals of
+adjacent 20 m blocks correlated at 0.02 under a 75 m range, and contoured
+categorical realizations came out as a lattice of rounded cubes, one per
+coarse block. A block's sub-blocks are now drawn as points are (the shared
+random-feature residual, or through the walk's realizations) and averaged:
+on the gate the neighbour correlation went from 0.54 to 0.95 on the
+coordinates and from 0.35 to 0.80 under a walk, each equal to the same
+blocks averaged from point realizations, and the walk's block variance,
+27% high before, matches them. Every variable predicted into a block model
+changes realization by realization, `dispersion` and the cut-off shares
+with them; training does not.
+* **`CategoryMapIndicator`'s `uncertainty`, `variance` and `mean` are read off the moments.** It
+weighed the entropy by the variance of the category margins over the
+realizations: a sample variance of a few draws (±30% at the default 20) of
+fields creased wherever a realization's deciding branch switches, so the
+map came out noisy where the entropy was smooth. Each category now takes the
+mean latent variance of the latents along its path through the map, held to
+[0, 1], as the other categorical likelihoods weigh the entropy by their
+latent variance; `uncertainty` is again between 0 and 1 and no longer
+depends on `n_sim`. The `variance` column, the margins' sample variance
+until now, reports the same per-category variance, as the other categorical
+likelihoods report the one they weigh the entropy by. The `mean` column
+(`indicator_mean`) was the average of each category's field over the
+realizations; it is now that field's expectation under the latent moments,
+taken over 64 fixed Sobol points across all the map's latents (`n_draws`),
+so it is the mean of what `simulations` holds, as in the other categorical
+likelihoods, and no longer moves with `n_sim`: measured within 0.034 latent
+standard deviations of the exact expectation, against 0.25 for 64
+realizations. A
+`MassFractionVariable` read through the map takes the same `uncertainty`,
+where it had the mean latent variance of every latent, whatever the
+category.
+
 ## version 0.12.1
 * **A diagram's arrow into a variable counts the values that arrive**, as
 every other arrow does, not the variable's columns. A likelihood that reads a

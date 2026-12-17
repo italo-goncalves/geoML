@@ -3719,7 +3719,8 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         Pseudo-samples of the Dirichlet prior on each simplex branch's
         shares; 0 switches it off.
     n_draws : int
-        Sobol points per location for a simplex branch's probabilities.
+        Sobol points per location for a simplex branch's probabilities,
+        and over all the latents for each category's predicted `mean`.
     n_far : int
         Sobol points for a simplex branch's shares of latent space.
 
@@ -3767,6 +3768,12 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                                                     n_far))
             self._branches.append(info)
         super().__init__(_contacts.map_latents(self.category_map))
+        # the fixed standard normal points the mean of each category's field
+        # is taken over, every latent at once: drawn once, so the mean does
+        # not move with the realizations a prediction asks for
+        self._mean_nodes = _scipy_ndtri(_np.clip(
+            _rnd.sobol_engine(self.size, 3000).random(n_draws),
+            1e-12, 1 - 1e-12))
 
         # every leaf: its label and its path, (branch, group) from the root,
         # the branches numbered in the order `map_branches` gives them
@@ -4097,9 +4104,46 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
                           for terms in per_category], axis=1)
 
+    def _category_mean(self, mu, var):
+        """(n, categories): the expectation of each category's field
+        (`_category_draws`) under the latent moments, by the fixed Sobol
+        points `_mean_nodes` -- the mean of what `simulations` holds, as
+        the other categorical likelihoods' `mean` is the mean of theirs,
+        but read off the moments rather than the realizations."""
+        nodes = _tf.constant(self._mean_nodes.T, mu.dtype)    # [size, k]
+        f = mu[:, :, None] + _tf.sqrt(var + 1e-12)[:, :, None] \
+            * nodes[None, :, :]
+        return _tf.reduce_mean(self._category_draws(f), axis=2)
+
+    def _category_variance(self, var):
+        """(n, categories): each category's latent variance, the mean of
+        the variances of the latents its leaves read along their paths.
+
+        Each latent is a GP of prior variance one, so this is the share of
+        the prior variance the data leave unexplained where the category
+        would be decided, the quantity the other categorical likelihoods
+        weigh the entropy by. Read off the moments, not the realizations,
+        whose sample variance changes from one location to the next with
+        the draws. Held to [0, 1], so a latent made wider than its prior
+        cannot push `uncertainty` past one. Reported as the category's
+        `variance` too."""
+        columns = []
+        for info in self._branches:
+            width = info["latents"] if info["kind"] == "simplex" else 1
+            columns.append(range(info["start"], info["start"] + width))
+        index = {label: i for i, label in enumerate(self.labels)}
+        average = _np.zeros([self.size, len(self.labels)])
+        for label, path in self._leaves:
+            for number, _ in path:
+                average[list(columns[number]), index[label]] = 1.0
+        average /= average.sum(axis=0, keepdims=True)
+        return _tf.clip_by_value(
+            _tf.matmul(var, _tf.constant(average, var.dtype)), 0.0, 1.0)
+
     _fractions = False
 
-    def _shares(self, prob, draws, var, n_splits, cutoffs, dominance):
+    def _shares(self, prob, draws, var, explained_var, n_splits, cutoffs,
+                dominance):
         """What a mass fraction stores: each category's share of a location
         -- one category at a point, its sub-blocks' or support points'
         share on a support -- in every realization, the probabilities'
@@ -4119,8 +4163,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                "noise_variance": _tf.fill(
                    _tf.shape(shares)[:2],
                    _tf.constant(_np.nan, prob.dtype)),
-               "uncertainty": _aggregate(_tf.reduce_mean(var, axis=1),
-                                         n_splits)}
+               "uncertainty": _aggregate(self.entropy_and_indicators(
+                   prob, self._category_variance(var), explained_var)[1],
+                   n_splits)}
         if cutoffs is not None:
             out["proportions"] = _proportions(values, cutoffs,
                                               n_splits=n_splits)
@@ -4136,14 +4181,16 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
         draws = self._category_draws(sims)
         if self._fractions:
-            return self._shares(prob, draws, var, n_splits, cutoffs,
-                                dominance)
-        draws_mean = _tf.reduce_mean(draws, axis=2)
-        draws_var = _tf.math.reduce_variance(draws, axis=2) + 1e-12
-        indicators = self._resolve(prob, draws_var, explained_var, n_splits,
-                                   draws)
-        output = {"mean": _aggregate(draws_mean, n_splits),
-                  "variance": _aggregate(draws_var, n_splits),
+            return self._shares(prob, draws, var, explained_var, n_splits,
+                                cutoffs, dominance)
+        # one mean and one variance per category, off the moments, as the
+        # other categorical likelihoods report theirs and weigh the entropy
+        # by
+        category_var = self._category_variance(var)
+        indicators = self._resolve(prob, category_var,
+                                   explained_var, n_splits, draws)
+        output = {"mean": _aggregate(self._category_mean(mu, var), n_splits),
+                  "variance": _aggregate(category_var, n_splits),
                   "probability": _aggregate(prob, n_splits),
                   "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)

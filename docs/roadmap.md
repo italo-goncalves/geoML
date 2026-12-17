@@ -668,6 +668,127 @@ not against geoML's experts. What carries over:
   chapter 17's deep model needed reseeding -- an observation, not a
   measurement on geoML.
 
+**What the nearest-data research gives geoML as it stands** (filed
+2026-12-16). A research project replaced the experts by conditioning each
+row on its nearest data; that model and its design record
+(`docs/subset-conditioning.md`) are on the branch
+`feat/subset-conditioning`, not merged. These are the findings that concern
+`VGPNetwork` and `BasicGP` as they are. Measured on 0.11.1 and 0.12.0, the
+code paths named re-read on 0.12.1; every figure numeric, on synthetic
+layouts or Walker, most from one layout or one run. None is built.
+
+- **M — Better random features for the realizations, and no whitening
+  under them.** The score is the relative error of the variance of
+  increments between neighbouring locations, against the model's own
+  posterior covariance: the rescale makes each marginal right and hides the
+  rest. As shipped, for the Matern kernels, it is 10-15% with inducing
+  points half a range apart and **38-50% at a quarter of a range or
+  closer** (19-25% for the exponential), in 2-D and 3-D; a `BasicGP` run
+  over 3 seeds of 4000 realizations agreed (26-47% in 2-D, Matern). Two
+  causes, and either fix alone leaves the other:
+  - *The frequencies.* Near the inducing points the prior draw is cancelled
+    but for its highest frequencies, which 1024 plain draws sample badly.
+    Conditioning on data with no whitening, Matern: 26-32% today; 8-9%
+    with frequencies drawn from a heavier tail and importance weights, in
+    cosine-sine pairs; 4-6% with the weights and a lattice but still one
+    cosine and a random phase a frequency, as `_features` writes them;
+    **0.5-1.4% with all three**. The proposal needs only the mixture
+    table: component `q` drawn with probability proportional to `w_q^(1/4)`,
+    the modulus stratified through the mixture's chi-square CDF, the
+    directions on a golden-angle lattice (a joint low-discrepancy set in
+    3-D) with one random rotation, the weight the ratio of the two
+    densities. Pairs take half the frequencies for the same feature count.
+  - *The whitening.* `_shared_prior_simulate` takes the prior draw at the
+    inducing points as `L G^-1 Phi(Z) w`, which is not the `Phi(Z) w` its
+    residual is built on; the mismatch is the features' noise against the
+    smallest eigenvalues of K. Under it the new features still err by 4-9%
+    in 2-D and 15-36% in 3-D with dense points. The direct update, `phi(x) w
+    - k (K + D)^-1 [Phi(Z) w + D^(1/2) e]` with `e` standard normal, uses
+    the Cholesky of `K + D` the node already holds and gives 0.2-2.2% in
+    every case with the new features (5-35% with today's). It holds with 4
+    to 9 experts on one prior draw (0.4-2.3% added by the features, against
+    11-39%), so the whitening is not what keeps experts in agreement.
+    Keeping the whitening and taking four times the features is the other
+    way: 0.4-0.6% at 256 points in 2-D, not tried in 3-D.
+  - *Beside the item "A reader's whitened prior is not standard"*: that one
+    is the jitter, and its exact fix makes `G^-1 Phi(Z) w` standard; it
+    does not remove this mismatch, which is there with `W = I`. The direct
+    update would leave that fix to `_shared_normals` and the pathwise draw,
+    which were not tested here.
+  - *Costs and limits.* The lattice is worse than plain draws beyond about
+    8 ranges (1.0-1.5 times, at 3-5% of the sill). Certain inputs only; `D`
+    a stand-in, not trained. Spherical and cubic kernels still have no
+    features. Every realization changes.
+  - *Gate*: `geoml_shared_prior_increments.py` of the project, made a
+    benchmark here: under 5% at a quarter of a range, in 2-D and 3-D, one
+    expert and several, marginal variances unchanged, and time and memory a
+    realization no worse.
+
+- **M — The variance reported where experts blend is too large.** Under the
+  `"moments"` blend the node reports `sum w v`, the blend's variance if the
+  experts' errors were perfectly correlated, and the realizations are
+  rescaled to it. Against one expert holding every inducing point it is
+  1.04 to 1.94 times too large on average where two experts carry weight
+  (2-D and 3-D, coverage weights), and geoML's own code peaks at 2.25 and
+  2.71 across a seam for the Matern 5/2 (1.33 and 1.58, exponential); it is
+  right far from other experts. Realizations after the rescale are 3-91% off
+  in increment variance in that zone, 0.4-35% before it. What the blended
+  predictor's error is has a closed form: with `b = sum_p w_p k_p (K_p +
+  D_p)^-1` placed on the union of the inducing points, `k(x, x) - 2 b k^T +
+  b (K + D) b^T`, which is also the variance of the direct update above when
+  a point's noise is shared by the experts holding it, so moments and
+  realizations would agree with no rescale. Open: it needs the covariance
+  between two experts' points, hence a cost growing with the experts that
+  carry weight at a row (two at a seam); it was derived for `D` equal at
+  shared points, and each expert trains its own; the moments feed the bound,
+  so it changes what every multi-expert model trains to -- an option, off by
+  default, first at prediction only. The balanced blend (`sum w² v`) is not
+  this fix: it answers a different model. Gate: coverage and CRPS in the
+  overlap zone on Walker and one 3-D case, beside the total.
+
+- **S — `prediction` by quadrature where the latent is Gaussian.** The
+  prediction is the mean over the `n_sim` draws (`_ContinuousLikelihood
+  `_ContinuousLikelihood.predict`; the noise and the nodes' own residuals are
+  integrated, the part the inducing points explain is drawn). With one
+  expert on every datum, whose latent law is the exact GP's to 0.001
+  standard deviations, 2 draws scored rmse 112.8 on Walker against 109.7 by
+  64 Gauss-Hermite nodes over the latent mean and variance; blends of
+  experts lost 2-7%. The excess goes as `1 / n_sim` in mean square, so at the
+  default of 20 draws it should be under 1% (worked out, not measured): the
+  gain is at small `n_sim`, and a prediction that does not move with it.
+  Scope: a certain input and an elementwise warping. A deep leaf's latent is
+  not Gaussian and a mixing warping needs a cubature, so both keep the
+  draws. To settle first: the stored realizations, and the measurement
+  samples, would no longer average to `prediction` exactly.
+
+- **S — Spend the inducing points on spacing, not on experts.** On Walker
+  (5 000 samples, exponential kernel fixed at the exact GP's, range 70), the
+  latent error against the exact GP followed the lattice step: 0.55
+  standard deviations at step 10 and 0.21 at step 5, rmse 8.9% and 3.5%
+  worse. At one step the number of experts changed nothing: 1 or 16 at step
+  10 (0.56, 0.55), 9 or 20 at step 5 (0.21, 0.21). It agrees with "fewer,
+  larger experts" (the conjugate trainer, section 2). One problem, one run
+  an arm and two steps only. To do: the same sweep at more steps, with
+  points on the data (`from_cover_tree`) and in 3-D at 2-3 kernels; if it
+  holds, state the step in ranges in the manual and in the helpers'
+  docstrings, and let `grid_experts` users see the step they got against
+  the range they trained.
+
+- **S — Closed-form expectations for `Laplace` and `EpsilonInsensitive`.**
+  `log_lik` integrates them by 64 Gauss-Hermite nodes over a kink. At a
+  Laplace scale of 0.5 the value is off by 1.7e-3 nats a datum (rms, up to
+  5e-3) and the derivative in the mean by up to 0.31. Both are exact in
+  closed form: with `s` the latent standard deviation, `t = (m - y - eps) /
+  s` and `u = (y - eps - m) / s`, the expected loss is `rate s [pdf(t) + t
+  cdf(t) + pdf(u) + u cdf(u)]`, `eps` zero for the Laplace (checked to 1e-9
+  against adaptive quadrature). In the site model of the branch it took a
+  fit from no convergence in 200 iterations to 21; `VGPNetwork` descends the
+  quadrature's own gradient, so it has no such conflict and **the gain there
+  is unmeasured** -- accuracy of the bound, and 64 fewer values a datum. The
+  quadrature stays for a latent that is not Gaussian, a mixing warping, a
+  nugget, and for `Huber`, whose value was not derived. Gate: the trained
+  scale, held-out CRPS and step time on Jura's Laplace model.
+
 **M–L — Propagate individual realizations through the tree** (requested
 2026-09-08). What happens today: moments at every node. `_GPNode.propagate`
 takes the parent's mean and variance and evaluates the expected kernel over
@@ -1671,6 +1792,31 @@ remain, largest first:
   with its gradient, isolated, at the folded section's shapes; never tried
   in a training step, where XLA as a whole was slower and went NaN before,
   and on the GPU it bought nothing in the step.
+- *A block prediction under a walk* (added 2026-12-17). Since 0.12.2 a
+  support's points are drawn as plain points are
+  (`_GPNode._support_point_draws`), which made neighbouring blocks
+  correlated again (D12 reversed in `docs/support.md`) and costs 2.7x
+  under a walk: 10 000 blocks of 2x2 sub-blocks at 25 realizations, warm,
+  5.1 -> 14.0 s (a GP on the coordinates 0.9 -> 1.1 s). Not yet timed on
+  Assen 0.17's Run 8 (43 024 blocks). The design rule forbids getting it
+  back by drawing any part per block. Two candidates, neither measured:
+  the reader's moments at the support's points are computed twice, once
+  for the support (`BasicGP._supported`) and again for the draw
+  (`_stamp_points`, which the draw needs only for its cross-covariances
+  and weights), so the second pass could reuse the first; and the reader's
+  pathwise draw runs at every sub-block, `m` times the rows of the support
+  itself, where the walk's own realizations are only carried from each
+  row's centre. Profile the split between the two before building either.
+  Two other items now reach block models through the same route. *The
+  shared prior draw's fixed part, once per call* (above) rebuilds the
+  whitened features at the inducing points in every batch; part of the
+  2.7x may be that rebuild, not measured. *A reader's whitened prior is not
+  standard* (below) puts the covariance between locations off where the
+  features cannot resolve the kernel, and block realizations now inherit
+  it as points do -- the gate
+  (`test_neighbouring_blocks_are_correlated_as_the_field_is`) did not see
+  it, its five inducing points being sparse enough for the first row of
+  that item's table.
 
 **M — A reader's whitened prior is not standard** (found 2026-11-06,
 measured 2026-12-14). `BasicGP._whitened_prior` promises that `G^-1 Phi(Z)
@@ -1721,6 +1867,19 @@ open. Measure on chapter 6, chapter 16 and Tom East's rock types against
 the plain likelihood: `proportions` and `reliability` for the shares and
 the calibration, per-category recall, and the log and Brier scores out of
 fold, which say whether the rare categories are found or only over-called.
+A proposal from 2026-12-16, left here by the user on 2026-12-17 with its
+two questions open (all of the family or `CategoryMapIndicator` first; the
+lean toward rare categories accepted, or the probabilities recalibrated
+after as `p_k ∝ p̃_k · π_k^τ`, which mends `probability` and not the
+realizations): `class_weights=None | "balanced" | array`, category k
+weighted `∝ π_k^(−τ)` with `τ ∈ [0, 1]` a temper, normalized so
+`Σ_k π_k w_k = 1`; `CategoryMapIndicator` takes it as is, its data term
+being `Σ_k y_k log p_k` per row with the declustered `proportions` already
+held from `initialize`, mass fractions included, and its Dirichlet share
+anchor kept on the true proportions so the shares away from the data stay
+honest. Focal loss was considered and rejected: it is not a proper scoring
+rule, and the probabilities would stop meaning anything. Try `τ` at 0.5
+and 1.
 
 **L–XL — Low priority: a Matérn prior through a precision (GMRF/SPDE), for
 barriers and non-Euclidean domains** (from the Lab review, 2026-12-09;

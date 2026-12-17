@@ -562,6 +562,10 @@ def test_sobol_far_shares_match_the_hard_rule():
             assert np.abs(soft - hard).max() < 0.01
 
 
+# how far, in latent standard deviations, the 64-point quadrature mean may
+# sit from the exact expectation of a category's field
+MEAN_TOLERANCE = 0.05
+
 MIXED = {"kind": "simplex", "latents": 2,
          "groups": ["A", "B", {"kind": "threshold", "groups": ["C", "D"]}],
          "contacts": [[0, 1], [1, 2]]}
@@ -593,6 +597,106 @@ def test_mixed_maps_sum_to_one_and_keep_their_contacts(spec):
             for a, b in zip(first[moved], second[moved])}
     assert seen <= allowed
     assert len(seen) == len(allowed)
+
+
+def test_a_category_averages_the_latents_along_its_path():
+    lik = lk.CategoryMapIndicator(MIXED)
+    # the simplex branch reads latents 0 and 1, the threshold under it 2
+    var = lik._category_variance(tf.constant([[0.2, 0.4, 0.9]])).numpy()
+    np.testing.assert_allclose(var[0], [0.3, 0.3, 0.5, 0.5], atol=1e-15)
+
+
+@pytest.mark.parametrize("fractions", [False, True],
+                         ids=["rock", "fractions"])
+@pytest.mark.parametrize("spec", [MIXED, NESTED], ids=["mixed", "nested"])
+def test_uncertainty_and_variance_are_read_off_the_moments(spec, fractions):
+    lik = lk.CategoryMapIndicator(spec)
+    lik._fractions = fractions
+    geoml.set_seed(3)
+    lik.initialize(np.eye(4), weights=np.array([0.28, 0.16, 0.36, 0.2]))
+    rng = np.random.default_rng(4)
+    n = 200
+    mu = tf.constant(rng.normal(scale=2.0, size=(n, lik.size)))
+    var = tf.constant(rng.uniform(0.0, 3.0, size=(n, lik.size)))
+    explained = tf.constant(rng.uniform(0.0, 1.0, size=(n, lik.size)))
+
+    def predicted(n_sim, seed):
+        sims = np.random.default_rng(seed).normal(size=(n, lik.size, n_sim))
+        return lik.predict(mu, var, tf.constant(sims), explained)
+
+    first, second = predicted(5, 0), predicted(200, 1)
+    few, many = first["uncertainty"].numpy(), second["uncertainty"].numpy()
+    # nothing of the realizations reaches it
+    np.testing.assert_array_equal(few, many)
+    if not fractions:
+        # nor the variance, the one the uncertainty weighs, per category
+        np.testing.assert_array_equal(first["variance"].numpy(),
+                                      second["variance"].numpy())
+        np.testing.assert_array_equal(
+            first["variance"].numpy(), lik._category_variance(var).numpy())
+        # nor the mean
+        np.testing.assert_array_equal(first["mean"].numpy(),
+                                      second["mean"].numpy())
+    # variances up to three, past the prior's one, still read at most one
+    assert np.all((few >= 0.0) & (few <= 1.0))
+    # and it is the entropy weighed by the probability-weighted variance
+    p = np.exp(lik._category_log_probabilities(mu, var).numpy())
+    p /= p.sum(axis=1, keepdims=True)
+    entropy = np.maximum(-np.sum(p * np.log(p + 1e-6), axis=1) / np.log(4),
+                         0.0)
+    category_var = lik._category_variance(var).numpy()
+    np.testing.assert_allclose(
+        few, np.sqrt(np.sum(category_var * p, axis=1) * entropy),
+        rtol=1e-10)
+
+
+@pytest.mark.parametrize("spec", [MIXED, NESTED], ids=["mixed", "nested"])
+def test_the_mean_is_the_expectation_of_the_realizations(spec):
+    """The quadrature mean against the average of the field over many
+    realizations drawn from the same moments."""
+    lik = lk.CategoryMapIndicator(spec)
+    geoml.set_seed(3)
+    lik.initialize(np.eye(4), weights=np.array([0.28, 0.16, 0.36, 0.2]))
+    rng = np.random.default_rng(5)
+    n, n_sim = 50, 20000
+    mu = rng.normal(scale=1.5, size=(n, lik.size))
+    var = rng.uniform(0.05, 1.5, size=(n, lik.size))
+    sims = mu[:, :, None] + np.sqrt(var)[:, :, None] \
+        * rng.normal(size=(n, lik.size, n_sim))
+    want = lik._category_draws(tf.constant(sims)).numpy().mean(axis=2)
+    got = lik._category_mean(tf.constant(mu), tf.constant(var)).numpy()
+    scale = np.sqrt(var.max(axis=1, keepdims=True))
+    assert np.max(np.abs(got - want) / scale) < MEAN_TOLERANCE
+
+
+def test_the_mean_of_a_threshold_branch_has_its_closed_form():
+    """One threshold branch: a middle category's field is
+    `min(f - a, b - f) = (b - a) / 2 - |f - c|`, whose expectation under
+    a Gaussian is known, and an end category's is linear."""
+    from scipy.stats import norm
+
+    lik = lk.CategoryMapIndicator(THRESHOLD_MAPS["path"])
+    geoml.set_seed(3)
+    lik.initialize(np.eye(4), weights=np.array([0.28, 0.16, 0.36, 0.2]))
+    bounds = lik._thresholds(0).numpy()
+    rng = np.random.default_rng(6)
+    mu = rng.normal(scale=1.5, size=(200, 1))
+    sd = np.sqrt(rng.uniform(0.05, 1.5, size=(200, 1)))
+    got = lik._category_mean(tf.constant(mu), tf.constant(sd ** 2)).numpy()
+
+    def absolute(c):
+        d = mu[:, 0] - c
+        s = sd[:, 0]
+        return s * np.sqrt(2 / np.pi) * np.exp(-d ** 2 / (2 * s ** 2)) \
+            + d * (1 - 2 * norm.cdf(-d / s))
+
+    want = np.stack(
+        [bounds[0] - mu[:, 0]]
+        + [(b - a) / 2 - absolute((a + b) / 2)
+           for a, b in zip(bounds[:-1], bounds[1:])]
+        + [mu[:, 0] - bounds[-1]], axis=1)
+    order = [lik.labels.index(label) for label in "ABCD"]
+    assert np.max(np.abs(got[:, order] - want) / sd) < MEAN_TOLERANCE
 
 
 # ----------------------------------------------------------------------

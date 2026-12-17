@@ -2773,6 +2773,14 @@ class _GPNode(_FunctionalLatentVariable):
             if inputs.support is not None:
                 return self._supported(inputs.support, parent, coords)
             self._support_state = None
+            return self._stamp_points(parent, coords)
+
+    def _stamp_points(self, parent, coords):
+        """The moments at plain points, the parent's output there, with
+        the state their realizations are drawn from stamped on the node:
+        `propagate` at points, and the points of a support where its
+        realizations are drawn as at points (`_support_simulate`)."""
+        with _tf.name_scope("gp_points"):
             x, x_var = parent
             jitter = None
             if not self._READS_CHAIN:
@@ -2870,6 +2878,10 @@ class _GPNode(_FunctionalLatentVariable):
         `C`), less what it says of their average (Matheron's rule). Each row's
         normals are keyed by its location, so a support's realizations do
         not depend on its batch. `[size, n * m, n_sim]`."""
+        if not _MARGINAL_DRAWS and _pathwise():
+            drawn = self._support_point_draws(n_sim, seed)
+            if drawn is not None:
+                return drawn
         mu_pt, mu_s, gap, r, chol, w, coords = self._support_state
         # r [size, n, m], chol [size, n, m, m]: the posterior among the
         # support's points, per output
@@ -2896,6 +2908,36 @@ class _GPNode(_FunctionalLatentVariable):
                 + r[:, :, :, None] * (u - mu_s[:, :, None])[:, :, None, :] \
                 + _tf.transpose(v, [1, 0, 2, 3])
             return _tf.reshape(z, [size, n * m, n_sim])
+
+    # what `_stamp_points` sets on the node, put back after a support's
+    # points are drawn through it
+    _STAMPED = ("_sim_state", "_explained_var", "_input_jitter",
+                "_path_state", "_realization_gap", "_own_noise",
+                "_residual_state", "_moment_state")
+
+    def _support_point_draws(self, n_sim, seed):
+        """A prediction's realizations at a support's points, drawn as at
+        plain points -- through the parent's realizations, or with the
+        random-feature residual -- so that what the inducing points leave
+        unexplained keeps the kernel's correlation between supports: drawn
+        a support at a time, keyed by its location, neighbouring blocks
+        came out independent in that part (Assen 0.17, Run 8). None where
+        points draw that part as noise of their own; the support's draw
+        then stands. The node's state is the support's again afterwards.
+        `[size, n * m, n_sim]`."""
+        parent, points = self._support_points
+        kept = {name: getattr(self, name, None) for name in self._STAMPED}
+        try:
+            self._stamp_points(parent, points)
+            if self._path_state is None and self._residual_state is None:
+                return None
+            # the realizations carry the residual: nothing is left for the
+            # prediction to integrate beside them, as on any support
+            self._own_noise = None
+            return self._row_draws(n_sim, seed)
+        finally:
+            for name, value in kept.items():
+                setattr(self, name, value)
 
     def _row_draws(self, n_sim, seed=(0, 0)):
         state = getattr(self, "_moment_state", None)
@@ -4108,6 +4150,15 @@ class BasicGP(_GPNode):
             self._support_state = (
                 mu_pt, w_mu[:, :, 0], self._certain_gap(k_bar, var, weights),
                 r, chol, w, coords)
+            # the support's points as plain points, for realizations drawn
+            # as at points (`_support_simulate`): the parent's output there,
+            # or the bare points where it is certain but for the balls, and
+            # each point's own coordinates, which fixed expert weights read
+            points = _tf.reshape(coords[:, None, :] + support.offsets,
+                                 [-1, _tf.shape(coords)[1]])
+            if chain is None:
+                parent = _Moments(x, _tf.zeros_like(x), None)
+            self._support_points = (parent, points)
             return _Moments(_tf.transpose(_tf.reshape(mu_pt,
                                                       [self.size, -1])),
                             _tf.transpose(_tf.reshape(var_pt,
