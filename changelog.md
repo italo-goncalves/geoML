@@ -1,4 +1,20 @@
 ## version 0.12.2
+* **Neighbouring blocks are correlated in their realizations again.** Since
+0.11.0 a block's realization drew what the inducing points leave
+unexplained, and the variation inside it, from normals keyed by the block's
+own location, so in that part every block was independent of the next. On
+a network that explains little -- a reader on a `GPWalk` far from the holes
+-- that is nearly all of the variance: on Assen's Run 8 the residuals of
+adjacent 20 m blocks correlated at 0.02 under a 75 m range, and contoured
+categorical realizations came out as a lattice of rounded cubes, one per
+coarse block. A block's sub-blocks are now drawn as points are (the shared
+random-feature residual, or through the walk's realizations) and averaged:
+on the gate the neighbour correlation went from 0.54 to 0.95 on the
+coordinates and from 0.35 to 0.80 under a walk, each equal to the same
+blocks averaged from point realizations, and the walk's block variance,
+27% high before, matches them. Every variable predicted into a block model
+changes realization by realization, `dispersion` and the cut-off shares
+with them; training does not.
 * **`CategoryMapIndicator`'s `uncertainty` is read off the moments.** It
 weighed the entropy by the variance of the category margins over the
 realizations: a sample variance of a few draws (±30% at the default 20) of

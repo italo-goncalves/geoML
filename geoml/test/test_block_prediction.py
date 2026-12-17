@@ -179,16 +179,40 @@ def _neighbour_correlation(sims, n):
     return np.sum(a * b) / np.sqrt(np.sum(a ** 2) * np.sum(b ** 2))
 
 
-def test_neighbouring_blocks_are_correlated_as_the_field_is():
+def _walk_model(seed=3, n=60):
+    """A GP reading a walk whose field moves the points, few inducing
+    points leaving most of the variance unexplained (Run 8's network)."""
+    geoml.set_seed(seed)
+    rng = np.random.default_rng(seed)
+    data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
+    data.add_continuous_variable("v", np.sin(data.coordinates[:, 0] / 20)
+                                 + 0.1 * rng.normal(size=n))
+    ip = geoml.data.inducing.from_kmeans(data, 8, seed=0)
+    root = geoml.latent.BasicInput(
+        ip, transform=geoml.transform.Isotropic(40.0))
+    walk = geoml.latent.GPWalk(geoml.latent.BasicGP(root, size=2))
+    leaf = geoml.latent.BasicGP(walk, size=1, isotropic=True)
+    model = geoml.models.VGPNetwork(
+        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
+        options=geoml.models.GPOptions(verbose=False))
+    walk.field.parameters["alpha_white_0"].set_value(
+        rng.normal(size=[2, root.n_ip[0], 1]))
+    walk.parameters["amp"].set_value(3.0)
+    return model
+
+
+@pytest.mark.parametrize("network", ["coordinates", "walk"])
+def test_neighbouring_blocks_are_correlated_as_the_field_is(network):
     """A block's realization is its sub-blocks' average, so neighbouring
     blocks must be as correlated as the same blocks averaged from point
     realizations at their sub-blocks -- which carry the kernel's
-    correlation, the unexplained variance drawn as one smooth residual.
-    Five inducing points leave most of the variance unexplained, which is
-    where a block that draws that part on its own goes independent of its
-    neighbours (Assen 0.17, Run 8: 0.02 between 20 m blocks at a 75 m
-    range)."""
-    model = _model()
+    correlation, the unexplained variance drawn as one smooth residual or
+    through the walk's realizations. Few inducing points leave most of the
+    variance unexplained, which is where a block that draws that part on
+    its own goes independent of its neighbours (Assen 0.17, Run 8: 0.02
+    between 20 m blocks at a 75 m range; here 0.54 against 0.95 on the
+    coordinates)."""
+    model = _model() if network == "coordinates" else _walk_model()
     n, n_sim = 10, 300
     blocks = geoml.data.Blocks2D(start=[5, 5], n=[n, n], step=[10, 10],
                                  discretization=[2, 2])
