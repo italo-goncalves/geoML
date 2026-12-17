@@ -1671,6 +1671,31 @@ remain, largest first:
   with its gradient, isolated, at the folded section's shapes; never tried
   in a training step, where XLA as a whole was slower and went NaN before,
   and on the GPU it bought nothing in the step.
+- *A block prediction under a walk* (added 2026-12-17). Since 0.12.2 a
+  support's points are drawn as plain points are
+  (`_GPNode._support_point_draws`), which made neighbouring blocks
+  correlated again (D12 reversed in `docs/support.md`) and costs 2.7x
+  under a walk: 10 000 blocks of 2x2 sub-blocks at 25 realizations, warm,
+  5.1 -> 14.0 s (a GP on the coordinates 0.9 -> 1.1 s). Not yet timed on
+  Assen 0.17's Run 8 (43 024 blocks). The design rule forbids getting it
+  back by drawing any part per block. Two candidates, neither measured:
+  the reader's moments at the support's points are computed twice, once
+  for the support (`BasicGP._supported`) and again for the draw
+  (`_stamp_points`, which the draw needs only for its cross-covariances
+  and weights), so the second pass could reuse the first; and the reader's
+  pathwise draw runs at every sub-block, `m` times the rows of the support
+  itself, where the walk's own realizations are only carried from each
+  row's centre. Profile the split between the two before building either.
+  Two other items now reach block models through the same route. *The
+  shared prior draw's fixed part, once per call* (above) rebuilds the
+  whitened features at the inducing points in every batch; part of the
+  2.7x may be that rebuild, not measured. *A reader's whitened prior is not
+  standard* (below) puts the covariance between locations off where the
+  features cannot resolve the kernel, and block realizations now inherit
+  it as points do -- the gate
+  (`test_neighbouring_blocks_are_correlated_as_the_field_is`) did not see
+  it, its five inducing points being sparse enough for the first row of
+  that item's table.
 
 **M — A reader's whitened prior is not standard** (found 2026-11-06,
 measured 2026-12-14). `BasicGP._whitened_prior` promises that `G^-1 Phi(Z)
