@@ -605,7 +605,7 @@ def test_a_category_averages_the_latents_along_its_path():
 @pytest.mark.parametrize("fractions", [False, True],
                          ids=["rock", "fractions"])
 @pytest.mark.parametrize("spec", [MIXED, NESTED], ids=["mixed", "nested"])
-def test_uncertainty_is_read_off_the_moments(spec, fractions):
+def test_uncertainty_and_variance_are_read_off_the_moments(spec, fractions):
     lik = lk.CategoryMapIndicator(spec)
     lik._fractions = fractions
     geoml.set_seed(3)
@@ -616,14 +616,20 @@ def test_uncertainty_is_read_off_the_moments(spec, fractions):
     var = tf.constant(rng.uniform(0.0, 3.0, size=(n, lik.size)))
     explained = tf.constant(rng.uniform(0.0, 1.0, size=(n, lik.size)))
 
-    def uncertainty(n_sim, seed):
+    def predicted(n_sim, seed):
         sims = np.random.default_rng(seed).normal(size=(n, lik.size, n_sim))
-        out = lik.predict(mu, var, tf.constant(sims), explained)
-        return out["uncertainty"].numpy()
+        return lik.predict(mu, var, tf.constant(sims), explained)
 
-    few, many = uncertainty(5, 0), uncertainty(200, 1)
+    first, second = predicted(5, 0), predicted(200, 1)
+    few, many = first["uncertainty"].numpy(), second["uncertainty"].numpy()
     # nothing of the realizations reaches it
     np.testing.assert_array_equal(few, many)
+    if not fractions:
+        # nor the variance, the one the uncertainty weighs, per category
+        np.testing.assert_array_equal(first["variance"].numpy(),
+                                      second["variance"].numpy())
+        np.testing.assert_array_equal(
+            first["variance"].numpy(), lik._category_variance(var).numpy())
     # variances up to three, past the prior's one, still read at most one
     assert np.all((few >= 0.0) & (few <= 1.0))
     # and it is the entropy weighed by the probability-weighted variance

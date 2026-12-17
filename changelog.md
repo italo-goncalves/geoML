@@ -15,7 +15,7 @@ blocks averaged from point realizations, and the walk's block variance,
 27% high before, matches them. Every variable predicted into a block model
 changes realization by realization, `dispersion` and the cut-off shares
 with them; training does not.
-* **`CategoryMapIndicator`'s `uncertainty` is read off the moments.** It
+* **`CategoryMapIndicator`'s `uncertainty` and `variance` are read off the moments.** It
 weighed the entropy by the variance of the category margins over the
 realizations: a sample variance of a few draws (±30% at the default 20) of
 fields creased wherever a realization's deciding branch switches, so the
@@ -23,7 +23,9 @@ map came out noisy where the entropy was smooth. Each category now takes the
 mean latent variance of the latents along its path through the map, held to
 [0, 1], as the other categorical likelihoods weigh the entropy by their
 latent variance; `uncertainty` is again between 0 and 1 and no longer
-depends on `n_sim`. The `variance` column is still the realizations'. A
+depends on `n_sim`. The `variance` column, the margins' sample variance
+until now, reports the same per-category variance, as the other categorical
+likelihoods report the one they weigh the entropy by. A
 `MassFractionVariable` read through the map takes the same `uncertainty`,
 where it had the mean latent variance of every latent, whatever the
 category.

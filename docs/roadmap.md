@@ -1721,6 +1721,19 @@ open. Measure on chapter 6, chapter 16 and Tom East's rock types against
 the plain likelihood: `proportions` and `reliability` for the shares and
 the calibration, per-category recall, and the log and Brier scores out of
 fold, which say whether the rare categories are found or only over-called.
+A proposal from 2026-12-16, left here by the user on 2026-12-17 with its
+two questions open (all of the family or `CategoryMapIndicator` first; the
+lean toward rare categories accepted, or the probabilities recalibrated
+after as `p_k ∝ p̃_k · π_k^τ`, which mends `probability` and not the
+realizations): `class_weights=None | "balanced" | array`, category k
+weighted `∝ π_k^(−τ)` with `τ ∈ [0, 1]` a temper, normalized so
+`Σ_k π_k w_k = 1`; `CategoryMapIndicator` takes it as is, its data term
+being `Σ_k y_k log p_k` per row with the declustered `proportions` already
+held from `initialize`, mass fractions included, and its Dirichlet share
+anchor kept on the true proportions so the shares away from the data stay
+honest. Focal loss was considered and rejected: it is not a proper scoring
+rule, and the probabilities would stop meaning anything. Try `τ` at 0.5
+and 1.
 
 **L–XL — Low priority: a Matérn prior through a precision (GMRF/SPDE), for
 barriers and non-Euclidean domains** (from the Lab review, 2026-12-09;

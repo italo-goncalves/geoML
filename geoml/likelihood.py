@@ -4107,7 +4107,8 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         weigh the entropy by. Read off the moments, not the realizations,
         whose sample variance changes from one location to the next with
         the draws. Held to [0, 1], so a latent made wider than its prior
-        cannot push `uncertainty` past one."""
+        cannot push `uncertainty` past one. Reported as the category's
+        `variance` too."""
         columns = []
         for info in self._branches:
             width = info["latents"] if info["kind"] == "simplex" else 1
@@ -4165,11 +4166,13 @@ class CategoryMapIndicator(_CategoricalLikelihood):
             return self._shares(prob, draws, var, explained_var, n_splits,
                                 cutoffs, dominance)
         draws_mean = _tf.reduce_mean(draws, axis=2)
-        draws_var = _tf.math.reduce_variance(draws, axis=2) + 1e-12
-        indicators = self._resolve(prob, self._category_variance(var),
+        # one variance per category, off the moments, as the other
+        # categorical likelihoods report theirs and weigh the entropy by
+        category_var = self._category_variance(var)
+        indicators = self._resolve(prob, category_var,
                                    explained_var, n_splits, draws)
         output = {"mean": _aggregate(draws_mean, n_splits),
-                  "variance": _aggregate(draws_var, n_splits),
+                  "variance": _aggregate(category_var, n_splits),
                   "probability": _aggregate(prob, n_splits),
                   "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
