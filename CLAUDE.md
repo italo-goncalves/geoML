@@ -139,6 +139,36 @@ read from the roadmap is only as true as those headings.
 
 Machine learning models for spatial/geoscientific data, centered on **variational Gaussian processes**. TensorFlow / TensorFlow-Probability backend, all computation in `float64`. GPL-3 (dual-licensed; see README). Since 0.6.0 the package is five subpackages plus the flat survivors (no `src/` layout): `data/` (containers, variables, meshes, blocks, drillholes, inducing helpers, Zarr io), `latent/` (the modelling paradigms), `math/`, `stats/`, `viz/`, and flat `models`, `likelihood`, `kernels`, `transform`, `warping`, `parameter`, `datasets`, `metrics`, `persistence`, `storage` — the first six pinned flat because **saved models replay their dotted paths** (`persistence._resolve` imports `geoml.likelihood.Gaussian` and friends by name). Facades re-export everything the old flat modules held. The one-line shims that kept the other old paths (`geoml/tftools.py`, `geoml/drillhole.py`, ...) for a release were removed in 0.7.0, which was safe only because none of those modules ever held a class a save records — **a class recorded in a save must keep its old path importable forever**, and `test_removed_paths.py` checks that every recordable class resolves from the path it records.
 
+## Design rules (the user's, 2026-12-17)
+
+1. **Spatial continuity is never traded for speed or memory.** A
+   realization, a prediction or a mesh must carry the spatial correlation
+   the model holds: neighbouring locations, blocks, supports, experts and
+   batches correlated as the field says, whatever the batching, chunking or
+   support. A faster route that draws any part of the field independently
+   per location, per block, per batch or per expert is a bug, not an
+   option -- even behind a flag, even as a default for large models. Make
+   the continuous route cheaper instead, and where it cannot be made cheap
+   enough, report the cost and leave the choice to the user. The
+   precedent: D12's per-block draws made Assen's Run 8 a lattice of cubes,
+   and the continuous route that replaced them costs 2.7x under a walk
+   (0.12.2). Any change to how realizations are drawn, blended or batched
+   needs a gate on neighbour correlation like
+   `test_neighbouring_blocks_are_correlated_as_the_field_is`.
+2. **Keep the package's symmetries.** Where several classes do the same
+   job -- the categorical likelihoods, the continuous ones, the GP nodes,
+   the containers, the warpings, the two plot backends, points and
+   supports -- they work the same way to the extent their models allow:
+   the same outputs with the same meaning, computed by the same route
+   (a categorical's `uncertainty` read off the latent moments in every
+   one of them, never off the realizations in one), the same arguments
+   for the same ideas, the same refusals. Before changing one member of
+   such a family, read how its siblings do the same thing and match them;
+   when a change belongs to the whole family, make it in all of them or
+   say which are left out and why. A difference the model forces is
+   written down where the class says what it does; a difference nobody
+   chose is a bug to report.
+
 ## Module map
 
 | Module | Role |
