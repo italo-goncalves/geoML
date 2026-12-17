@@ -1799,18 +1799,23 @@ remain, largest first:
   under a walk: 10 000 blocks of 2x2 sub-blocks at 25 realizations, warm,
   5.1 -> 14.0 s (a GP on the coordinates 0.9 -> 1.1 s). Not yet timed on
   Assen 0.17's Run 8 (43 024 blocks). The design rule forbids getting it
-  back by drawing any part per block. Two candidates, neither measured:
-  the reader's moments at the support's points are computed twice, once
-  for the support (`BasicGP._supported`) and again for the draw
-  (`_stamp_points`, which the draw needs only for its cross-covariances
-  and weights), so the second pass could reuse the first; and the reader's
-  pathwise draw runs at every sub-block, `m` times the rows of the support
-  itself, where the walk's own realizations are only carried from each
-  row's centre. Profile the split between the two before building either.
-  Two other items now reach block models through the same route. *The
-  shared prior draw's fixed part, once per call* (above) rebuilds the
-  whitened features at the inducing points in every batch; part of the
-  2.7x may be that rebuild, not measured. *A reader's whitened prior is not
+  back by drawing any part per block. **Profiled 2026-12-17**
+  (`docs/benchmarks/walk_block_cost.py`, the gate test's walk network,
+  10 000 blocks of 2x2 at 25 realizations, warm): blocks 7.72 s on the CPU
+  and 0.50 s on the GPU, **the same as the 40 000 sub-blocks predicted as
+  plain points** (7.88 s, 0.48 s); the 0.12.1 path 0.06 s and 0.24 s, cheap
+  because it never drew a block through the walk at all. Run eagerly on
+  the CPU, the reader's `_pathwise_simulate` at the sub-blocks is 92% of a
+  call (2.62 of 2.84 s at 1 600 blocks): the features at every sub-block's
+  realized input, `n m S (J + 1)` cosines. The two candidates filed here
+  are not worth building: the moments computed twice (`_stamp_points`
+  inside `_support_point_draws`) are 1.4% of the call, and the shared
+  prior's fixed part (*once per call*, above) 0.4% with its whitening. So
+  the 2.7x is the price of drawing a support's points as points, not waste;
+  what would lower it changes the arithmetic (XLA for the realization
+  chunks on the CPU, `quadrature_precision="float32"`) or the model. On the
+  GPU the first call, which GeoScape pays, rises from 16.5 to 24.2 s,
+  nearly all of it tracing. *A reader's whitened prior is not
   standard* (below) puts the covariance between locations off where the
   features cannot resolve the kernel, and block realizations now inherit
   it as points do -- the gate
