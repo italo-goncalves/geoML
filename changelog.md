@@ -15,6 +15,54 @@ blocks averaged from point realizations, and the walk's block variance,
 27% high before, matches them. Every variable predicted into a block model
 changes realization by realization, `dispersion` and the cut-off shares
 with them; training does not.
+* **Realizations carry the model's short-range structure.** A GP node's
+realizations come from one prior draw through random features, conditioned
+on each expert's inducing points. The marginals were right, being rescaled
+to the reported variance, but the variance of the increments between
+neighbouring locations was not: 21-42% off for a Matern 5/2 field with
+inducing points a half to an eighth of a range apart, 9-22% for an
+exponential one, against the model's own posterior covariance. Two causes,
+both fixed. The frequencies are now drawn on a lattice -- components
+tempered toward the high frequencies that survive near the inducing
+points, a stratified modulus, golden-angle or plastic-number directions,
+importance weights, a cosine and a sine per frequency -- which reproduces
+the kernel near the origin to a few thousandths where plain draws erred by
+a few hundredths. And each expert's realization is now Matheron's update
+of the prior draw on its own pseudo-observations, `mu + f(x) - k (K +
+D)^-1 [f(Z) + D^½ e]`, where it drew its inducing values through the
+features whitened at them, which is not the `f(Z)` the residual
+subtracted. Measured on the research's gate
+(`docs/benchmarks/shared_prior_increments.py`, 3 seeds of 4000
+realizations): the Matern kernels, the exponential and the rational
+quadratic at the Monte Carlo floor (2-4%) in 2-D and 3-D, with one expert
+and inside each of several, where 0.12.1 erred by 9-51%; the Gaussian
+kernel at 3-13% where it erred by 23-74%. Across a seam between experts
+the increments improve but stay off, with the marginals, by the reported
+blend variance (roadmap). A warm prediction is as fast or faster; the
+graph takes about twice as long to build, so a first call costs a few
+seconds more (6.0 s against 3.3 with one expert, 9.0 against 4.9 with
+nine). The noise `e` is one draw per inducing point of the input, so
+experts sharing a point draw one value there, and it follows
+`qmc_simulations` as the feature weights do: under QMC the ensemble mean
+now sits 13 times closer to the posterior than Monte Carlo's on
+`test_qmc.py`'s model, against 8 in 0.12.1. A GP reading a `GaussianInput`
+takes the same update, so given no variance it still draws what a
+`BasicInput` draws; a GP reading a GP keeps the whitened prior (roadmap). A
+draw of more dimensions than SciPy's Sobol sequence has stays Monte Carlo
+under QMC, where it used to raise. A `GPWalk` evaluates its field's
+realization the same way, so realization s of the walk rides realization s
+of the field, its residual now included -- up to the rescale to the
+reported variance, which the walk does not apply: the walk moves through
+the field's realization before that factor, one per location, which is one
+wherever the blend carries the reported variance and departs from it most
+at a seam between experts. Every realization of a model whose kernel has
+random features changes, and so does training where it reads realizations
+(a leaf that is not Gaussian); the moments do not.
+* **A prediction reused after training reads the factor of `K + D` it
+should.** The snapshot a cached prediction reads left out the Cholesky
+factor of `K + D` and, under slots, `delta`, which only the KL divergence
+read until the realizations above; a prediction traced once and run again
+after more training would have drawn from the old factor.
 * **`CategoryMapIndicator`'s `uncertainty`, `variance` and `mean` are read off the moments.** It
 weighed the entropy by the variance of the category margins over the
 realizations: a sample variance of a few draws (±30% at the default 20) of
