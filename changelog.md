@@ -49,9 +49,13 @@ now sits 13 times closer to the posterior than Monte Carlo's on
 takes the same update, so given no variance it still draws what a
 `BasicInput` draws; a GP reading a GP keeps the whitened prior (roadmap). A
 draw of more dimensions than SciPy's Sobol sequence has stays Monte Carlo
-under QMC, where it used to raise. A `GPWalk` evaluates its field's realization the
-same way, so realization s of the walk rides realization s of the field,
-its residual now included. Every realization of a model whose kernel has
+under QMC, where it used to raise. A `GPWalk` evaluates its field's
+realization the same way, so realization s of the walk rides realization s
+of the field, its residual now included -- up to the rescale to the
+reported variance, which the walk does not apply: the walk moves through
+the field's realization before that factor, one per location, which is one
+wherever the blend carries the reported variance and departs from it most
+at a seam between experts. Every realization of a model whose kernel has
 random features changes, and so does training where it reads realizations
 (a leaf that is not Gaussian); the moments do not.
 * **A prediction reused after training reads the factor of `K + D` it
