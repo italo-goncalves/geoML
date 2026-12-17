@@ -725,6 +725,42 @@ def test_the_walk_against_walks_along_sampled_fields(n_experts):
     assert worst_cov < 0.05
 
 
+@pytest.mark.parametrize("n_experts", [1, 3])
+def test_the_walk_reads_the_field_s_own_realizations(n_experts):
+    # what the walk evaluates along its path -- `k(x, Z) c_s + phi(x) w_s +
+    # bias`, blended by the field's weights -- is realization s of the field
+    # itself, residual included, but for the rescale the field applies at
+    # each location: one factor per location, the same in every realization
+    model, walk, x = _walk_model(n_experts, amp=1.0)
+    field, root = walk.field, walk.root
+    seed, n_sim = [3, 1], 16
+    with model._propagation():
+        model._refresh(model.options.jitter)
+        with _net.once_per_pass():
+            mean, _ = field.propagate(tf.constant(x[:30]))
+            sims = np.asarray(field.simulate(n_sim, seed))     # [2, n, S]
+            _, _, weights = field._swept()
+        coefs, basis, w = field._field_coefficients(n_sim, seed)
+        points = root.propagate(tf.constant(x[:30]))[0]
+        phi = np.asarray(field._features(points, basis))
+        drawn = 0.0
+        for e in range(root.n_experts):
+            k = np.asarray(field.covariance_matrix(
+                points, root.inducing_points[e]))
+            bias = float(field.parameters["bias_%d" % e].get_value())
+            drawn = drawn + np.asarray(weights[e])[..., None] * (
+                np.einsum("nm,smS->snS", k, np.asarray(coefs[e]))
+                + np.einsum("nj,sjS->snS", phi, np.asarray(w)) + bias)
+    mean = np.asarray(mean).T[..., None]
+    deviation = drawn - mean
+    assert np.median(np.abs(deviation)) > 1e-3
+    kept = np.all(np.abs(deviation) > 1e-6, axis=-1)        # [2, n]
+    ratio = ((sims - mean) / deviation)[kept]
+    spread = ratio.std(-1) / np.abs(ratio.mean(-1))
+    assert np.max(spread) < 1e-6, np.max(spread)
+    # the rescale is a correction of the features' error, close to one
+    assert 0.8 < np.min(ratio) and np.max(ratio) < 1.25
+
 
 # The walk as 0.10.2 computed it, the unexplained variance read per output --
 # the reference the shared `K^-1` must reproduce to rounding

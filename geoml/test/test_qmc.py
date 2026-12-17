@@ -115,29 +115,29 @@ def test_qmc_lands_closer_to_the_posterior():
     benchmark measured 7-37x over 16-256 simulations), while the ensemble's
     own spread -- where QMC gains nothing -- must not be paid for it.
     Everything is fixed by the seeds, so this is a pinned comparison, not a
-    statistical one."""
+    statistical one; but the spread errs alike either way, so one seed's
+    Monte Carlo draw may land lucky (0.021 against 0.033-0.046 on three
+    others, 0.12.2), and the spread is compared over four."""
     model, grid = build_model()
     model.train_full(max_iter=10)
     geoml.latent.refresh_cached(model.latent_network, model.options.jitter)
 
     x = tf.constant(grid.coordinates[:500], tf.float64)
-    with geoml.latent.simulation_rule(False):
-        mu, var, sims_mc, _ = model.latent_network.predict(
-            x, n_sim=64, seed=[1234, 0])
-    with geoml.latent.simulation_rule(True):
-        _, _, sims_qmc, _ = model.latent_network.predict(
-            x, n_sim=64, seed=[1234, 0])
-
-    mu = mu.numpy()[:, :, 0]
-    sd = np.sqrt(var.numpy())
 
     def rms(a):
         return np.sqrt(np.mean(a ** 2))
 
-    mean_error_mc = rms(np.mean(sims_mc.numpy(), axis=-1) - mu)
-    mean_error_qmc = rms(np.mean(sims_qmc.numpy(), axis=-1) - mu)
-    sd_error_mc = rms(np.std(sims_mc.numpy(), axis=-1) - sd)
-    sd_error_qmc = rms(np.std(sims_qmc.numpy(), axis=-1) - sd)
+    def errors(rule, seed):
+        with geoml.latent.simulation_rule(rule):
+            mu, var, sims, _ = model.latent_network.predict(
+                x, n_sim=64, seed=[seed, 0])
+        sims = sims.numpy()
+        return (rms(np.mean(sims, axis=-1) - mu.numpy()[:, :, 0]),
+                rms(np.std(sims, axis=-1) - np.sqrt(var.numpy())))
 
-    assert mean_error_qmc < 0.5 * mean_error_mc
-    assert sd_error_qmc < 1.5 * sd_error_mc
+    seeds = (1234, 1, 2, 3)
+    mc = np.array([errors(False, s) for s in seeds])
+    qmc = np.array([errors(True, s) for s in seeds])
+
+    assert qmc[0, 0] < 0.5 * mc[0, 0]
+    assert np.mean(qmc[:, 1]) < 1.5 * np.mean(mc[:, 1])

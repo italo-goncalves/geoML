@@ -268,6 +268,44 @@ def padded_inducing_points(root):
     return cached
 
 
+def _inducing_groups(root):
+    """Which of an input's inducing points are one place: integers laid out
+    as `padded_inducing_points`' `[n_experts + 1, m]`, equal where two
+    entries hold the same coordinates to the bit -- a point two experts
+    share. A padded entry repeats its expert's first point, and so its
+    number. The noise at the inducing points is drawn one value per number
+    (`_site_noise`), and its blend across experts needs to know which of
+    their draws are one."""
+    cached = root.__dict__.get("_inducing_groups")
+    if cached is None:
+        points, _ = padded_inducing_points(root)
+        _, inverse = _np.unique(points.reshape(-1, points.shape[2]), axis=0,
+                                return_inverse=True)
+        cached = _np.reshape(inverse, points.shape[:2]).astype(_np.int64)
+        root._inducing_groups = cached
+    return cached
+
+
+def _first_of_group(groups):
+    """For each entry of `groups` `[p]`, the position of the first entry
+    equal to it: one segment per group, in a count known when traced."""
+    count = _tf.shape(groups)[0]
+    same = _tf.equal(groups[:, None], groups[None, :])
+    return _tf.reduce_min(_tf.where(same, _tf.range(count)[None, :], count),
+                          axis=1)
+
+
+def _noise_held(coefs, segments, count):
+    """The variance a blend of the experts' draws carries from the noise at
+    their inducing points: `|sum over the experts of their coefficients on
+    e|^2` per location, the coefficients `[..., P]` summed first over the
+    entries that are one point of the input (`segments`, `count` of
+    them)."""
+    flat = _tf.transpose(_tf.reshape(coefs, [-1, _tf.shape(coefs)[-1]]))
+    summed = _tf.math.unsorted_segment_sum(flat, segments, count)
+    return _tf.reshape(_tf.reduce_sum(summed ** 2, 0), _tf.shape(coefs)[:-1])
+
+
 def _slot_inputs(root):
     """The input's own points for its active slots, before the transform,
     flattened over the slots: `[slots * m, d]`."""
@@ -832,6 +870,10 @@ def _location_normals(coords, count, seed, key):
                       axis=1)[:, :count]
 
 
+# the most dimensions SciPy's Sobol sequence has direction numbers for
+_SOBOL_DIMENSIONS = 21201
+
+
 def _simulation_normals(shape, seed, key=None):
     """Standard normals shaped `[size, n, n_sim]` for the posterior draws.
 
@@ -851,10 +893,12 @@ def _simulation_normals(shape, seed, key=None):
     still correlated at 0.37). So the realizations are also put in an order
     of the node's own, drawn from the same seed: each node keeps its evenly
     spread set, and realization k of one node no longer sits beside
-    realization k of another.
+    realization k of another. A draw of more dimensions than SciPy's Sobol
+    sequence has (`_SOBOL_DIMENSIONS`) -- the noise at the inducing points
+    of a large model -- stays Monte Carlo.
     """
     seed = _node_seed(seed, key)
-    if not _QMC_SIMULATIONS:
+    if not _QMC_SIMULATIONS or int(shape[0]) * int(shape[1]) > _SOBOL_DIMENSIONS:
         # Philox named rather than left to `auto_select`, which picks
         # another generator under XLA (`jit_predict`)
         return _tf.random.stateless_normal(
@@ -980,6 +1024,150 @@ def _rq_components(alpha):
     above = _tf.math.igammac(alpha, _tf.exp(hi))
     weights = weights * (1.0 - below - above) / _tf.reduce_sum(weights)
     return 3.0 * _tf.exp(y) / alpha, weights, below, above
+
+
+# The random features' frequencies (`_lattice_frequencies`). A component is
+# drawn with a share going as its weight to `_FEATURE_TEMPER`, which draws
+# the high-rate components -- the high frequencies, all that is left of the
+# prior draw near the inducing points -- more often than their weight, the
+# importance weights putting the covariance back; the golden-ratio
+# conjugate and the plastic number generate the directions' lattices.
+_FEATURE_TEMPER = 0.25
+_GOLDEN = (5.0 ** 0.5 - 1.0) / 2.0
+_PLASTIC = 1.324717957244746
+# the table the modulus is inverted on, in log r, and the Newton steps that
+# polish each value inside its interval of the table
+_MODULUS_GRID = (-20.0, 20.0, 4097)
+_MODULUS_STEPS = 4
+
+
+def _log_modulus_survival(log_r, rates, shares, d):
+    """`log P(|omega| > r)` and its derivative in `log r` for a frequency
+    drawn from the mixture with `shares` of Gaussians of variance `2 rates`
+    per coordinate: `|omega|² / 2c ~ chi²(d)` for each, so the survival is
+    `sum_q shares_q Q(d/2, r² / 4 c_q)`. `log_r` `[...]`."""
+    half = _tf.constant(0.5 * d, _tf.float64)
+    x = _tf.exp(2.0 * log_r)[..., None] / (2.0 * rates)       # r² / 2c
+    survival = _tf.reduce_sum(shares * _tf.math.igammac(half, 0.5 * x), -1)
+    # the chi-square density of x times dx / dlog r = 2x: the density of
+    # log r, which is what the Newton step divides by
+    log_density = (half - 1.0) * _tf.math.log(x) - 0.5 * x \
+        - half * _np.log(2.0) - _tf.math.lgamma(half) + _tf.math.log(2.0 * x)
+    density = _tf.reduce_sum(shares * _tf.exp(log_density), -1)
+    survival = _tf.maximum(survival, 1e-300)
+    return _tf.math.log(survival), -density / survival
+
+
+def _lattice_frequencies(rates, weights, d, pairs, seeds):
+    """`pairs` frequencies of the kernel `sum_q weights_q exp(-rates_q r²)`
+    and their importance weights: `[pairs, d]`, `[pairs]` summing to the
+    weights' total.
+
+    A frequency is drawn from the mixture with shares `weights^temper` (the
+    proposal), its modulus stratified -- one uniform per stratum `[j, j +
+    1) / pairs`, inverted through the proposal's survival on a table in log
+    r and polished by Newton steps -- and its direction from a lattice that
+    shares the stratum's index, so that modulus and direction are jointly
+    spread (a rank-1 lattice): the golden angle in 2-D, the plastic number's
+    lattice on the sphere turned by one random rotation in 3-D, plain
+    directions beyond. Each frequency is marginally from the proposal, so
+    the weights `target / proposal`, normalized, make the features'
+    covariance the kernel's in expectation. `seeds` names the three draws:
+    the strata, the lattice's shifts, the rotation or plain directions."""
+    shares = weights / _tf.reduce_sum(weights)
+    tempered = weights ** _FEATURE_TEMPER
+    tempered = tempered / _tf.reduce_sum(tempered)
+    j = _tf.range(pairs, dtype=_tf.float64)
+    u = (j + _tf.random.stateless_uniform(
+        [pairs], seeds[0], dtype=_tf.float64, alg="philox")) / pairs
+    target = _tf.math.log1p(-u)                       # log P(|omega| > r)
+
+    # the table: survival decreasing in log r, so its negation is sorted
+    lo, hi, count = _MODULUS_GRID
+    grid = _tf.cast(_tf.linspace(lo, hi, count), _tf.float64)
+    table, _ = _log_modulus_survival(grid, rates, tempered, d)
+    k = _tf.clip_by_value(_tf.searchsorted(-table, -target, side="left"),
+                          1, count - 1)
+    left, right = _tf.gather(grid, k - 1), _tf.gather(grid, k)
+    s_left, s_right = _tf.gather(table, k - 1), _tf.gather(table, k)
+    gap = s_right - s_left
+    frac = _tf.where(gap < 0.0, (target - s_left)
+                     / _tf.where(gap < 0.0, gap, -1.0), 0.0)
+    log_r = left + _tf.clip_by_value(frac, 0.0, 1.0) * (right - left)
+    for _ in range(_MODULUS_STEPS):
+        value, slope = _log_modulus_survival(log_r, rates, tempered, d)
+        step = _tf.where(slope < 0.0, (value - target)
+                         / _tf.where(slope < 0.0, slope, -1.0), 0.0)
+        log_r = _tf.clip_by_value(log_r - step, left, right)
+    r = _tf.exp(log_r)
+
+    if d == 1:
+        # cosine and sine together: the sign of a frequency changes nothing
+        directions = _tf.ones([pairs, 1], _tf.float64)
+    elif d == 2:
+        shift = _tf.random.stateless_uniform(
+            [1], seeds[1], dtype=_tf.float64, alg="philox")
+        angle = 2.0 * _np.pi * _tf.math.floormod(shift[0] + j * _GOLDEN,
+                                                 1.0)
+        directions = _tf.stack([_tf.cos(angle), _tf.sin(angle)], 1)
+    elif d == 3:
+        # the polar coordinate and the azimuth jointly spread with the
+        # modulus; one with the modulus' order alone was worse than plain
+        # draws (`subset_lattice_geoml.py` of the research)
+        shift = _tf.random.stateless_uniform(
+            [2], seeds[1], dtype=_tf.float64, alg="philox")
+        z = 1.0 - 2.0 * _tf.math.floormod(shift[0] + j / _PLASTIC, 1.0)
+        azimuth = 2.0 * _np.pi * _tf.math.floormod(
+            shift[1] + j / _PLASTIC ** 2, 1.0)
+        ring = _tf.sqrt(_tf.maximum(1.0 - z ** 2, 0.0))
+        directions = _tf.stack([ring * _tf.cos(azimuth),
+                                ring * _tf.sin(azimuth), z], 1)
+        q, r_q = _tf.linalg.qr(_tf.random.stateless_normal(
+            [3, 3], seeds[2], dtype=_tf.float64, alg="philox"))
+        q = q * _tf.sign(_tf.linalg.diag_part(r_q))[None, :]
+        directions = _tf.matmul(directions, q, transpose_b=True)
+    else:
+        g = _tf.random.stateless_normal([pairs, d], seeds[2],
+                                        dtype=_tf.float64, alg="philox")
+        directions = g / _tf.norm(g, axis=1, keepdims=True)
+
+    def log_density(mix):
+        # the d-dimensional density at the frequency, up to the factor the
+        # target and the proposal share
+        return _tf.reduce_logsumexp(
+            _tf.math.log(mix) - 0.5 * d * _tf.math.log(rates)
+            - (r ** 2)[:, None] / (4.0 * rates), -1)
+
+    log_w = log_density(shares) - log_density(tempered)
+    a = _tf.exp(log_w - _tf.reduce_max(log_w))
+    a = _tf.reduce_sum(weights) * a / _tf.reduce_sum(a)
+    return r[:, None] * directions, a
+
+
+def _feature_values(scaled, frequencies, amplitudes, constant, spread=None,
+                    dtype=_tf.float64):
+    """The random features at `scaled` `[..., p, d]` (coordinates in
+    ranges): `[..., p, 2 J + 1]`, a cosine and a sine per frequency
+    weighted by the square root of its importance weight `amplitudes`, then
+    the constant's. `spread`, a variance per coordinate in ranges squared,
+    damps each frequency by `exp(-½ ωᵀ diag(v) ω)`: the feature averaged
+    over an uncertain point. The phase is taken in double and reduced
+    modulo 2 pi before a cast to `dtype`: far from the origin it is large,
+    and single precision would keep none of its fraction."""
+    phase = _tf.einsum("...pd,jd->...pj", scaled, frequencies)
+    scale = _tf.sqrt(amplitudes)
+    if spread is not None:
+        scale = scale * _tf.exp(-0.5 * _tf.einsum(
+            "...pd,jd->...pj", spread, frequencies ** 2))
+    if dtype != _tf.float64:
+        phase = _tf.cast(phase - 2.0 * _np.pi * _tf.round(
+            phase / (2.0 * _np.pi)), dtype)
+    scale = _tf.cast(scale, dtype)
+    cosines = scale * _tf.cos(phase)
+    sines = scale * _tf.sin(phase)
+    flat = _tf.ones_like(cosines[..., :1]) * _tf.cast(_tf.sqrt(constant),
+                                                       dtype)
+    return _tf.concat([cosines, sines, flat], axis=-1)
 
 
 def _recomputed(fn, *args):
@@ -3516,10 +3704,10 @@ class BasicGP(_GPNode):
             cov = cov * norm
             return cov
 
-    # what only the KL divergence reads of a refresh under slots
+    # what only the KL divergence reads of a refresh under slots (the
+    # factor of `K + D` and `delta` the realizations read too)
     _TRAINING_STATE = frozenset({
-        "slots_cov", "slots_cov_smooth_chol",
-        "slots_alpha_white", "slots_delta", "slots_input_mask"})
+        "slots_cov", "slots_alpha_white", "slots_input_mask"})
 
     @staticmethod
     def _whitened_root(chol, delta, eye):
@@ -3931,6 +4119,8 @@ class BasicGP(_GPNode):
             super().cache_prediction_state()
             self.alpha = self._cache_tuple("alpha", self.alpha)
             self.cov_chol = self._cache_tuple("cov_chol", self.cov_chol)
+            self.cov_smooth_chol = self._cache_tuple(
+                "cov_smooth_chol", self.cov_smooth_chol)
             self.cov_smooth_inv = self._cache_tuple(
                 "cov_smooth_inv", self.cov_smooth_inv)
             self.chol_r = self._cache_tuple("chol_r", self.chol_r)
@@ -3960,6 +4150,8 @@ class BasicGP(_GPNode):
             self.joint_gain = by_expert("joint_gain", self.joint_gain)
         self.alpha = by_expert("alpha", self.alpha)
         self.cov_chol = by_expert("cov_chol", self.cov_chol)
+        self.cov_smooth_chol = by_expert("cov_smooth_chol",
+                                         self.cov_smooth_chol)
         self.cov_smooth_inv = by_expert("cov_smooth_inv", self.cov_smooth_inv)
         self.chol_r = by_expert("chol_r", self.chol_r)
 
@@ -4448,59 +4640,130 @@ class BasicGP(_GPNode):
     def _feature_basis(self, d, seed, count=0):
         """Random Fourier features of the node's kernel, as the expected
         kernel writes it -- `constant + sum_q w_q exp(-rate_q r²)` over the
-        distance in ranges: each feature a component drawn by its weight
-        and a frequency Gaussian at `2 rate_q`, the constant a feature of
-        its own. Frequencies `[J, d]`, phases `[J]`, the constant's
-        variance, fixed by the seed and the node's name. `J` is at least
-        twice `count`, the most inducing points an expert holds, so that
-        their features' Gram matrix has full rank (`_whitened_prior`)."""
-        omega, weights, constant = _kernel_components(self.kernel)
+        distance in ranges: `J / 2` frequencies on a tempered, stratified
+        lattice with importance weights (`_lattice_frequencies`), each a
+        cosine and a sine, and the constant a feature of its own.
+        Frequencies `[J / 2, d]`, their weights `[J / 2]` and the
+        constant's variance, fixed by the seed and the node's name. `J` is
+        at least twice `count`, the most inducing points an expert holds,
+        so that their features' Gram matrix has full rank
+        (`_whitened_prior`)."""
+        rates, weights, constant = _kernel_components(self.kernel)
         n_features = max(self._FEATURES, 2 * int(count))
         # every draw on Philox, named: `auto_select` picks another
-        # generator under XLA, and a compiled prediction drew another basis;
-        # the component by inverting the weights' CDF, the categorical op
-        # taking no algorithm
-        cumulative = _tf.cumsum(weights) / _tf.reduce_sum(weights)
-        pick = _tf.minimum(_tf.searchsorted(
-            cumulative, _tf.random.stateless_uniform(
-                [n_features], _node_seed(seed, "%s/components" % self.name),
-                dtype=_tf.float64, alg="philox"), side="right"),
-            _tf.size(weights) - 1)
-        rates = _tf.gather(omega, pick)
-        frequencies = _tf.random.stateless_normal(
-            [n_features, d], _node_seed(seed, "%s/frequencies" % self.name),
-            dtype=_tf.float64, alg="philox") * _tf.sqrt(2.0 * rates)[:, None]
-        phases = _tf.random.stateless_uniform(
-            [n_features], _node_seed(seed, "%s/phases" % self.name),
-            minval=0.0, maxval=2.0 * _np.pi, dtype=_tf.float64, alg="philox")
-        total = _tf.reduce_sum(weights)
-        return frequencies, phases, _tf.convert_to_tensor(constant,
-                                                          _tf.float64), total
+        # generator under XLA, and a compiled prediction drew another basis
+        frequencies, amplitudes = _lattice_frequencies(
+            rates, weights, d, n_features // 2,
+            [_node_seed(seed, "%s/%s" % (self.name, part))
+             for part in ("strata", "lattice", "directions")])
+        return frequencies, amplitudes, _tf.convert_to_tensor(constant,
+                                                              _tf.float64)
+
+    @staticmethod
+    def _basis_size(basis):
+        """The features a basis gives, the constant's included: `J + 1`."""
+        return 2 * int(basis[0].shape[0]) + 1
 
     def _features(self, points, basis):
         """The features at `points` `[..., p, d]`, scaled by the ranges:
         `[..., p, J + 1]`, the last column the constant's."""
-        frequencies, phases, constant, total = basis
         scaled = points / _tf.reshape(
             self.parameters["ranges"].get_value(), [-1])
-        n_features = int(frequencies.shape[0])
-        cosines = _tf.sqrt(2.0 * total / n_features) * _tf.cos(
-            _tf.einsum("...pd,jd->...pj", scaled, frequencies) + phases)
-        flat = _tf.ones_like(cosines[..., :1]) * _tf.sqrt(constant)
-        return _tf.concat([cosines, flat], axis=-1)
+        return _feature_values(scaled, *basis)
 
-    def _shared_normals(self, points, n_sim, seed, mask=None):
-        """The standard normals the shared prior draw gives the inducing
-        values at `points` (`G^-1 Phi(Z) w`, as `_shared_prior_simulate`
-        draws them), `[..., size, m, S]`: what a walk riding this field's
-        realizations reads."""
+    def _feature_draws(self, n_sim, seed):
+        """The shared prior draw: the basis and the feature weights `w`
+        `[size, J + 1, S]`, fixed by the seed and the node's name."""
         basis = self._feature_basis(int(self.parent.size), seed,
                                     self._feature_count())
         draws = _simulation_normals(
-            [self.size, int(basis[0].shape[0]) + 1, n_sim], seed,
+            [self.size, self._basis_size(basis), n_sim], seed,
             key="%s/feature_weights" % self.name)
-        prior = self._whitened_prior(self._features(points, basis), mask)
-        return _tf.einsum("...mj,sjS->...smS", prior, draws)
+        return basis, draws
+
+    def _site_noise(self, groups, n_sim, seed):
+        """`e`, standard normals `[..., size, m, S]` at the inducing points
+        whose numbers in `_inducing_groups` are `groups` `[..., m]`: one
+        draw per point of the input, so that two experts holding one point
+        draw one value there, and from `_simulation_normals`, so that under
+        `simulation_rule(True)` they are a Sobol set as the feature weights
+        are."""
+        count = int(_np.max(_inducing_groups(self.root))) + 1
+        table = _tf.transpose(_simulation_normals(
+            [self.size, count, n_sim], seed,
+            key="%s/site_noise" % self.name), [1, 0, 2])  # [count, size, S]
+        return _tf.einsum("...msS->...smS", _tf.gather(table, groups))
+
+    def _slot_groups(self):
+        """The active slots' inducing points' numbers in `_inducing_groups`,
+        `[slots, m]`."""
+        return _tf.gather(_tf.constant(_inducing_groups(self.root)),
+                          _slots_of(self.root).ids)
+
+    def _expert_groups(self, i):
+        """Expert `i`'s inducing points' numbers in `_inducing_groups`,
+        `[m]`."""
+        return _tf.constant(
+            _inducing_groups(self.root)[i, :self.root.n_ip[i]])
+
+    def _update_parts(self, points, groups, chol, smooth_chol, delta, basis,
+                      n_sim, seed, mask=None):
+        """What the direct update reads at one expert's inducing points, or
+        at every slot's at once: `points` `[..., m, d]` as the kernel reads
+        them, `groups` their numbers in `_inducing_groups` `[..., m]` (the
+        noise's key), `chol` and `smooth_chol` the Cholesky factors of `K`
+        and `K + D`, `delta` `[..., size, m]`.
+
+        Returns `K^-1 Phi(Z)` `[..., m, J + 1]`, `(K + D)^-1 Phi(Z)` `[...,
+        size, m, J + 1]`, `(K + D)^-1 D^½` `[..., size, m, m]` and `(K +
+        D)^-1 D^½ e` `[..., size, m, S]`, `e` one draw per point of the
+        input (`_site_noise`). A masked point's row is zero."""
+        phi_z = self._features(points, basis)
+        kept = delta > 0.0
+        root_d = _tf.where(kept, _tf.sqrt(_tf.where(kept, delta, 1.0)),
+                           _tf.zeros_like(delta))
+        if mask is not None:
+            phi_z = phi_z * mask[..., None]
+            root_d = root_d * mask[..., None, :]
+        noise = self._site_noise(groups, n_sim, seed)
+        unconditioned = _tf.linalg.cholesky_solve(chol, phi_z)
+        conditioned = _tf.linalg.cholesky_solve(smooth_chol, _tf.broadcast_to(
+            phi_z[..., None, :, :], _tf.concat(
+                [_tf.shape(smooth_chol)[:-1], _tf.shape(phi_z)[-1:]], 0)))
+        noise_map = _tf.linalg.cholesky_solve(smooth_chol,
+                                              _tf.linalg.diag(root_d))
+        return (unconditioned, conditioned, noise_map,
+                _tf.matmul(noise_map, noise))
+
+    def _field_coefficients(self, n_sim, seed):
+        """The realizations of this node as functions, for a walk riding
+        them: per expert -- or for every slot at once -- the coefficients
+        `alpha - (K + D)^-1 [Phi(Z) w + D^½ e]` `[..., size, m, S]` its
+        inducing points' kernel takes, so that realization `s` at `x` is
+        `k(x, Z) c_s + phi(x) w_s + bias` (`_shared_prior_simulate`'s, but
+        for its rescale), with the basis and the feature weights `w`."""
+        basis, draws = self._feature_draws(n_sim, seed)
+        slots = _slots_of(self.root)
+        if slots is not None:
+            points, _ = _slot_points(self.parent)
+            _, conditioned, _, noise = self._update_parts(
+                points, self._slot_groups(), self.slots_cov_chol, self.slots_cov_smooth_chol,
+                self.slots_delta, basis, n_sim, seed, _slot_mask(self.root))
+            coefs = self.slots_alpha - _tf.einsum(
+                "psmj,sjS->psmS", conditioned, draws) - noise
+            return coefs, basis, draws
+        ids = _active_experts(self.root)
+        ips, _ = self._parent_points(ids)
+        coefs = []
+        for p, i in enumerate(ids):
+            _, conditioned, _, noise = self._update_parts(
+                ips[p], self._expert_groups(i), self.cov_chol[p],
+                self.cov_smooth_chol[p],
+                self.parameters["delta_%d" % i].get_value(), basis, n_sim,
+                seed)
+            coefs.append(self.alpha[p] - _tf.einsum(
+                "smj,sjS->smS", conditioned, draws) - noise)
+        return coefs, basis, draws
 
     @staticmethod
     def _whitened_prior(phi_z, mask=None):
@@ -4522,19 +4785,27 @@ class BasicGP(_GPNode):
         """Realizations at a certain input, every expert's from one prior
         draw `f = phi(·) w`.
 
-        Each expert's inducing values are drawn from its own posterior as
-        `u - mu = K R G^-1 Phi(Z) w` (`_whitened_prior`: standard, so the
-        expert's posterior is exact), its realization `k K^-1 u`; Matheron's
-        rule adds the prior draw's residual `f(x) - k K^-1 f(Z)`, `f(Z) = L
-        G^-1 Phi(Z) w`, orthogonal to it. Both are written through the
-        Cholesky of K, never its inverse. The experts are blended by their
-        weights, and the blend -- linear in `w`, so of a variance known
-        exactly -- rescaled to the variance the moments report. Experts
-        sharing the prior draw agree where the data leave it be, and nearly
-        where they meet: the blend kept 0.84 of the variance at the folded
-        section's overlaps before the rescale, against 0.47 drawn apart.
-        Under `smooth_draws` the realizations without the residual, scaled
-        alike. `[size, n, S]`."""
+        Each expert's realization is Matheron's update of the prior draw on
+        its own pseudo-observations, whose noise is its variational
+        variance `D`: `mu + f(x) - k (K + D)^-1 [f(Z) + D^½ e]`, written
+        through the Cholesky factors of `K + D` and `K`, never an inverse,
+        and exact for the expert's posterior whatever the features, but for
+        their error in the prior's own covariance. `e` is keyed by the
+        inducing point's coordinates, so experts holding one point draw one
+        value there. The smooth part -- the realization less the prior
+        draw's residual `f(x) - k K^-1 f(Z)` -- is a function of the
+        inducing values alone. The experts are blended by their weights,
+        and the blend -- linear in `w` and `e`, so of a variance known
+        exactly -- rescaled to the variance the moments report. Under
+        `smooth_draws` the realizations without the residual, scaled alike.
+        `[size, n, S]`.
+
+        Until 0.12.2 an expert drew its inducing values through the
+        features whitened at its inducing points (`_whitened_prior`, still
+        `_pathwise_simulate`'s at uncertain inducing points), exact for the
+        values but not the `f(Z)` the residual subtracts: neighbouring
+        locations' increments carried the wrong variance near the inducing
+        points, by 38-50% a quarter of a range apart (`docs/benchmarks/shared_prior_increments.py`)."""
         key = None
         if _ONCE is not None:
             # one computation serves the realizations and the prediction's
@@ -4549,48 +4820,70 @@ class BasicGP(_GPNode):
         w_var = self._moment_state[2]
         with _tf.name_scope("gp_shared_prior_simulation"):
             slots = _slots_of(self.root)
+            basis, draws = self._feature_draws(n_sim, seed)
+            phi_x = self._features(x, basis)                  # [n, J + 1]
+
+            def coefficients(k, points, groups, chol, smooth_chol, delta,
+                             mask=None):
+                """The realization's coefficients on `w` -- the smooth
+                part `k (K^-1 - (K + D)^-1) Phi(Z)` and the residual
+                `phi(x) - k K^-1 Phi(Z)` -- its coefficients on `e`,
+                `-k (K + D)^-1 D^½`, and its part in `e` itself."""
+                unconditioned, conditioned, noise_map, noise = \
+                    self._update_parts(points, groups, chol, smooth_chol,
+                                       delta, basis, n_sim, seed, mask)
+                residual = phi_x - _tf.einsum("...nm,...mj->...nj", k,
+                                              unconditioned)
+                drawn = _tf.einsum("...nm,...smj->...snj", k,
+                                   unconditioned[..., None, :, :]
+                                   - conditioned)
+                return (drawn, residual,
+                        -_tf.einsum("...nm,...smi->...sni", k, noise_map),
+                        -_tf.einsum("...nm,...smS->...snS", k, noise))
+
+            groups = _inducing_groups(self.root)
             if slots is not None:
                 ips, _ = _slot_points(self.parent)
                 pmask = _slot_mask(self.root)
-            else:
-                ids = _active_experts(self.root)
-                ips, _ = self._parent_points(ids)
-            basis = self._feature_basis(int(self.parent.size), seed,
-                                        self._feature_count())
-            n_features = int(basis[0].shape[0]) + 1
-            draws = _simulation_normals(
-                [self.size, n_features, n_sim], seed,
-                key="%s/feature_weights" % self.name)
-            phi_x = self._features(x, basis)                  # [n, J + 1]
-
-            def coefficients(k, points, chol, root_r, mask=None):
-                prior = self._whitened_prior(self._features(points, basis),
-                                             mask)            # [.., m, J+1]
-                white = _tf.linalg.triangular_solve(
-                    chol, _tf.linalg.matrix_transpose(k), lower=True)
-                residual = phi_x - _tf.matmul(white, prior, transpose_a=True)
-                drawn = _tf.einsum("...nm,...smj->...snj", k, _tf.matmul(
-                    root_r, prior[..., None, :, :]))
-                return drawn, residual   # [.., size, n, J+1], [.., n, J+1]
-
-            if slots is not None:
-                drawn, residual = coefficients(
-                    cov_cross, ips, self.slots_cov_chol, self.slots_chol_r,
-                    pmask)
+                drawn, residual, on_e, sampled = coefficients(
+                    cov_cross, ips, self._slot_groups(), self.slots_cov_chol,
+                    self.slots_cov_smooth_chol, self.slots_delta, pmask)
                 mean = _tf.reduce_sum(mu[..., 0] * weights, 0)
                 smooth = _tf.einsum("psn,psnj->snj", weights, drawn)
                 total = smooth + _tf.einsum("psn,pnj->snj", weights,
                                             residual)
+                noise = _tf.einsum("psn,psnS->snS", weights, sampled)
+                # [p, s, n, m] -> [s, n, p * m], the points in slot order
+                on_e = _tf.reshape(
+                    _tf.transpose(weights[..., None] * on_e, [1, 2, 0, 3]),
+                    _tf.concat([_tf.shape(on_e)[1:3], [-1]], 0))
+                count = int(pmask.shape[0]) * int(pmask.shape[1])
+                held = _noise_held(on_e, _first_of_group(_tf.reshape(
+                    self._slot_groups(), [-1])), count)
             else:
-                mean = smooth = total = 0.0
-                for p in range(len(ids)):
-                    drawn, residual = coefficients(
-                        cov_cross[p], ips[p], self.cov_chol[p],
-                        self.chol_r[p])
+                ids = _active_experts(self.root)
+                ips, _ = self._parent_points(ids)
+                mean = smooth = total = noise = 0.0
+                on_e = []
+                for p, i in enumerate(ids):
+                    drawn, residual, coefs, sampled = coefficients(
+                        cov_cross[p], ips[p], self._expert_groups(i),
+                        self.cov_chol[p],
+                        self.cov_smooth_chol[p],
+                        self.parameters["delta_%d" % i].get_value())
                     w = weights[p][..., None]
                     mean = mean + mu[p][..., 0] * weights[p]
                     smooth = smooth + drawn * w
                     total = total + (drawn + residual[None]) * w
+                    noise = noise + sampled * w
+                    on_e.append(coefs * w)
+                # which of the experts' points are one, known when traced
+                _, segments = _np.unique(_np.concatenate(
+                    [groups[i, :self.root.n_ip[i]] for i in ids]),
+                    return_inverse=True)
+                held = _noise_held(_tf.concat(on_e, axis=-1),
+                                  _np.reshape(segments, [-1]),
+                                  int(_np.max(segments)) + 1)
             # each part rescaled to its own variance: the whole to what the
             # moments report, the smooth part to that less the residual's
             # (`_own_noise`), so that the smooth realizations and the
@@ -4599,10 +4892,10 @@ class BasicGP(_GPNode):
                 else _tf.zeros_like(w_var)
 
             def scaled(part, variance):
-                factor = _residual_scale(variance,
-                                         _tf.reduce_sum(part ** 2, -1))
-                return mean[..., None] + factor[..., None] * _tf.einsum(
-                    "snj,sjS->snS", part, draws)
+                factor = _residual_scale(
+                    variance, _tf.reduce_sum(part ** 2, -1) + held)
+                return mean[..., None] + factor[..., None] * (_tf.einsum(
+                    "snj,sjS->snS", part, draws) + noise)
 
             full = scaled(total, w_var)
             smooth = scaled(smooth, _tf.maximum(w_var - own, 0.0))
@@ -4630,9 +4923,12 @@ class BasicGP(_GPNode):
         parent's realization `s` (paired with the parent's own), plus the
         variance those leave out as noise keyed by location; the inducing
         inputs conditioned on the draw; each expert's realization `k alpha +
-        bias` plus its draw and residual from one shared prior draw, as
-        `_shared_prior_simulate` writes them (the damped features at
-        uncertain inducing points); blended over the experts and rescaled,
+        bias` plus its draw and residual from one shared prior draw --
+        Matheron's update where the inducing points are certain, as
+        `_shared_prior_simulate` writes it, so that a zero variance draws
+        what a certain input draws; the whitened prior where they are not,
+        the damped features at the inducing points; blended over the
+        experts and rescaled,
         draw by draw, to the conditional variance `max(1 - k (K + D)^-1 kᵀ,
         0)` blended alike -- or, where the expert's inducing points are
         uncertain and `GPOptions.deep_moments` is a closed form, to the
@@ -4681,13 +4977,12 @@ class BasicGP(_GPNode):
             slots = _slots_of(self.root)
             basis = self._feature_basis(int(self.parent.size), seed,
                                         self._feature_count())
-            frequencies, phases, constant, total = basis
-            n_features = int(frequencies.shape[0]) + 1
+            frequencies, amplitudes, constant = basis
+            n_features = self._basis_size(basis)
             fweights = _simulation_normals(
                 [self.size, n_features, n_sim], seed,
                 key="%s/feature_weights" % self.name)
             ranges = _tf.reshape(self.parameters["ranges"].get_value(), [-1])
-            fscale = _tf.sqrt(2.0 * total / (n_features - 1))
             omega, kweights, _ = _kernel_components(self.kernel)
             rational = type(self.kernel) is _kr.RationalQuadratic
             r2 = self.parameters["ranges"].get_value() ** 2
@@ -4696,16 +4991,9 @@ class BasicGP(_GPNode):
                 """The features at uncertain inducing points, each averaged
                 over the point's own spread: `exp(-½ ωᵀ diag(v / r²) ω)`
                 times the feature at its mean; `[..., m, J + 1]`."""
-                spread = points_var if points_var is not None \
-                    else _tf.zeros_like(points)
-                damp = _tf.exp(-0.5 * _tf.einsum(
-                    "...md,jd->...mj", spread / ranges ** 2,
-                    frequencies ** 2))
-                cosines = fscale * damp * _tf.cos(_tf.einsum(
-                    "...md,jd->...mj", points / ranges, frequencies)
-                    + phases)
-                flat = _tf.ones_like(cosines[..., :1]) * _tf.sqrt(constant)
-                return _tf.concat([cosines, flat], axis=-1)
+                return _feature_values(
+                    points / ranges, frequencies, amplitudes, constant,
+                    None if points_var is None else points_var / ranges ** 2)
 
             def chain_parts(e, points, points_var):
                 var = e.variance if e.variance is not None \
@@ -4719,12 +5007,35 @@ class BasicGP(_GPNode):
                     * _tf.zeros_like(points)[..., None, :, :]
                 return [e.mean, var, cov, points, spread]
 
-            def prior_parts(points, points_var, root_r, chol, mask=None):
-                """What the draw multiplies `k` by, once: `R G^-1 Phi(Z)`
-                for each output and `L^-T G^-1 Phi(Z)` after them, `[...,
-                size + 1, m, J + 1]` -- the inducing draw and the prior's
-                projection in one product, where solving the triangle for
-                every row's `k` cost a quarter of the draw."""
+            # certain inducing points (an input's, or computed from it
+            # alone) take Matheron's update, as at a certain input
+            # (`_shared_prior_simulate`): the same realizations where the
+            # input's variance is zero; uncertain ones (a GP reading a GP)
+            # keep the whitened prior, the update untested there
+            direct = all(e.covariance is None for e in chain)
+
+            def prior_parts(points, points_var, root_r, chol, mask=None,
+                            update=None):
+                """What the draw multiplies `k` by, once, `[..., size + 1,
+                m, J + 1]`: under the whitened prior `R G^-1 Phi(Z)` for
+                each output and `L^-T G^-1 Phi(Z)` after them -- the
+                inducing draw and the prior's projection in one product,
+                where solving the triangle for every row's `k` cost a
+                quarter of the draw; under the update (`update`: the
+                points' groups, `chol(K + D)` and `D`) `(K^-1 - (K +
+                D)^-1) Phi(Z)` for each output and `K^-1 Phi(Z)` after
+                them, followed by `-(K + D)^-1 D^½`, `-(K + D)^-1 D^½ e`
+                and `R`, what the noise's part and the smooth part's
+                variance read."""
+                if update is not None:
+                    groups, smooth_chol, delta = update
+                    unconditioned, conditioned, noise_map, noise = \
+                        self._update_parts(points, groups, chol, smooth_chol,
+                                           delta, basis, n_sim, seed, mask)
+                    return [_tf.concat([
+                        unconditioned[..., None, :, :] - conditioned,
+                        unconditioned[..., None, :, :]], axis=-3),
+                        -noise_map, -noise, root_r]
                 prior = self._whitened_prior(
                     damped_features(points, points_var), mask)
                 projection = _tf.linalg.triangular_solve(
@@ -4737,29 +5048,53 @@ class BasicGP(_GPNode):
                 ips, ipvs = _slot_points(self.parent)
                 pmask = _slot_mask(self.root)
                 outer = pmask[:, None, :, None] * pmask[:, None, None, :]
+                parts = prior_parts(
+                    ips, ipvs, self.slots_chol_r * outer, self.slots_cov_chol,
+                    pmask, (self._slot_groups(), self.slots_cov_smooth_chol,
+                            self.slots_delta) if direct else None)
                 groups = [chain_parts(chain[0], ips, ipvs) + [
-                    self.slots_cov_smooth_inv * outer]
-                    + prior_parts(ips, ipvs, self.slots_chol_r * outer,
-                                  self.slots_cov_chol, pmask)
+                    self.slots_cov_smooth_inv * outer] + parts[:1]
                     + [self.slots_alpha[..., 0],
                        self.slots_bias[:, None, None, None], pmask, weights,
-                       left]]
+                       left] + parts[1:]]
                 frees = [chain[0].covariance is not None]
+                if direct:
+                    # the noise's coefficients `[size, n, c, slots * m]`,
+                    # the points in slot order
+                    segments = _first_of_group(_tf.reshape(
+                        self._slot_groups(), [-1]))
+                    n_points = int(pmask.shape[0]) * int(pmask.shape[1])
             else:
                 ids = _active_experts(self.root)
                 ips, ipvs = self._parent_points(ids)
-                groups = [chain_parts(chain[p], ips[p], ipvs[p]) + [
-                    self.cov_smooth_inv[p]]
-                    + prior_parts(ips[p], ipvs[p], self.chol_r[p],
-                                  self.cov_chol[p])
-                    + [self.alpha[p][..., 0],
-                       _tf.reshape(self.parameters["bias_%d" % i].get_value(),
-                                   [1, 1, 1]),
-                       _tf.ones([int(self.root.n_ip[i])], _tf.float64),
-                       weights[p], left[p]]
-                    for p, i in enumerate(ids)]
+                groups = []
+                for p, i in enumerate(ids):
+                    parts = prior_parts(
+                        ips[p], ipvs[p], self.chol_r[p], self.cov_chol[p],
+                        update=(self._expert_groups(i),
+                                self.cov_smooth_chol[p],
+                                self.parameters["delta_%d" % i].get_value())
+                        if direct else None)
+                    groups.append(
+                        chain_parts(chain[p], ips[p], ipvs[p])
+                        + [self.cov_smooth_inv[p]] + parts[:1]
+                        + [self.alpha[p][..., 0],
+                           _tf.reshape(
+                               self.parameters["bias_%d" % i].get_value(),
+                               [1, 1, 1]),
+                           _tf.ones([int(self.root.n_ip[i])], _tf.float64),
+                           weights[p], left[p]] + parts[1:])
                 frees = [chain[p].covariance is not None
                          for p in range(len(ids))]
+                if direct:
+                    # which of the experts' points are one, known when
+                    # traced
+                    numbers = _inducing_groups(self.root)
+                    _, segments = _np.unique(_np.concatenate(
+                        [numbers[i, :self.root.n_ip[i]] for i in ids]),
+                        return_inverse=True)
+                    segments = _np.reshape(segments, [-1])
+                    n_points = int(_np.max(segments)) + 1
             # the closed forms' residual is one for every draw
             frees = [f and self._deep_form() != "quadrature" for f in frees]
             per_group = len(groups[0])
@@ -4773,15 +5108,18 @@ class BasicGP(_GPNode):
             # the features' arrays, `[.., n, c, J + 1]`, in the quadrature's
             # precision (`GPOptions.quadrature_precision`), read at trace time
             features = _QUADRATURE_DTYPE
+            m_max = max(int(m) for m in self.root.n_ip)
             per_draw = _REALIZATION_BYTES * lead * len(groups) * _static(
                 z.shape[0], _QUADRATURE_ROWS) * (
-                max(int(m) for m in self.root.n_ip) * int(self.parent.size)
+                m_max * int(self.parent.size)
                 + self.size * n_features
-                * (0.5 if features == _tf.float32 else 1.0))
+                * (0.5 if features == _tf.float32 else 1.0)
+                # the noise's coefficients and `k R`
+                + (2 * self.size * m_max if direct else 0))
             chunk = _chunk_of(n_sim, per_draw, self._REALIZATIONS_PER_CHUNK)
             n_chunks = n_sim // chunk
 
-            def draw(c, z, fweights, frequencies, phases, fscale, ranges,
+            def draw(c, z, fweights, frequencies, amplitudes, ranges,
                      constant, r2, omega, kweights, *flat):
                 # a gather of a static count, not a slice from a traced
                 # start: under XLA the slice's size is only bounded, by
@@ -4792,11 +5130,13 @@ class BasicGP(_GPNode):
                 if sliced:
                     z_c = z_c[None]
                 sims = smooth = resid = target = smooth_target = 0.0
+                noise_value = 0.0
+                noise_coefs = []
                 w_c = _tf.gather(fweights, taken, axis=-1)  # [size, J + 1, c]
                 for g in range(len(groups)):
                     (mean, var, cov, points, spread, smooth_inv, joined,
                      alpha, bias, mask, w, residual) = \
-                        flat[g * per_group:(g + 1) * per_group]
+                        flat[g * per_group:g * per_group + 12]
                     # the standard deviation with a finite gradient at zero
                     held = var > 0.0
                     sd = _tf.where(held, _tf.sqrt(_tf.where(held, var, 1.0)),
@@ -4825,27 +5165,33 @@ class BasicGP(_GPNode):
                     drawn = product[..., :-1, :, :, :]
                     # the residual: the prior draw at the realized input
                     # less that projection
-                    phase = _tf.einsum("...nSd,jd->...nSj", h_e / ranges,
-                                       frequencies) + phases
-                    if features != _tf.float64:
-                        # reduced in double first: far from the origin the
-                        # phase is large, and single precision would keep
-                        # none of its fraction
-                        phase = _tf.cast(phase - 2.0 * _np.pi * _tf.round(
-                            phase / (2.0 * _np.pi)), features)
-                    cosines = _tf.cast(fscale, features) * _tf.cos(phase)
-                    phi_h = _tf.concat([cosines, _tf.ones_like(
-                        cosines[..., :1]) * _tf.cast(_tf.sqrt(constant),
-                                                     features)], axis=-1)
+                    phi_h = _feature_values(h_e / ranges, frequencies,
+                                            amplitudes, constant,
+                                            dtype=features)
                     # the projection carries the slots `k` does, where the
                     # input's mean (a `GaussianInput`'s) may not
                     res = phi_h - product[..., -1, :, :, :]
-                    # the smooth part's own variance: the conditional less
-                    # the residual's, `max(conditional - |k R|², 0)`; the
-                    # rows of `G^-1 Phi` are orthonormal, so `|k R|²` is the
-                    # drawn coefficients' squared norm
-                    seen = _tf.minimum(conditional, _tf.cast(
-                        _tf.reduce_sum(drawn ** 2, -1), _tf.float64))
+                    if direct:
+                        noise_map, noise, root_r = \
+                            flat[g * per_group + 12:(g + 1) * per_group]
+                        # the update's noise at the inducing points: its
+                        # coefficients on `e` and its value
+                        on_e = _tf.einsum("...nSm,...smi->...snSi", k,
+                                          noise_map)
+                        value = _tf.einsum("...nSm,...smS->...snS", k,
+                                           _tf.gather(noise, taken, axis=-1))
+                        # the smooth part's own variance: the conditional
+                        # less the residual's, `max(conditional - |k R|²,
+                        # 0)`
+                        seen = _tf.minimum(conditional, _tf.reduce_sum(
+                            _tf.einsum("...nSm,...smi->...snSi", k,
+                                       root_r) ** 2, -1))
+                    else:
+                        # the same, the rows of `G^-1 Phi` orthonormal, so
+                        # that `|k R|²` is the drawn coefficients' squared
+                        # norm
+                        seen = _tf.minimum(conditional, _tf.cast(
+                            _tf.reduce_sum(drawn ** 2, -1), _tf.float64))
                     wv = w[..., None]                     # [.., size, n, 1]
                     part = part * wv
                     conditional = conditional * wv
@@ -4853,12 +5199,24 @@ class BasicGP(_GPNode):
                     wf = _tf.cast(wv[..., None], features)
                     drawn = drawn * wf
                     res = res[..., None, :, :, :] * wf
+                    if direct:
+                        on_e = on_e * wv[..., None]
+                        value = value * wv
                     if sliced:
                         part = _tf.reduce_sum(part, 0)
                         conditional = _tf.reduce_sum(conditional, 0)
                         seen = _tf.reduce_sum(seen, 0)
                         drawn = _tf.reduce_sum(drawn, 0)
                         res = _tf.reduce_sum(res, 0)
+                        if direct:
+                            value = _tf.reduce_sum(value, 0)
+                            # [p, size, n, c, m] -> [size, n, c, p * m]
+                            on_e = _tf.reshape(
+                                _tf.transpose(on_e, [1, 2, 3, 0, 4]),
+                                _tf.concat([_tf.shape(on_e)[1:4], [-1]], 0))
+                    if direct:
+                        noise_value = noise_value + value
+                        noise_coefs.append(on_e)
                     sims, target = sims + part, target + conditional
                     smooth_target = smooth_target + seen
                     smooth, resid = smooth + drawn, resid + res
@@ -4878,16 +5236,27 @@ class BasicGP(_GPNode):
                     return _tf.cast(_tf.einsum("snSj,sjS->snS", x, w_f),
                                     _tf.float64)
 
-                factor = _residual_scale(target, norm(total))
-                full = sims + factor * along(total)
-                factor = _residual_scale(smooth_target, norm(smooth))
-                smooth = sims + factor * along(smooth)
+                if direct:
+                    # the noise's part, linear in `e`: its variance known
+                    # exactly over the points the experts share
+                    held = _noise_held(_tf.concat(noise_coefs, axis=-1),
+                                       segments, n_points)
+                    factor = _residual_scale(target, norm(total) + held)
+                    full = sims + factor * (along(total) + noise_value)
+                    factor = _residual_scale(smooth_target,
+                                             norm(smooth) + held)
+                    smooth = sims + factor * (along(smooth) + noise_value)
+                else:
+                    factor = _residual_scale(target, norm(total))
+                    full = sims + factor * along(total)
+                    factor = _residual_scale(smooth_target, norm(smooth))
+                    smooth = sims + factor * along(smooth)
                 # [c, 2, size, n]: the realization and its smooth part
                 return _tf.transpose(_tf.stack([full, smooth]), [3, 0, 1, 2])
 
             flat = [x for group in groups for x in group]
             out = _chunked_map(
-                draw, [z, fweights, frequencies, phases, fscale, ranges,
+                draw, [z, fweights, frequencies, amplitudes, ranges,
                        constant, r2, omega, kweights] + flat, n_chunks)
             full = _tf.transpose(out[:, 0], [1, 2, 0])
             smooth = _tf.transpose(out[:, 1], [1, 2, 0])
@@ -7471,12 +7840,21 @@ class GPWalk(_FunctionalLatentVariable):
             starts = _tf.transpose(self.walker.simulate(n_sim, seed),
                                    [2, 1, 0])
         slots = _slots_of(self.root)
+        # with random features the field's realizations are functions, its
+        # own (`BasicGP._field_coefficients`): `k(x, Z) c_s + phi(x) w_s +
+        # bias`, so that realization s of the walk rides realization s of
+        # the field, residual and all
+        features = field._feature_kernel() and _pathwise()
+        basis = weights_w = None
+        if features:
+            coefs, basis, weights_w = field._field_coefficients(n_sim, seed)
+            weights_w = _tf.transpose(weights_w, [2, 0, 1])  # [S, size, J+1]
         if slots is not None:
             u, _ = _slot_points(self.walker)
             mask = _slot_mask(self.root)
             m = u.shape[-2]
-            if field._feature_kernel() and _pathwise():
-                rnd = field._shared_normals(u, n_sim, seed, mask)
+            if features:
+                coef = coefs
             else:
                 drawn = [_tf.pad(_simulation_normals(
                     [self.size, n, n_sim], seed,
@@ -7485,7 +7863,8 @@ class GPWalk(_FunctionalLatentVariable):
                     for i, n in enumerate(self.root.n_ip)]
                 drawn.append(_tf.zeros([self.size, m, n_sim], _tf.float64))
                 rnd = _tf.gather(_tf.stack(drawn), slots.ids)
-            coef = field.slots_alpha + _tf.matmul(field.slots_chol_r, rnd)
+                coef = field.slots_alpha + _tf.matmul(field.slots_chol_r,
+                                                      rnd)
             groups = [(u, _tf.transpose(coef, [3, 0, 1, 2]),
                        field.slots_bias[:, None, None], mask)]
         else:
@@ -7493,13 +7872,13 @@ class GPWalk(_FunctionalLatentVariable):
             us, _ = _points_of(self.walker, ids)
             groups = []
             for p, i in enumerate(ids):
-                if field._feature_kernel() and _pathwise():
-                    rnd = field._shared_normals(us[p], n_sim, seed)
+                if features:
+                    coef = coefs[p]
                 else:
                     rnd = _simulation_normals(
                         [self.size, self.root.n_ip[i], n_sim], seed,
                         key=_expert_key(field.name, i))
-                coef = field.alpha[p] + _tf.matmul(field.chol_r[p], rnd)
+                    coef = field.alpha[p] + _tf.matmul(field.chol_r[p], rnd)
                 groups.append((us[p], _tf.transpose(coef, [2, 0, 1]),
                                field.parameters["bias_%d" % i].get_value(),
                                None))
@@ -7511,12 +7890,13 @@ class GPWalk(_FunctionalLatentVariable):
             and not field.kernel.parameters
         for u, coef, bias, mask in groups:
             if batched:
-                ends.append(self._walk_realizations(n_sim, starts, coef, u,
-                                                    bias, mask, step))
+                ends.append(self._walk_realizations(
+                    n_sim, starts, coef, u, bias, mask, step, basis,
+                    weights_w))
                 continue
 
             def walk(args, u=u, bias=bias, mask=mask):
-                position, c = args
+                position, c = args[:2]
                 if mask is not None:
                     position = _tf.broadcast_to(
                         position, _tf.concat([_tf.shape(u)[:1],
@@ -7525,11 +7905,16 @@ class GPWalk(_FunctionalLatentVariable):
                     k = field.covariance_matrix(position, u)
                     if mask is not None:
                         k = k * mask[:, None, :]
-                    position = position + step * (
-                        _tf.einsum("...nm,...sm->...ns", k, c) + bias)
+                    velocity = _tf.einsum("...nm,...sm->...ns", k, c) + bias
+                    if features:
+                        velocity = velocity + _tf.einsum(
+                            "...nj,sj->...ns",
+                            field._features(position, basis), args[2])
+                    position = position + step * velocity
                 return position
-            ends.append(_tf.map_fn(walk, (starts, coef),
-                                   fn_output_signature=_tf.float64))
+            ends.append(_tf.map_fn(
+                walk, (starts, coef) + ((weights_w,) if features else ()),
+                fn_output_signature=_tf.float64))
         if slots is not None:
             # [n_sim, slots, n, d] -> [slots, d, n, n_sim]
             stacked = _tf.transpose(ends[0], [1, 3, 2, 0])
@@ -7546,47 +7931,68 @@ class GPWalk(_FunctionalLatentVariable):
     # kernel: the kernel, the distances and the expansion's terms
     _WALK_BYTES = 48
 
-    def _walk_realizations(self, n_sim, starts, coef, u, bias, mask, step):
+    def _walk_realizations(self, n_sim, starts, coef, u, bias, mask, step,
+                           basis=None, weights_w=None):
         """`_joint_simulate`'s walk for one group, every realization at once
         rather than one by one (`tf.map_fn`): `starts` `[S, n, d]`, `coef`
         `[S, ..., size, m]`, the field read through `_plain_covariance`'s
-        distance expansion, a chunk of realizations at a time under the
-        memory budget (`_chunked_map`, compiled under `_realization_xla`).
-        Returns `[S, ..., n, d]`. On the folded-ore model the realizations
-        walked one at a time were nearly half of a grid prediction."""
+        distance expansion, plus `phi(x) w_s` where the field draws through
+        random features (`basis`, `weights_w` `[S, size, J + 1]`), a chunk of
+        realizations at a time under the memory budget (`_chunked_map`,
+        compiled under `_realization_xla`). Returns `[S, ..., n, d]`. On the
+        folded-ore model the realizations walked one at a time were nearly
+        half of a grid prediction."""
         field = self.field
         lead = int(mask.shape[0]) if mask is not None else 1
-        per_draw = self._WALK_BYTES * lead * _static(
-            starts.shape[-2], _QUADRATURE_ROWS) * _static(u.shape[-2], 1)
+        rows = _static(starts.shape[-2], _QUADRATURE_ROWS)
+        per_draw = self._WALK_BYTES * lead * rows * _static(u.shape[-2], 1)
+        features = basis is not None
+        if features:
+            # the phases, the cosines and the sines, `[..., n, J / 2]` each,
+            # and the features they make
+            per_draw += 8 * 5 * lead * rows * field._basis_size(basis)
         chunk = _chunk_of(n_sim, per_draw)
         n_chunks = n_sim // chunk
         ranges = field.parameters["ranges"].get_value()
         masked = mask is not None
         if not masked:
             mask = _tf.ones([1], _tf.float64)
+        if not features:
+            basis = (_tf.zeros([1, 1], _tf.float64),) * 3
+            weights_w = _tf.zeros([n_sim, 1, 1], _tf.float64)
 
-        def walk(c, starts, coef, u, bias, mask, step, ranges):
+        def walk(c, starts, coef, u, bias, mask, step, ranges, weights_w,
+                 *basis):
             # static-size gathers, as in `_pathwise_simulate`'s draw
             taken = c * chunk + _tf.range(chunk)
             position = _tf.gather(starts, taken)               # [c, n, d]
             c_coef = _tf.gather(coef, taken)
+            c_w = _tf.gather(weights_w, taken)            # [c, size, J + 1]
             if masked:
                 # every slot walks the realization from the same start
                 position = _tf.broadcast_to(
                     position[:, None], _tf.concat(
                         [_tf.shape(position)[:1], _tf.shape(u)[:1],
                          _tf.shape(position)[1:]], 0))
+                c_w = c_w[:, None]
             for _ in range(self.n_steps):
                 k = field.kernel.kernelize(_plain_distance(position, u,
                                                            ranges))
                 if masked:
                     k = k * mask[:, None, :]
-                position = position + step * (
-                    _tf.einsum("...nm,...sm->...ns", k, c_coef) + bias)
+                velocity = _tf.einsum("...nm,...sm->...ns", k, c_coef) \
+                    + bias
+                if features:
+                    velocity = velocity + _tf.einsum(
+                        "...nj,...sj->...ns", _feature_values(
+                            position / _tf.reshape(ranges, [-1]), *basis),
+                        c_w)
+                position = position + step * velocity
             return position
 
         return _chunked_map(walk, [starts, coef, u, _tf.convert_to_tensor(
-            bias, _tf.float64), mask, step, ranges], n_chunks)
+            bias, _tf.float64), mask, step, ranges, weights_w] + list(basis),
+            n_chunks)
 
     def propagate(self, inputs):
         support = getattr(inputs, "support", None)

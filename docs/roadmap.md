@@ -97,7 +97,10 @@ rather than squeeze it:
 2026-10-27). A prediction batch at a certain input rebuilds, in every GP
 node, what `_shared_prior_simulate` computes at the inducing points alone:
 the features there, whitened (`_whitened_prior`, `[slots, m, J + 1]`), and
-`chol_r` times them (`[slots, size, m, J + 1]`). None of it depends on the
+`chol_r` times them (`[slots, size, m, J + 1]`) -- since 0.12.2 the
+features solved against `K` and `K + D` and the pseudo-observations' noise
+(`_update_parts`, `[slots, size, m, J + 1]` and `[slots, size, m, m]`), the
+same kind of fixed part, not re-measured. None of it depends on the
 batch's rows -- only on the node's seed, its state and the experts in the
 slots. Profiled on the GeoScape Run behind item 45 (four GP nodes, 19
 slots, J = 1024, an RTX 4060 Ti): a batch costs about 0.76 s whatever its
@@ -675,10 +678,38 @@ row on its nearest data; that model and its design record
 `feat/subset-conditioning`, not merged. These are the findings that concern
 `VGPNetwork` and `BasicGP` as they are. Measured on 0.11.1 and 0.12.0, the
 code paths named re-read on 0.12.1; every figure numeric, on synthetic
-layouts or Walker, most from one layout or one run. None is built.
+layouts or Walker, most from one layout or one run. The first is built
+(0.12.2); none of the others.
 
-- **M — Better random features for the realizations, and no whitening
-  under them.** The score is the relative error of the variance of
+- **Done — 0.12.2: Better random features for the realizations, and no
+  whitening under them.** *Built as proposed* (`_lattice_frequencies`,
+  `_feature_values`, the direct update in `_shared_prior_simulate`, a
+  `GPWalk` reading its field's realization from the features), and gated
+  by `docs/benchmarks/shared_prior_increments.py`, 3 seeds of 4000
+  realizations, against 0.12.1 on the same runs:
+  - *One expert*: the Matern kernels, the exponential and the rational
+    quadratic at the Monte Carlo floor (1.9-3.6%) in 2-D at m = 64, 256,
+    1024 and in 3-D at 512, 4096, where 0.12.1 erred by 9-50%. **The
+    Gaussian kernel does not reach 5%**: 5-13% in 2-D and 9-19% in 3-D at
+    a half range (3% at a quarter), against 23-74%; the research's gate
+    never held a Gaussian kernel, whose posterior covariance near the
+    inducing points is the smallest of all. Open.
+  - *Experts*: inside an expert at the floor (2-4%; the Gaussian 4-9%),
+    against 10-51%. **Across a seam not**: 4-26% for the Matern 5/2 and
+    the exponential with 4 experts, 6-35% with 9, up to 171% for the
+    Gaussian -- but the marginals there are off by the same 5-65% before
+    and after, the rescale aiming at the blend's reported variance, so
+    that is the next item's, not the features'.
+  - *Marginals* unchanged (2-3%, the floor). *Cost*: a warm call is as
+    fast or faster (m = 1024, 0.30 s against 0.37; 9 experts, 0.08 against
+    0.18), but **the graph is about twice as long to build**: the first
+    call 6.0 s against 3.3 (one expert, m = 64) and 9.0 against 4.9 (nine
+    experts), mostly the update traced once per expert in a Python loop,
+    0.1-0.3 s of it the lattice; peak memory 7.3 GB against 4.5 with nine
+    experts, the same elsewhere. A prediction pays it once; a script that
+    changes `options.seed` between calls pays it every time.
+
+  The record of the proposal, as filed: the score is the relative error of the variance of
   increments between neighbouring locations, against the model's own
   posterior covariance: the rescale makes each marginal right and hides the
   rest. As shipped, for the Matern kernels, it is 10-15% with inducing
@@ -1848,7 +1879,17 @@ the draw's own makes it standard to the bit (the residual's features take
 in `_shared_prior_simulate`, `prior_parts` in the pathwise draw, the slots'
 padded masks (a padded point's `e` row zero) and every draw's shape, and
 changes every realization a reader draws -- hence M. The table is
-`docs/benchmarks/whitened_prior.py`, the gate for the fix.
+`docs/benchmarks/whitened_prior.py`, the gate for the fix. *Since 0.12.2
+(Better random features, done) the shared prior draw at a certain input and
+a walk's field no longer whiten*: `_shared_normals` is gone and this item
+is left to `prior_parts` in `_pathwise_simulate`, the draw of a GP reading
+an uncertain input, and there only where its inducing points are uncertain
+too (a GP reading a GP): where they are certain (a `GaussianInput`'s) the
+pathwise draw takes the direct update as well, so that a zero variance
+draws what a certain input draws. At uncertain inducing points the direct
+update was not applied, its pseudo-observations there (damped features, a
+stand-in `D`) never having been measured; it is the other candidate fix
+for this path.
 
 **M — Categorical sharpness inversely proportional to class abundance**
 (requested 2026-11-14; nothing built or measured). `sharpness` is one
