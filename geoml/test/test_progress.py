@@ -143,12 +143,17 @@ def test_a_refinement_names_itself_over_the_predictions_it_makes():
     # placed none, and the pass count below was Monte Carlo wobble of four
     # realizations about the cut-off
     model.train_full(max_iter=30)
+    # and sixteen realizations, since the coherence a block is cut at is
+    # read off them: at four the floor sampling noise sets is high, and with
+    # 0.12.2's draws this seed's first pass marked no block (its coherence a
+    # chance 0.30 where other seeds read 0.55-0.65); at sixteen every seed
+    # tried makes four to six passes
 
     blocks = geoml.data.BlockSet3D([0, 0, 0], [4, 4, 4], [20.0, 20.0, 20.0],
                                    discretization=(2, 2, 2), max_levels=2)
     seen = []
     with geoml.progress(seen.append):
-        geoml.models.refine(model, blocks, n_sim=4)
+        geoml.models.refine(model, blocks, n_sim=16)
 
     passes = [e for e in seen if e.task == "refine"]
     predictions = [e for e in seen if e.task == "predict"]
