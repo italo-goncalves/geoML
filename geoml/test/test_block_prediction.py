@@ -167,6 +167,48 @@ def test_the_blocks_still_average_their_sub_blocks():
                        rtol=0.02, atol=1e-4)
 
 
+def _neighbour_correlation(sims, n):
+    """The correlation of realization residuals between face-adjacent
+    blocks of an `n x n` lattice (x fastest), pooled over realizations."""
+    r = sims - sims.mean(axis=1, keepdims=True)
+    grid = r.reshape(n, n, -1)
+    a = np.concatenate([grid[:, :-1].reshape(-1, r.shape[1]),
+                        grid[:-1, :].reshape(-1, r.shape[1])])
+    b = np.concatenate([grid[:, 1:].reshape(-1, r.shape[1]),
+                        grid[1:, :].reshape(-1, r.shape[1])])
+    return np.sum(a * b) / np.sqrt(np.sum(a ** 2) * np.sum(b ** 2))
+
+
+def test_neighbouring_blocks_are_correlated_as_the_field_is():
+    """A block's realization is its sub-blocks' average, so neighbouring
+    blocks must be as correlated as the same blocks averaged from point
+    realizations at their sub-blocks -- which carry the kernel's
+    correlation, the unexplained variance drawn as one smooth residual.
+    Five inducing points leave most of the variance unexplained, which is
+    where a block that draws that part on its own goes independent of its
+    neighbours (Assen 0.17, Run 8: 0.02 between 20 m blocks at a 75 m
+    range)."""
+    model = _model()
+    n, n_sim = 10, 300
+    blocks = geoml.data.Blocks2D(start=[5, 5], n=[n, n], step=[10, 10],
+                                 discretization=[2, 2])
+    model.options.prediction_batch_size = 10 ** 9
+    model.predict(blocks, n_sim=n_sim)
+    block_sims = np.asarray(blocks.variables["v"].simulations, float)
+
+    points = geoml.data.PointData.from_array(
+        blocks.get_batched_coordinates(np.arange(blocks.n_data))[0])
+    model.predict(points, n_sim=n_sim)
+    k = int(np.prod(blocks.discretization))
+    averaged = np.asarray(points.variables["v"].simulations, float) \
+        .reshape(blocks.n_data, k, n_sim).mean(axis=1)
+
+    want = _neighbour_correlation(averaged, n)
+    got = _neighbour_correlation(block_sims, n)
+    assert want > 0.5          # the reference sees the field's continuity
+    assert abs(got - want) < 0.1, (got, want)
+
+
 # --------------------------------------------------------------------------- #
 # within-block dispersion
 # --------------------------------------------------------------------------- #
