@@ -4097,9 +4097,34 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
                           for terms in per_category], axis=1)
 
+    def _category_variance(self, var):
+        """(n, categories): each category's latent variance, the mean of
+        the variances of the latents its leaves read along their paths.
+
+        Each latent is a GP of prior variance one, so this is the share of
+        the prior variance the data leave unexplained where the category
+        would be decided, the quantity the other categorical likelihoods
+        weigh the entropy by. Read off the moments, not the realizations,
+        whose sample variance changes from one location to the next with
+        the draws. Held to [0, 1], so a latent made wider than its prior
+        cannot push `uncertainty` past one."""
+        columns = []
+        for info in self._branches:
+            width = info["latents"] if info["kind"] == "simplex" else 1
+            columns.append(range(info["start"], info["start"] + width))
+        index = {label: i for i, label in enumerate(self.labels)}
+        average = _np.zeros([self.size, len(self.labels)])
+        for label, path in self._leaves:
+            for number, _ in path:
+                average[list(columns[number]), index[label]] = 1.0
+        average /= average.sum(axis=0, keepdims=True)
+        return _tf.clip_by_value(
+            _tf.matmul(var, _tf.constant(average, var.dtype)), 0.0, 1.0)
+
     _fractions = False
 
-    def _shares(self, prob, draws, var, n_splits, cutoffs, dominance):
+    def _shares(self, prob, draws, var, explained_var, n_splits, cutoffs,
+                dominance):
         """What a mass fraction stores: each category's share of a location
         -- one category at a point, its sub-blocks' or support points'
         share on a support -- in every realization, the probabilities'
@@ -4119,8 +4144,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                "noise_variance": _tf.fill(
                    _tf.shape(shares)[:2],
                    _tf.constant(_np.nan, prob.dtype)),
-               "uncertainty": _aggregate(_tf.reduce_mean(var, axis=1),
-                                         n_splits)}
+               "uncertainty": _aggregate(self.entropy_and_indicators(
+                   prob, self._category_variance(var), explained_var)[1],
+                   n_splits)}
         if cutoffs is not None:
             out["proportions"] = _proportions(values, cutoffs,
                                               n_splits=n_splits)
@@ -4136,12 +4162,12 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
         draws = self._category_draws(sims)
         if self._fractions:
-            return self._shares(prob, draws, var, n_splits, cutoffs,
-                                dominance)
+            return self._shares(prob, draws, var, explained_var, n_splits,
+                                cutoffs, dominance)
         draws_mean = _tf.reduce_mean(draws, axis=2)
         draws_var = _tf.math.reduce_variance(draws, axis=2) + 1e-12
-        indicators = self._resolve(prob, draws_var, explained_var, n_splits,
-                                   draws)
+        indicators = self._resolve(prob, self._category_variance(var),
+                                   explained_var, n_splits, draws)
         output = {"mean": _aggregate(draws_mean, n_splits),
                   "variance": _aggregate(draws_var, n_splits),
                   "probability": _aggregate(prob, n_splits),

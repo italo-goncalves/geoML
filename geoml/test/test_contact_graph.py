@@ -595,6 +595,48 @@ def test_mixed_maps_sum_to_one_and_keep_their_contacts(spec):
     assert len(seen) == len(allowed)
 
 
+def test_a_category_averages_the_latents_along_its_path():
+    lik = lk.CategoryMapIndicator(MIXED)
+    # the simplex branch reads latents 0 and 1, the threshold under it 2
+    var = lik._category_variance(tf.constant([[0.2, 0.4, 0.9]])).numpy()
+    np.testing.assert_allclose(var[0], [0.3, 0.3, 0.5, 0.5], atol=1e-15)
+
+
+@pytest.mark.parametrize("fractions", [False, True],
+                         ids=["rock", "fractions"])
+@pytest.mark.parametrize("spec", [MIXED, NESTED], ids=["mixed", "nested"])
+def test_uncertainty_is_read_off_the_moments(spec, fractions):
+    lik = lk.CategoryMapIndicator(spec)
+    lik._fractions = fractions
+    geoml.set_seed(3)
+    lik.initialize(np.eye(4), weights=np.array([0.28, 0.16, 0.36, 0.2]))
+    rng = np.random.default_rng(4)
+    n = 200
+    mu = tf.constant(rng.normal(scale=2.0, size=(n, lik.size)))
+    var = tf.constant(rng.uniform(0.0, 3.0, size=(n, lik.size)))
+    explained = tf.constant(rng.uniform(0.0, 1.0, size=(n, lik.size)))
+
+    def uncertainty(n_sim, seed):
+        sims = np.random.default_rng(seed).normal(size=(n, lik.size, n_sim))
+        out = lik.predict(mu, var, tf.constant(sims), explained)
+        return out["uncertainty"].numpy()
+
+    few, many = uncertainty(5, 0), uncertainty(200, 1)
+    # nothing of the realizations reaches it
+    np.testing.assert_array_equal(few, many)
+    # variances up to three, past the prior's one, still read at most one
+    assert np.all((few >= 0.0) & (few <= 1.0))
+    # and it is the entropy weighed by the probability-weighted variance
+    p = np.exp(lik._category_log_probabilities(mu, var).numpy())
+    p /= p.sum(axis=1, keepdims=True)
+    entropy = np.maximum(-np.sum(p * np.log(p + 1e-6), axis=1) / np.log(4),
+                         0.0)
+    category_var = lik._category_variance(var).numpy()
+    np.testing.assert_allclose(
+        few, np.sqrt(np.sum(category_var * p, axis=1) * entropy),
+        rtol=1e-10)
+
+
 # ----------------------------------------------------------------------
 # the figure
 # ----------------------------------------------------------------------

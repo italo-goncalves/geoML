@@ -1,3 +1,17 @@
+## version 0.12.2
+* **`CategoryMapIndicator`'s `uncertainty` is read off the moments.** It
+weighed the entropy by the variance of the category margins over the
+realizations: a sample variance of a few draws (±30% at the default 20) of
+fields creased wherever a realization's deciding branch switches, so the
+map came out noisy where the entropy was smooth. Each category now takes the
+mean latent variance of the latents along its path through the map, held to
+[0, 1], as the other categorical likelihoods weigh the entropy by their
+latent variance; `uncertainty` is again between 0 and 1 and no longer
+depends on `n_sim`. The `variance` column is still the realizations'. A
+`MassFractionVariable` read through the map takes the same `uncertainty`,
+where it had the mean latent variance of every latent, whatever the
+category.
+
 ## version 0.12.1
 * **A diagram's arrow into a variable counts the values that arrive**, as
 every other arrow does, not the variable's columns. A likelihood that reads a
