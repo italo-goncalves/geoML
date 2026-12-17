@@ -179,9 +179,11 @@ def _neighbour_correlation(sims, n):
     return np.sum(a * b) / np.sqrt(np.sum(a ** 2) * np.sum(b ** 2))
 
 
-def _walk_model(seed=3, n=60):
+def _walk_model(seed=3, n=60, deep=False):
     """A GP reading a walk whose field moves the points, few inducing
-    points leaving most of the variance unexplained (Run 8's network)."""
+    points leaving most of the variance unexplained (Run 8's network) --
+    or, `deep`, a GP reading a GP, the support's points then read as
+    correlated inputs."""
     geoml.set_seed(seed)
     rng = np.random.default_rng(seed)
     data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
@@ -190,18 +192,20 @@ def _walk_model(seed=3, n=60):
     ip = geoml.data.inducing.from_kmeans(data, 8, seed=0)
     root = geoml.latent.BasicInput(
         ip, transform=geoml.transform.Isotropic(40.0))
-    walk = geoml.latent.GPWalk(geoml.latent.BasicGP(root, size=2))
+    inner = geoml.latent.BasicGP(root, size=2)
+    walk = inner if deep else geoml.latent.GPWalk(inner)
     leaf = geoml.latent.BasicGP(walk, size=1, isotropic=True)
     model = geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
         options=geoml.models.GPOptions(verbose=False))
-    walk.field.parameters["alpha_white_0"].set_value(
+    inner.parameters["alpha_white_0"].set_value(
         rng.normal(size=[2, root.n_ip[0], 1]))
-    walk.parameters["amp"].set_value(3.0)
+    if not deep:
+        walk.parameters["amp"].set_value(3.0)
     return model
 
 
-@pytest.mark.parametrize("network", ["coordinates", "walk"])
+@pytest.mark.parametrize("network", ["coordinates", "walk", "deep"])
 def test_neighbouring_blocks_are_correlated_as_the_field_is(network):
     """A block's realization is its sub-blocks' average, so neighbouring
     blocks must be as correlated as the same blocks averaged from point
@@ -211,8 +215,9 @@ def test_neighbouring_blocks_are_correlated_as_the_field_is(network):
     variance unexplained, which is where a block that draws that part on
     its own goes independent of its neighbours (Assen 0.17, Run 8: 0.02
     between 20 m blocks at a 75 m range; here 0.54 against 0.95 on the
-    coordinates)."""
-    model = _model() if network == "coordinates" else _walk_model()
+    coordinates, 0.12 against 0.59 for a GP reading a GP)."""
+    model = _model() if network == "coordinates" \
+        else _walk_model(deep=network == "deep")
     n, n_sim = 10, 300
     blocks = geoml.data.Blocks2D(start=[5, 5], n=[n, n], step=[10, 10],
                                  discretization=[2, 2])
