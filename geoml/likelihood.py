@@ -3178,6 +3178,14 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     conform to the geometry of the rocks below it.
 
     The priority is defined by the order of the labels in the data object, from lowest to highest.
+
+    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule normalized, through one latent fewer:
+    with its thresholds at zero it gives every category the ground this likelihood gives it wherever some later
+    category's draw is positive, and gives the first category the ground where every draw here is negative, which
+    this likelihood leaves to no category (a share 1/2^K of latent space at zero mean, K categories). Its
+    probabilities sum to one, where this likelihood scores each category's indicator separately. On the Thalanga
+    East section a chain of that kind, built from the complete contact graph, scored above this likelihood with
+    `bias=True` (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
     """
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,

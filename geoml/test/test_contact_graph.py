@@ -916,3 +916,107 @@ def test_the_graph_draws_on_both_backends():
     assert sum(len(t.x) == 2 for t in plotly.data) == len(g.contacts)
     with pytest.raises(ValueError, match="backend"):
         g.plot(backend="bokeh")
+
+
+# --------------------------------------------------------------------------- #
+# priority: the hierarchical indicator's rule as a chain of threshold branches
+# --------------------------------------------------------------------------- #
+def _depths(spec, depth=1, out=None):
+    """Each category's shallowest leaf: the number of branches above it."""
+    out = {} if out is None else out
+    for group in spec["groups"]:
+        if isinstance(group, str):
+            out[group] = min(out.get(group, depth), depth)
+        else:
+            _depths(group, depth + 1, out)
+    return out
+
+
+@pytest.mark.parametrize("k", [2, 3, 4, 5])
+def test_a_priority_map_is_a_chain_meeting_every_contact(k):
+    labels = list(L[:k])
+    spec = gc.priority_map(labels)
+    gc.check_map(spec, labels)
+    assert gc.map_contacts(spec) == set(
+        map(frozenset, itertools.combinations(labels, 2)))
+    assert gc.map_latents(spec) == k - 1
+    # the highest priority alone at the root, the lowest two innermost
+    assert _depths(spec) == {label: min(k - i, k - 1)
+                             for i, label in enumerate(labels)}
+
+
+def test_a_priority_map_nests_the_lowest_priority_innermost():
+    assert gc.priority_map(["A", "B", "C", "D"]) == {
+        "kind": "threshold", "groups": [
+            {"kind": "threshold", "groups": [
+                {"kind": "threshold", "groups": ["A", "B"]}, "C"]}, "D"]}
+
+
+def test_a_priority_map_takes_at_least_two_distinct_categories():
+    with pytest.raises(ValueError, match="two"):
+        gc.priority_map(["A"])
+    with pytest.raises(ValueError, match="once"):
+        gc.priority_map(["A", "B", "A"])
+
+
+def test_a_priority_map_realizes_the_hierarchical_rule():
+    """With every node cut at zero, the chain puts each realization's ground
+    where the hierarchical indicator does: a category wherever its draw is
+    positive and every higher one's negative, the lowest taking the rest --
+    which the hierarchical rule leaves to no category."""
+    labels = ["A", "B", "C", "D"]
+    lik = _initialized(gc.priority_map(labels), [1 / 8, 1 / 8, 1 / 4, 1 / 2])
+    for number in range(3):
+        np.testing.assert_allclose(lik._thresholds(number).numpy(), [0.0],
+                                   atol=1e-12)
+    draws = np.random.default_rng(20261218).normal(size=(100_000, 3, 1))
+    chain = lik._category_draws(tf.constant(draws)).numpy()[:, :, 0]
+    # the map's latents run root first, so its column j is the draw of the
+    # category j places below the highest; the lowest one's draw is set
+    # positive, which is what the chain does with the hierarchical gap
+    upper = draws[:, ::-1, :]
+    hierarchical = lk.HierarchicalGaussianIndicator(4)._category_draws(
+        tf.constant(np.concatenate([np.ones_like(upper[:, :1]), upper],
+                                   axis=1))).numpy()[:, :, 0]
+    np.testing.assert_array_equal(chain.argmax(axis=1),
+                                  hierarchical.argmax(axis=1))
+    assert (hierarchical.max(axis=1) > 0).all()
+
+
+def test_a_priority_maps_probabilities_sum_to_one():
+    spec = gc.priority_map(list("ABCDE"))
+    lik = _initialized(spec, [0.1, 0.15, 0.2, 0.25, 0.3])
+    rng = np.random.default_rng(3)
+    mu = rng.normal(size=(500, lik.size))
+    var = rng.uniform(0.01, 2.0, size=(500, lik.size))
+    np.testing.assert_allclose(_probabilities(lik, mu, var).sum(axis=1), 1.0,
+                               atol=1e-12)
+
+
+@pytest.mark.parametrize("k", [3, 4, 5])
+def test_an_order_makes_a_complete_graph_its_priority_map(k):
+    labels = list(L[:k])
+    g = gc.ContactGraph(labels, list(itertools.combinations(labels, 2)))
+    for order in (labels, labels[::-1], labels[1:] + labels[:1]):
+        assert g.category_map(order=order) == gc.priority_map(order)
+
+
+def test_an_order_is_every_category_once():
+    g = graph(*NAMED["K4"])
+    with pytest.raises(ValueError, match="order"):
+        g.category_map(order=["A", "B", "C"])
+    with pytest.raises(ValueError, match="order"):
+        g.category_map(order=["A", "B", "C", "E"])
+
+
+@pytest.mark.parametrize("name", sorted(NAMED))
+def test_an_order_keeps_the_contacts_repeats_and_latents(name):
+    """The order only chooses among rules the builder finds equally good."""
+    g = graph(*NAMED[name])
+    plain = built(g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ordered = g.category_map(order=list(reversed(g.labels)))
+    assert gc.map_contacts(ordered) == gc.map_contacts(plain)
+    assert len(gc._leaves(ordered)) == len(gc._leaves(plain))
+    assert gc.map_latents(ordered) == gc.map_latents(plain)

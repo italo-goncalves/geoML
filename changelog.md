@@ -11,8 +11,8 @@ no anchor, nothing about the map trained. Among the rules it finds, the
 fewest repeated categories, then the fewest latents, within three latents
 to a branch; a branch of more than eight groups, or whose search runs past
 about five seconds (a count of the steps it tries, the same on every
-machine), is a walk along every contact on one latent. A map written by hand, and a saved model, keep
-whatever branches they hold.
+machine), is a walk along every contact on one latent. A map written by
+hand, and a saved model, keep whatever branches they hold.
 * **`CategoryMapIndicator(shares="equal")`**: far from the data every
 category takes one in N, by default; `shares="data"` is the declustered
 proportions, as before, and a model saved before opens with it. On Assen's
@@ -23,6 +23,17 @@ more than once shares its far share among its repetitions by trained
 weights, a softmax over its leaves, so the data can give one repetition a
 wide region and another a thin one; the category's total stays its share
 whatever the weights. Equal before, and in a model saved before.
+* **`contacts.priority_map(labels)`** writes the priority rule of
+`HierarchicalGaussianIndicator` as a category map: a chain of threshold
+branches, the highest-priority category alone at the root, every category
+touching every other through one latent fewer than that likelihood reads.
+Cut at zero it puts each realization's ground where the hierarchical rule
+does, and gives the lowest category the ground the hierarchical rule
+leaves to none (where every draw is negative); its probabilities sum to
+one. **`ContactGraph.category_map(order=)`** takes the categories oldest
+to youngest and, among rules with as many repeats and latents, takes the
+one whose nesting follows it -- a younger category nearer the root; on a
+complete graph that is `priority_map(order)`.
 
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since

@@ -43,7 +43,7 @@ branch; a label may appear more than once (a repeated category).
 """
 
 __all__ = ["ContactGraph", "map_labels", "map_contacts", "map_latents",
-           "describe_map", "check_map", "map_branches"]
+           "describe_map", "check_map", "map_branches", "priority_map"]
 
 import copy as _copy
 import heapq as _heapq
@@ -327,7 +327,7 @@ class ContactGraph:
                                    list(range(self.n_categories)))
         return [tuple(self.labels[i] for i in c) for c in cliques]
 
-    def category_map(self, proportions=None) -> dict:
+    def category_map(self, proportions=None, order=None) -> dict:
         """
         A category map whose contacts are exactly this graph's.
 
@@ -353,6 +353,16 @@ class ContactGraph:
             Each category's share, deciding between rules that repeat as
             many categories: the least abundant is repeated; the graph's
             own where omitted, equal shares where it has none.
+        order : list of str, optional
+            The categories from oldest to youngest. Among rules with as
+            many repeats and latents, the one whose nesting follows it is
+            taken: the most pairs in which the younger category's shallowest
+            interval sits no deeper in the map than the older's, then the
+            most in which it sits shallower. A younger category placed
+            nearer the root holds its ground whatever the older ones below
+            it do, as an intrusion overrides its host; on a graph where
+            every category touches every other the map is
+            `priority_map(order)`.
 
         Returns
         -------
@@ -362,7 +372,8 @@ class ContactGraph:
         Raises
         ------
         ValueError
-            If the graph has more categories than the builder enumerates.
+            If the graph has more categories than the builder enumerates,
+            or `order` is not every category once.
         """
         k = self.n_categories
         if k > _MAX_CATEGORIES:
@@ -377,8 +388,17 @@ class ContactGraph:
         proportions = _np.asarray(proportions, dtype=float)
         if k == 1:
             return {"kind": "threshold", "groups": [self.labels[0]]}
+        if order is not None:
+            if sorted(map(str, order)) != sorted(self.labels):
+                raise ValueError(
+                    f"order names each category once, oldest first: "
+                    f"{list(order)} against {self.labels}")
+            rank = {self.labels.index(str(label)): i
+                    for i, label in enumerate(order)}
+        else:
+            rank = None
         spec = _build(self.adjacency, tuple(range(k)), self.labels,
-                      proportions)
+                      proportions, rank=rank)
         if isinstance(spec, str):
             raise ValueError("a category map needs two categories or more")
         return spec
@@ -550,6 +570,69 @@ def map_labels(spec) -> "list[str]":
     return out
 
 
+def priority_map(labels) -> dict:
+    """
+    The category map of a priority rule: each category holds the ground
+    where it is not overridden by a later one.
+
+    A chain of threshold branches, the last category alone at the root,
+    every branch below holding the earlier categories on one side of its
+    latent and the next one on the other, the first two sharing the
+    innermost branch. Every category touches every other, through
+    ``len(labels) - 1`` latents.
+
+    Parameters
+    ----------
+    labels : list of str
+        The categories from lowest to highest priority -- oldest to
+        youngest where a younger rock overrides an older one -- as
+        `likelihood.HierarchicalGaussianIndicator` orders them.
+
+    Returns
+    -------
+    spec : dict
+        The category map, as `likelihood.CategoryMapIndicator` takes it.
+
+    Raises
+    ------
+    ValueError
+        If there are fewer than two categories, or one is named twice.
+
+    See Also
+    --------
+    ContactGraph.category_map : the same chain, from a graph where every
+        category touches every other and an `order`.
+
+    Notes
+    -----
+    `HierarchicalGaussianIndicator` reads one latent per category and puts
+    a category where its own is positive and every later one's negative,
+    leaving no category where all are negative. With its thresholds at
+    zero the chain gives the same ground wherever any of the later
+    latents is positive and gives the rest to the first category; its
+    probabilities sum to one, which that likelihood's separate indicators
+    do not.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        >>> priority_map(["A", "B", "C"])
+        {'kind': 'threshold', 'groups': [{'kind': 'threshold',
+         'groups': ['A', 'B']}, 'C']}
+    """
+    labels = [str(label) for label in labels]
+    if len(labels) < 2:
+        raise ValueError(
+            f"a priority map takes at least two categories, got {labels}")
+    if len(set(labels)) != len(labels):
+        raise ValueError(f"each category is named once, got {labels}")
+    spec = {"kind": "threshold", "groups": labels[:2]}
+    for label in labels[2:]:
+        spec = {"kind": "threshold", "groups": [spec, label]}
+    return spec
+
+
 def _leaves(group):
     if isinstance(group, str):
         return [group]
@@ -661,11 +744,12 @@ def describe_map(spec) -> str:
 # ----------------------------------------------------------------------
 # the builder
 # ----------------------------------------------------------------------
-def _build(adjacency, nodes, labels, proportions, memo=None):
+def _build(adjacency, nodes, labels, proportions, memo=None, rank=None):
     """The branch for the categories `nodes` (a connected set): a category's
     label, or a box rule -- nested threshold branches whose groups are
     modules of the graph, a group repeated where no rule without one
-    exists."""
+    exists. `rank`, each category's place in the event order, breaks ties
+    (`_order_score`); without it the enumeration's order does."""
     memo = {} if memo is None else memo
     key = tuple(nodes)
     if key in memo:
@@ -689,22 +773,50 @@ def _build(adjacency, nodes, labels, proportions, memo=None):
         if order is not None:
             lines.append([parts[i] for i in order])
     if lines:
-        parts = max(lines, key=len)
-        memo[key] = {"kind": "threshold",
-                     "groups": [_build(adjacency, tuple(p), labels,
-                                       proportions, memo) for p in parts]}
+        longest = max(len(line) for line in lines)
+        lines = [line for line in lines if len(line) == longest]
+
+        def branch(parts):
+            return {"kind": "threshold",
+                    "groups": [_build(adjacency, tuple(p), labels,
+                                      proportions, memo, rank)
+                               for p in parts]}
+
+        spec = branch(lines[0])
+        if rank is not None:
+            # every line of as many groups whose rule repeats and reads as
+            # many as the first, the youngest end last; the one the order
+            # scores highest, the first on a tie
+            first = (len(_leaves(spec)), map_latents(spec))
+            best = None
+            for line in lines:
+                if max(rank[c] for c in line[0]) \
+                        > max(rank[c] for c in line[-1]):
+                    line = line[::-1]
+                candidate = branch(line)
+                if (len(_leaves(candidate)), map_latents(candidate)) \
+                        != first:
+                    continue
+                score = _order_score(candidate, labels, rank)
+                if best is None or score > best[0]:
+                    best = (score, candidate)
+            assert best is not None     # the first line is a candidate
+            spec = best[1]
+        memo[key] = spec
         return _copy.deepcopy(memo[key])
 
     # no line of modules: a box rule on the groups' graph, the partition
     # and rule with the fewest repeated categories, then the fewest
-    # latents, then the least abundant repeated; the enumeration's order
+    # latents, then the one the event order scores highest (where one is
+    # given), then the least abundant repeated; the enumeration's order
     # breaks the rest of the ties, so the map is deterministic
     best = None
     for parts in partitions:
         q = quotient(parts)
         if not _connected(q, range(len(parts))):
             continue
-        built = [_build(adjacency, tuple(p), labels, proportions, memo)
+        built = [_build(adjacency, tuple(p), labels, proportions, memo,
+                        rank)
                  for p in parts]
         weights = [float(proportions[list(p)].sum()) for p in parts]
         tree = _box_rule(q, weights)
@@ -712,7 +824,9 @@ def _build(adjacency, nodes, labels, proportions, memo=None):
         held = _leaves(spec)
         repeated = [label for label in sorted(set(held), key=held.index)
                     if held.count(label) > 1]
-        score = (len(held) - len(nodes), map_latents(spec),
+        ordered = (0, 0) if rank is None \
+            else tuple(-n for n in _order_score(spec, labels, rank))
+        score = (len(held) - len(nodes), map_latents(spec), ordered,
                  sum(proportions[labels.index(label)]
                      * (held.count(label) - 1) for label in repeated))
         if best is None or score < best[0]:
@@ -730,6 +844,30 @@ def _build(adjacency, nodes, labels, proportions, memo=None):
             stacklevel=3)
     memo[key] = spec
     return _copy.deepcopy(spec)
+
+
+def _order_score(spec, labels, rank):
+    """How far a map's nesting follows an event order: over every pair of
+    its categories, how many put the younger one's shallowest interval no
+    deeper than the older's, and how many put it shallower. Depth counts
+    the branches above an interval."""
+    depth = {}
+
+    def walk(branch, level):
+        for group in branch["groups"]:
+            if isinstance(group, str):
+                depth[group] = min(depth.get(group, level), level)
+            else:
+                walk(group, level + 1)
+
+    walk(spec, 1)
+    no_deeper = shallower = 0
+    for a, b in _it.combinations(depth, 2):
+        young, old = (a, b) if rank[labels.index(a)] > rank[labels.index(b)] \
+            else (b, a)
+        no_deeper += depth[young] <= depth[old]
+        shallower += depth[young] < depth[old]
+    return no_deeper, shallower
 
 
 def _threshold_tree(tree, built):

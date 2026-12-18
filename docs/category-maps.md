@@ -152,6 +152,21 @@ rejected: it ties every save to a builder no one may improve.
   a save keeps it) times its leaves' weights (`leaf_split`, one logit per
   leaf), so the far shares stay exact. Leaves of a category also held under
   a simplex branch keep the equal split its target was set from.
+  **An event order** (`category_map(order=)`, oldest first) breaks the ties
+  the repeats and latents leave: among two-group lines and among box rules
+  with as many of each, the most pairs whose younger category's shallowest
+  interval sits no deeper than the older's, then the most where it sits
+  shallower (the first count alone ties a chain with the balanced tree
+  `(A | B) | (C | D)`, every category at depth two). A line is turned so its
+  youngest group comes last. On a complete graph the result is
+  `priority_map(order)`, the chain `((A | B) | C) | D` that is
+  `HierarchicalGaussianIndicator`'s rule with K - 1 latents (cut at zero,
+  the same ground wherever a later draw is positive, the first category
+  taking the ground that likelihood leaves to none). The order never buys
+  a nesting at the price of a repeat: a vein V inside layer A of a stack
+  A-B-C has the contacts of the line `C | B | A | V`, which the builder
+  takes over `(A | V) | A | B | C` (a repeat and a second latent), the
+  order or not.
 - `compare(other)`: a table of counts per pair, each marked allowed or
   forbidden. The realized graph of a model is `from_points` on one
   realization of a grid with `max_distance` the grid step, or on the

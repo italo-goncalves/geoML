@@ -1843,7 +1843,14 @@ no rule of one repeat and two latents avoids it); a share for a repeated
 category larger than one in N, its copies each taking one in N; more
 seeds and the full network with assays before any conclusion about the
 box rule held out, where 13 holes leave the rare categories in one or
-two folds.
+two folds; and whether the builder should prefer more latents among rules
+with as many repeats, where it takes the fewest: the research pilot fitted
+the star with two latents far better than with one (lpd -0.244 against
+-0.406; the note's step-5 smoke subsection), one section, one start. The
+event order (`category_map(order=)`) only breaks ties, so it cannot nest a
+vein whose contacts a line already meets (V-A-B-C is the line `C | B | A |
+V`, not `(A | V) | A | B | C`); an order that outranks the line would be a
+choice to make there too.
 
 ### Compositions and censoring
 
