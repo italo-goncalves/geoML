@@ -140,6 +140,26 @@ def _measured_in_order(attribute_class, coordinates, values, labels):
     return attribute_class.encoded(
         coordinates, codes.astype(_code_dtype(len(full))), labels=full)
 
+
+def _recode_measurements(attribute, labels, parent_labels):
+    """Recode, in place, a measurement column sliced out of a variable whose
+    `parent_labels` the slice narrowed to `labels`: the slice's categories
+    first, in its order, then the values outside the parent's labels that
+    the slice still holds -- the layout `_measured_in_order` builds, so a
+    class keeps one code in every column. Works on the codes, so a missing
+    value stays -1 and nothing is decoded."""
+    old = list(attribute.labels)
+    codes = _np.asarray(attribute.values).astype(int)
+    held = set(_np.unique(codes[codes >= 0]))
+    parents = set(parent_labels)
+    extra = [c for i, c in enumerate(old) if c not in parents and i in held]
+    full = list(labels) + extra
+    position = {c: i for i, c in enumerate(full)}
+    # the last entry is what -1 looks up
+    table = _np.array([position.get(c, -1) for c in old] + [-1])
+    attribute.values = table[codes].astype(_code_dtype(len(full)))
+    attribute.labels = full
+
 def _refuse_past_threshold(nbytes, name):
     """Refuses to hold `nbytes` of simulations whole past the size the store
     class spills to disk at -- what `get_simulations` on a block model would
@@ -2422,6 +2442,11 @@ class RockTypeVariable(_Variable):
         predicted.values = _encode(predicted.to_numpy(), labels)
         predicted.labels = list(labels)
         new_obj.predicted = predicted
+
+        # and so do the measurements, or their codes index the parent's
+        # labels while the variable's are the slice's
+        for column in (new_obj.measurements_a, new_obj.measurements_b):
+            _recode_measurements(column, labels, self.labels)
 
         return new_obj
 
