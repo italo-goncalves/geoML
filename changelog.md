@@ -1,3 +1,25 @@
+## version 0.12.3
+* **A subset of a rock type codes its measurements against its own
+categories.** Subsetting a container drops the categories its rows do not
+hold and recoded `predicted` to match, but left `measurements_a` and
+`measurements_b` holding the parent's codes: a held-out hole came back
+with the categories `[BIF, Hematite, Calcitic Hematite, Shale]` and codes
+up to 5, so anything reading the codes against the variable's `labels`
+named the wrong rock. Both columns are now recoded with the slice's
+categories first, then whatever they hold outside the parent's labels
+(`_recode_measurements`), as a newly built variable lays them out. The
+decoded values never changed, and neither did training, which reads the
+categories' indicators.
+* **A prediction by expert of no location predicts nothing.** Under fixed
+expert weights on a network that groups locations by their experts,
+`predict(where=)` naming no row -- and `predict_by_expert`, `predict_node`
+and `measurement_batches` by expert likewise -- raised `ValueError: cannot
+reshape array of size 0` in `_expert_groups`, which shaped the empty
+weight table with a free axis NumPy cannot infer. The width is stated
+now, and an empty prediction leaves the target as the plain path does.
+Predicting far from every expert was never at fault: the nearest expert
+takes the whole weight there and the prior comes back, a test now holds.
+
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since
 0.11.0 a block's realization drew what the inducing points leave
