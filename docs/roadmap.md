@@ -1813,6 +1813,36 @@ honest. Focal loss was considered and rejected: it is not a proper scoring
 rule, and the probabilities would stop meaning anything. Try `τ` at 0.5
 and 1.
 
+**M — A repeated category's share, and whether box rules predict better
+held out** (filed 2026-12-18 with the box-rule builder, 0.12.3). The
+builder now writes box rules: a category the graph needs twice takes two
+intervals, its share split equally between them (`_group_masses`), and
+under `shares="equal"` every category takes one in N far from the data.
+On Assen's Run 9 rock branch (six categories; rule `Limestone | Calcitic
+Hematite | Hematite | (BIF | Diabase | Calcitic Hematite | Shale)`, one
+repeat, two latents; one seed, 50 epochs of `train_by_expert`, the
+scratchpad scripts `run9_maps.py`/`run9_cv.py`) against the simplex maps:
+
+| map | in-sample acc. / log | held-out acc. / log / Brier |
+|---|---|---|
+| trained simplex (Run 9's) | 0.763 / -0.615 | 0.493 / -1.435 / 0.676 |
+| fixed simplex, 1/6 each | 0.888 / -0.590 | 0.489 / -1.516 / 0.725 |
+| fixed simplex, data shares | 0.742 / -0.692 | 0.425 / -1.634 / 0.744 |
+| box rule, 1/6 each | 0.786 / -0.872 | 0.382 / -1.507 / 0.740 |
+
+Held out by hole (five folds over 13 holes, 807 samples pooled) no map
+predicts Limestone or Shale; the box rule all but never calls Calcitic
+Hematite (27.6% of the data), whose 1/6 is cut into two bands of 1/12,
+and calls Diabase at 40% against 11%. In-sample it finds BIF, Limestone
+and Shale (recall 0.91, 0.88, 1.00) but Calcitic Hematite falls to 0.40.
+Open: the split of a repeated category trained (a softmax over its
+leaves, as the research note's `GraphIndicator` trains it; the note
+measured an equal split within 0.01 of lpd on its star and C4 sections,
+but there the repeated rock was not the abundant one), which keeps the
+far shares exact; and more seeds and the full network with assays before
+any conclusion about the box rule held out, where 13 holes leave the rare
+categories in one or two folds.
+
 ### Compositions and censoring
 
 **M — The latent score of a compositional warping counts the direction

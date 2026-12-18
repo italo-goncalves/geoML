@@ -3684,15 +3684,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
 
     - a **threshold branch** cuts one latent into intervals, one per group,
       in order; its probabilities are exact, and its thresholds are set by
-      `initialize` from the declustered proportions, so that far from the
-      data each group takes its share;
+      `initialize` so that far from the data each group takes its share
+      (see `shares`);
     - a **simplex branch** maps its latents linearly onto one score per
       group, projects them onto the simplex (sparsemax) and repairs the
       result onto the compositions its contacts allow, so that the hard
       rule cannot cross between groups that do not touch. Its probabilities
       relax the hard rule by a softmax of trained sharpness, averaged over
       fixed scrambled Sobol points; a Dirichlet prior holds the groups'
-      shares of latent space to the proportions.
+      shares of latent space to their targets (see `shares`).
 
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
@@ -3723,6 +3723,10 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         and over all the latents for each category's predicted `mean`.
     n_far : int
         Sobol points for a simplex branch's shares of latent space.
+    shares : {"equal", "data"}
+        What each category takes far from the data: an equal share, one in
+        N, or its declustered proportion in the training data. A category
+        held more than once is shared equally among its repetitions.
 
     Notes
     -----
@@ -3749,10 +3753,18 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     _TAKES_SUPPORT = True
     _SUPPORT_MOMENTS = True
 
+    # equal shares by default since 0.12.3; a save made before then set the
+    # thresholds from the data's proportions
+    _CHANGED_DEFAULTS = {"shares": "data"}
+
     def __init__(self, category_map: dict, sharpness: int = 1,
                  anchor_strength: float = 1000.0, n_draws: int = 64,
-                 n_far: int = 4096):
+                 n_far: int = 4096, shares: str = "equal"):
         import geoml.data.contacts as _contacts
+
+        if shares not in ("equal", "data"):
+            raise ValueError(f"shares is 'equal' or 'data', got {shares!r}")
+        self.shares = shares
 
         _contacts.check_map(category_map)
         self.category_map = _copy.deepcopy(category_map)
@@ -3891,16 +3903,21 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     # proportions
     # ------------------------------------------------------------------
     def initialize(self, y, weights=None):
-        """Sets the thresholds from the proportions of the (declustered)
-        indicators: far from the data, with each latent N(0, 1), every
-        group takes its share. A category held more than once is shared
-        equally among its repetitions."""
+        """Sets the thresholds from the categories' shares -- equal, or the
+        proportions of the (declustered) indicators under `shares="data"`:
+        far from the data, with each latent N(0, 1), every group takes its
+        share. A category held more than once is shared equally among its
+        repetitions."""
         y = _np.asarray(y, dtype=float)
-        w = _np.ones(len(y)) if weights is None \
-            else _np.asarray(weights, dtype=float)
-        proportions = (w[:, None] * y).sum(axis=0) / max(w.sum(), 1e-300)
-        proportions = _np.clip(proportions, 1e-6, None)
-        proportions = proportions / proportions.sum()
+        if self.shares == "equal":
+            proportions = _np.ones(y.shape[1]) / y.shape[1]
+        else:
+            w = _np.ones(len(y)) if weights is None \
+                else _np.asarray(weights, dtype=float)
+            proportions = (w[:, None] * y).sum(axis=0) \
+                / max(w.sum(), 1e-300)
+            proportions = _np.clip(proportions, 1e-6, None)
+            proportions = proportions / proportions.sum()
         self.proportions = proportions
         masses = self._group_masses(proportions)
         for number, info in enumerate(self._branches):
@@ -4631,7 +4648,9 @@ CategoryMapIndicator._catalogue = {
     "params": {"category_map": {"type": "json"},
                "anchor_strength": {"constraints": {"min": 0}},
                "n_draws": {"type": "int", "constraints": {"min": 1}},
-               "n_far": {"type": "int", "constraints": {"min": 1}}}}
+               "n_far": {"type": "int", "constraints": {"min": 1}},
+               "shares": {"type": "enum",
+                          "constraints": {"choices": ["equal", "data"]}}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
     "accepts": ["ordered_rock_type"],

@@ -1,3 +1,23 @@
+## version 0.12.3
+* **`ContactGraph.category_map()` builds box rules.** Where a contact graph
+cannot be met by a line of threshold branches, the builder used to write a
+simplex branch: trained weights and offsets, a softmax relaxation with a
+trained sharpness, a repair, and a Dirichlet anchor holding the shares,
+which needed a random start and could leave a rare category a sliver of
+latent space. It now writes threshold branches only, a category repeated
+where the graph needs it, after the research note's box rules: contacts
+exact and only along faces, probabilities in closed form, shares exact with
+no anchor, nothing about the map trained. Among the rules it finds, the
+fewest repeated categories, then the fewest latents, within three latents
+to a branch; a branch of more than eight groups is a walk along every
+contact on one latent. A map written by hand, and a saved model, keep
+whatever branches they hold.
+* **`CategoryMapIndicator(shares="equal")`**: far from the data every
+category takes one in N, by default; `shares="data"` is the declustered
+proportions, as before, and a model saved before opens with it. On Assen's
+Run 9 the data's shares left BIF and Shale never the most probable
+category at their own samples.
+
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since
 0.11.0 a block's realization drew what the inducing points leave

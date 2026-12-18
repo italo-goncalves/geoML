@@ -115,12 +115,31 @@ rejected: it ties every save to a builder no one may improve.
 - The graph questions the builder asks: connectivity, chordality (maximum
   cardinality search), maximal cliques, clique separators, modules.
 - `category_map()`: a threshold branch wherever a modular partition with a
-  path quotient exists (most groups first, backtracking); otherwise a
-  simplex branch on the coarsest modular partition with a connected
-  quotient, with `min(2, groups - 1)` latents (two sufficed for every graph
-  the research tested but K5); where that quotient is not chordal, the least
-  abundant category that removes the hole is repeated, with a warning that
-  names it. Starting defaults, to be confirmed in stage 5.
+  path quotient exists (most groups first, backtracking). Until 0.12.3,
+  otherwise a simplex branch on the coarsest modular partition with a
+  connected quotient, two latents, the least abundant category repeated
+  where the quotient was not chordal. **Since 0.12.3 otherwise a box rule**
+  (research note "GP binning", section "Box rules", 2026-12-18): threshold
+  branches nested, a group allowed to label several intervals. Every
+  connected modular partition's quotient is searched by the note's dynamic
+  programme over subtree signatures (groups under a subtree, contacts
+  inside it, latents used), the repeat cap deepened from zero and the
+  latent budget from one, so the first rule found has the fewest repeats
+  and then the fewest latents; across partitions the same order, the least
+  abundant repeated category breaking ties. Contacts are exact and only
+  along faces, probabilities closed form, shares exact with no anchor, one
+  start. The search is exponential: on random graphs a seven-group
+  quotient cost up to 34 s of CPU with six latents allowed, 7 s within
+  three, so a branch is searched within **three latents**
+  (`_MAX_BRANCH_LATENTS`; within two, 3 of 30 graphs of six and seven kept
+  a repeat a third latent removed), and a quotient of more than eight
+  groups is a walk along every contact on one latent. The repeats and
+  latents found equal the note's coverage table (K1,3, C4, C5, spider and
+  house one repeat; K1,4 and K2,3 two; graphs with a tree none). The far
+  shares are one in N by default (`CategoryMapIndicator(shares="equal")`;
+  `"data"` for the declustered proportions, and what a save made before
+  opens with): on Assen's Run 9 the data's shares left the rare categories
+  thin regions that were never the most probable at their own samples.
 - `compare(other)`: a table of counts per pair, each marked allowed or
   forbidden. The realized graph of a model is `from_points` on one
   realization of a grid with `max_distance` the grid step, or on the

@@ -1,4 +1,4 @@
-# geoML - machine learning models for geospatial data
+﻿# geoML - machine learning models for geospatial data
 # Copyright (C) 2026  Ítalo Gomes Gonçalves
 #
 # This program is free software: you can redistribute it and/or modify
@@ -34,7 +34,9 @@ it as written:
      "contacts": [[0, 1], [1, 2], [2, 3]]}
 
 A threshold branch has one latent, cut into intervals in the order of its
-groups, so each group touches the next. A simplex branch has `latents`
+groups, so each group touches the next. The builder writes threshold
+branches only (a box rule: research note "GP binning", section "Box
+rules"); a simplex branch, written by hand, has `latents`
 latents and its groups touch where `contacts` says (indices into `groups`,
 a chordal and connected graph). A group is a category's label or a further
 branch; a label may appear more than once (a repeated category).
@@ -44,6 +46,7 @@ __all__ = ["ContactGraph", "map_labels", "map_contacts", "map_latents",
            "describe_map", "check_map", "map_branches"]
 
 import copy as _copy
+import heapq as _heapq
 import itertools as _it
 import warnings as _warnings
 
@@ -76,7 +79,7 @@ class ContactGraph:
         Symmetric `(K, K)` contact counts the contacts were read from.
     proportions : array, optional
         Each category's share of the ground, which decides which category
-        the builder repeats where a repetition is needed.
+        the builder repeats where rules repeating as many tie.
 
     Raises
     ------
@@ -328,19 +331,27 @@ class ContactGraph:
         """
         A category map whose contacts are exactly this graph's.
 
-        Each category branch divides its categories into groups that are
-        modules of the graph (any category outside a group touches all of it
-        or none) and that are each connected. A threshold branch is used
-        wherever the groups can be put in a line (the most groups first);
-        otherwise a simplex branch on the fewest groups that join up, with
-        two latents, repeating the least abundant group where the groups'
-        graph has a hole (a ring of four or more), with a warning naming it.
+        The map is a box rule: threshold branches only, nested, each
+        dividing its categories into groups that are modules of the graph
+        (any category outside a group touches all of it or none) and that
+        are each connected. Where the groups can be put in a line, one
+        branch takes them in order (the most groups first). Where they
+        cannot, a group may appear more than once: the rule with the fewest
+        repeated categories is taken, and among those the one with the
+        fewest latents, within three latents to a branch, with a warning
+        naming the repeated categories. A branch of more than eight groups
+        is a walk along every contact, on one latent.
+
+        Two categories touch in the map exactly where the graph lets them,
+        and only along a face, never at a corner alone; the probabilities
+        are exact and need no training of the map.
 
         Parameters
         ----------
         proportions : array, optional
-            Each category's share, deciding which group is repeated; the
-            graph's own where omitted, equal shares where it has none.
+            Each category's share, deciding between rules that repeat as
+            many categories: the least abundant is repeated; the graph's
+            own where omitted, equal shares where it has none.
 
         Returns
         -------
@@ -649,10 +660,18 @@ def describe_map(spec) -> str:
 # ----------------------------------------------------------------------
 # the builder
 # ----------------------------------------------------------------------
-def _build(adjacency, nodes, labels, proportions):
-    """The branch for the categories `nodes` (a connected set)."""
+def _build(adjacency, nodes, labels, proportions, memo=None):
+    """The branch for the categories `nodes` (a connected set): a category's
+    label, or a box rule -- nested threshold branches whose groups are
+    modules of the graph, a group repeated where no rule without one
+    exists."""
+    memo = {} if memo is None else memo
+    key = tuple(nodes)
+    if key in memo:
+        return _copy.deepcopy(memo[key])
     if len(nodes) == 1:
-        return labels[nodes[0]]
+        memo[key] = labels[nodes[0]]
+        return memo[key]
     partitions = _module_partitions(adjacency, nodes)
 
     def quotient(parts):
@@ -670,94 +689,221 @@ def _build(adjacency, nodes, labels, proportions):
             lines.append([parts[i] for i in order])
     if lines:
         parts = max(lines, key=len)
-        return {"kind": "threshold",
-                "groups": [_build(adjacency, tuple(p), labels, proportions)
-                           for p in parts]}
+        memo[key] = {"kind": "threshold",
+                     "groups": [_build(adjacency, tuple(p), labels,
+                                       proportions, memo) for p in parts]}
+        return _copy.deepcopy(memo[key])
 
-    joined = []
+    # no line of modules: a box rule on the groups' graph, the partition
+    # and rule with the fewest repeated categories, then the fewest
+    # latents, then the least abundant repeated; the enumeration's order
+    # breaks the rest of the ties, so the map is deterministic
+    best = None
     for parts in partitions:
         q = quotient(parts)
-        if _connected(q, range(len(parts))):
-            joined.append((len(parts), not _chordal(q, range(len(parts))),
-                           parts, q))
-    # fewest groups, then those needing no repetition; the enumeration's
-    # order breaks the rest of the ties, so the map is deterministic
-    joined.sort(key=lambda item: (item[0], item[1]))
-    _, holed, parts, q = joined[0]
-    weights = _np.array([proportions[list(p)].sum() for p in parts])
-    copies = list(range(len(parts)))
-    contacts = [(i, j) for i, j in _it.combinations(range(len(parts)), 2)
-                if q[i, j]]
-    if holed:
-        copies, contacts = _repeat(q, weights)
-        repeated = sorted({copies[i] for i in range(len(copies))
-                           if copies.count(copies[i]) > 1})
-        names = [" + ".join(labels[c] for c in parts[g]) for g in repeated]
+        if not _connected(q, range(len(parts))):
+            continue
+        built = [_build(adjacency, tuple(p), labels, proportions, memo)
+                 for p in parts]
+        weights = [float(proportions[list(p)].sum()) for p in parts]
+        tree = _box_rule(q, weights)
+        spec = _threshold_tree(tree, built)
+        held = _leaves(spec)
+        repeated = [label for label in sorted(set(held), key=held.index)
+                    if held.count(label) > 1]
+        score = (len(held) - len(nodes), map_latents(spec),
+                 sum(proportions[labels.index(label)]
+                     * (held.count(label) - 1) for label in repeated))
+        if best is None or score < best[0]:
+            best = (score, spec, repeated)
+    # the partition into single categories is always connected, its
+    # quotient being the graph itself, so a rule was always found
+    assert best is not None
+    _, spec, repeated = best
+    if repeated:
         _warnings.warn(
             f"the contacts between {', '.join(labels[c] for c in nodes)} "
-            f"form a ring, which no continuous category map makes; "
-            f"repeating {', '.join(names)} so that each repetition meets "
-            f"part of the ring. Write the category map by hand to repeat "
-            f"another category.", stacklevel=3)
-    built = [_build(adjacency, tuple(p), labels, proportions) for p in parts]
-    return {"kind": "simplex", "latents": min(2, len(copies) - 1),
-            "groups": [_copy.deepcopy(built[g]) for g in copies],
-            "contacts": [[int(i), int(j)] for i, j in contacts]}
+            f"cannot all be met by a tree of threshold branches; repeating "
+            f"{', '.join(repeated)} so that each copy meets part of them. "
+            f"Write the category map by hand to repeat another category.",
+            stacklevel=3)
+    memo[key] = spec
+    return _copy.deepcopy(spec)
 
 
-def _repeat(q, weights):
-    """Repetitions that remove the holes of the groups' graph `q`.
+def _threshold_tree(tree, built):
+    """A box rule's tree -- children a group's index or a further node --
+    as nested threshold branches holding copies of the groups' branches."""
+    return {"kind": "threshold",
+            "groups": [_copy.deepcopy(built[c]) if isinstance(c, int)
+                       else _threshold_tree(c, built)
+                       for c in tree["children"]]}
 
-    Returns `(copies, contacts)`: for each new group, the old group it
-    repeats, and the new groups' contacts (a chordal, connected graph whose
-    contacts between old groups are exactly `q`'s). The least abundant
-    group whose removal leaves a chordal, connected graph is repeated once
-    per clique of its neighbours; where none does, a spanning tree from the
-    most abundant group, plus one repetition per remaining contact.
+
+# a box rule's leaves are searched up to this many past one per group: the
+# research note's cap, under which every connected graph of four and five
+# found its fewest-repeat rule
+_MAX_EXTRA_LEAVES = 4
+# a branch's rule is searched within this many latents: the research note's
+# budget. Proving that fewer repeats need more latents is what the search
+# spends its time on -- 34 s of CPU on a seven-group graph with six latents
+# allowed, 7 s within three; within two, three graphs of thirty kept a
+# repeat a third latent removes
+_MAX_BRANCH_LATENTS = 3
+# above this many groups a branch is the covering walk, unsearched
+_MAX_SEARCHED_GROUPS = 8
+
+
+def _box_rule(q, weights):
+    """A box rule realising the graph `q` exactly: a tree whose nodes cut a
+    latent of their own into intervals, each holding a group's index or a
+    further node, a group allowed in several intervals.
+
+    The rule with the fewest leaves (repeats) within
+    `_MAX_BRANCH_LATENTS` latents, and among those the fewest latents, the
+    lightest repeats (by `weights`) breaking ties. Where no rule is found
+    within `_MAX_EXTRA_LEAVES` repeats, or there are more than
+    `_MAX_SEARCHED_GROUPS` groups, a walk using every contact read as one
+    latent's intervals, which always realises the graph.
     """
     n = len(q)
-    for g in _np.argsort(weights, kind="stable"):
-        rest = [v for v in range(n) if v != g]
-        if not (_connected(q, rest) and _chordal(q, rest)):
-            continue
-        neighbours = [v for v in range(n) if q[g, v]]
-        cover = _clique_cover(q, neighbours)
-        copies = rest + [int(g)] * len(cover)
-        position = {v: i for i, v in enumerate(rest)}
-        contacts = [(position[i], position[j])
-                    for i, j in _it.combinations(rest, 2) if q[i, j]]
-        for c, clique in enumerate(cover):
-            new = len(rest) + c
-            contacts += [(position[v], new) for v in clique]
-        return copies, contacts
-    # a spanning tree, then one repetition per contact left out of it
-    root = int(_np.argmax(weights))
-    seen, queue, tree = {root}, [root], set()
-    while queue:
-        v = queue.pop(0)
-        for u in range(n):
-            if q[v, u] and u not in seen:
-                seen.add(u)
-                queue.append(u)
-                tree.add((min(u, v), max(u, v)))
-    copies, contacts = list(range(n)), sorted(tree)
-    for u, v in sorted({(i, j) for i, j in _it.combinations(range(n), 2)
-                        if q[i, j]} - tree):
-        lighter, other = (u, v) if weights[u] <= weights[v] else (v, u)
-        copies.append(lighter)
-        contacts.append((other, len(copies) - 1))
-    return copies, contacts
+    if n > _MAX_SEARCHED_GROUPS:
+        return {"children": _covering_walk(q)}
+    # the cap deepened one repeat at a time: the first that finds a rule
+    # holds the fewest repeats, and a small cap is what keeps the search
+    # quick (K5 took 30 s with four repeats allowed, against none here)
+    for extra in range(_MAX_EXTRA_LEAVES + 1):
+        for latents in range(1, max(1, min(n - 1,
+                                           _MAX_BRANCH_LATENTS)) + 1):
+            found = _box_search(q, weights, max_latents=latents,
+                                max_extra=extra)
+            if found:
+                return min(found,
+                           key=lambda item: (item[0], item[2], item[1]))[3]
+    return {"children": _covering_walk(q)}
 
 
-def _clique_cover(adjacency, nodes):
-    """Cliques covering `nodes`, greedily, the largest first."""
-    left, cover = set(nodes), []
-    cliques = _maximal_cliques(adjacency, list(nodes))
+def _box_search(q, weights, max_latents, max_extra):
+    """The search of the research note (GP binning, `box_rule.search`):
+    a dynamic programme over subtree signatures -- the groups under a
+    subtree, the contacts inside it, the latents it uses -- keeping the
+    fewest leaves, then the lightest, per signature. A node is a sequence of
+    two or more children whose neighbours' groups touch only through the
+    graph's contacts. Returns `(leaves, weight, latents, tree)` for every
+    rule covering all groups and every contact."""
+    k = len(q)
+    allowed = [(i, j) for i, j in _it.combinations(range(k), 2) if q[i, j]]
+    index = {e: i for i, e in enumerate(allowed)}
+    every_contact = (1 << len(allowed)) - 1
+    every_group = (1 << k) - 1
+    max_leaves = k + max_extra
+
+    def pair(a, b):
+        out = 0
+        for i in range(k):
+            if not a >> i & 1:
+                continue
+            for j in range(k):
+                if b >> j & 1 and i != j:
+                    e = (min(i, j), max(i, j))
+                    if e not in index:
+                        return None
+                    out |= 1 << index[e]
+        return out
+
+    def short(groups, leaves):
+        # every group a subtree lacks still needs a leaf of its own, so a
+        # subtree already past the cap with that many more is no use
+        return leaves + k - bin(groups).count("1") > max_leaves
+
+    pairs = {}
+    # (groups, inner contacts, latents) -> ((leaves, weight), construction)
+    # a signature's cheapest subtree: a group's number at a leaf, a dict of
+    # children above one
+    pool: "dict[tuple, tuple[tuple[int, float], int | dict]]" = {
+        (1 << g, 0, 0): ((1, weights[g]), g) for g in range(k)}
+    for _ in range(max_latents):
+        items = sorted(pool.items(), key=lambda kv: (kv[1][0], kv[0]))
+        items = [(sig, val) for sig, val in items
+                 if sig[2] <= max_latents - 1
+                 and not short(sig[0], val[0][0])]
+        heap, best = [], {}
+        for sig, (cost, c) in items:
+            state = (sig[0], sig[0], sig[1], sig[2], 1)
+            if cost[0] <= max_leaves and (state not in best
+                                          or best[state][0] > cost):
+                best[state] = (cost, (c,))
+                _heapq.heappush(heap, (cost, state))
+        while heap:
+            cost, state = _heapq.heappop(heap)
+            if best[state][0] != cost:
+                continue
+            last, groups, inner, latents, _ = state
+            sequence = best[state][1]
+            for (g2, inner2, latents2), (cost2, c2) in items:
+                total = (cost[0] + cost2[0], cost[1] + cost2[1])
+                if short(groups | g2, total[0]) \
+                        or latents + latents2 + 1 > max_latents:
+                    continue
+                if last == g2 and latents2 == 0:
+                    continue                  # a group beside itself
+                if (last, g2) not in pairs:
+                    pairs[last, g2] = pair(last, g2)
+                touching = pairs[last, g2]
+                if touching is None:
+                    continue
+                state2 = (g2, groups | g2, inner | inner2 | touching,
+                          latents + latents2, 2)
+                if state2 not in best or best[state2][0] > total:
+                    best[state2] = (total, sequence + (c2,))
+                    _heapq.heappush(heap, (total, state2))
+        for (last, groups, inner, latents, length), (cost, sequence) \
+                in best.items():
+            if length < 2:
+                continue
+            sig = (groups, inner, latents + 1)
+            if sig not in pool or pool[sig][0] > cost:
+                pool[sig] = (cost, {"children": list(sequence)})
+    return [(cost[0], cost[1], latents, tree)
+            for (groups, inner, latents), (cost, tree) in pool.items()
+            if latents >= 1 and groups == every_group
+            and inner == every_contact]
+
+
+def _covering_walk(q):
+    """A walk on `q` using every contact: from group 0, the nearest
+    contact not yet used, reached by a shortest path and crossed. Read as
+    one latent's intervals it realises exactly the graph's contacts."""
+    n = len(q)
+    left = {(i, j) for i, j in _it.combinations(range(n), 2) if q[i, j]}
+    walk = [0]
+
+    def path(a, targets):
+        previous, queue = {a: None}, [a]
+        while queue:
+            v = queue.pop(0)
+            if v in targets:
+                out = []
+                while v is not None:
+                    out.append(v)
+                    v = previous[v]
+                return out[::-1]
+            for u in range(n):
+                if q[v, u] and u not in previous:
+                    previous[u] = v
+                    queue.append(u)
+        raise ValueError("the groups' graph is not connected")
+
     while left:
-        best = max(cliques, key=lambda c: (len(left & set(c)), -min(c)))
-        cover.append(sorted(best))
-        left -= set(best)
-    return cover
+        ends = {v for e in left for v in e}
+        walk += path(walk[-1], ends)[1:]
+        v = walk[-1]
+        u = min(u for u in range(n) if (min(u, v), max(u, v)) in left)
+        left.discard((min(u, v), max(u, v)))
+        walk.append(u)
+        for a, b in zip(walk, walk[1:]):
+            left.discard((min(a, b), max(a, b)))
+    return walk
 
 
 def _module_partitions(adjacency, nodes):

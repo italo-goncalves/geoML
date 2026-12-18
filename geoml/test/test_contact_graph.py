@@ -6,6 +6,7 @@ rings), and on every connected graph of three to five categories, the built
 map's contacts must be exactly the graph's.
 """
 import itertools
+import os
 import warnings
 
 import numpy as np
@@ -63,9 +64,25 @@ def test_graphs_with_a_threshold_tree_get_one(name):
     assert kinds(built(graph(*NAMED[name]))) == {"threshold"}
 
 
-@pytest.mark.parametrize("name", ["star", "ring of four"])
-def test_a_star_and_a_ring_need_a_simplex_branch(name):
-    assert "simplex" in kinds(built(graph(*NAMED[name])))
+def test_every_built_branch_is_a_threshold_branch():
+    for name in NAMED:
+        assert kinds(built(graph(*NAMED[name]))) == {"threshold"}, name
+
+
+# the fewest repeats, and the fewest latents for them, the research note
+# found for each graph (GP binning, "Box rules": the coverage table)
+FEWEST = {"path": (0, 1), "paw": (0, 2), "triangle": (0, 2), "K4": (0, 3),
+          "diamond": (0, 2), "star": (1, 1), "ring of four": (1, 1),
+          "ring of five": (1, 1), "spider": (1, 1), "house": (1, 2),
+          "K5": (0, 4), "K1,4": (2, 1), "K2,3": (2, 1)}
+
+
+@pytest.mark.parametrize("name", sorted(FEWEST))
+def test_the_map_has_the_fewest_repeats_then_latents(name):
+    k, text = {**NAMED, "K1,4": (5, "AB AC AD AE"),
+               "K2,3": (5, "AC AD AE BC BD BE")}[name]
+    spec = built(graph(k, text))
+    assert (len(gc._leaves(spec)) - k, gc.map_latents(spec)) == FEWEST[name]
 
 
 def test_the_paw_is_the_synthetic_sections_tree():
@@ -90,20 +107,49 @@ def test_a_ring_repeats_its_least_abundant_category():
     assert gc.map_contacts(spec) == set(map(frozenset, g.contacts))
 
 
-def test_a_star_is_one_simplex_branch_without_repetition():
-    spec = built(graph(*NAMED["star"]))
-    assert spec["kind"] == "simplex" and spec["latents"] == 2
-    assert sorted(spec["groups"]) == list("ABCD")
+def test_a_star_repeats_its_centre():
+    with pytest.warns(UserWarning, match="repeating A"):
+        spec = graph(*NAMED["star"]).category_map()
+    assert gc.describe_map(spec).count("A") == 2
 
 
-def test_a_module_becomes_a_nested_branch():
-    # B touches A, E, C, D; C touches D: the root is a star over A, B, E and
-    # the package {C, D}, which a threshold branch inside it divides
+def test_a_module_is_nested_only_where_it_saves_a_latent():
+    # B touches A, E, C, D; C touches D. Nesting the package {C, D} under a
+    # star costs a repeat of B and two latents; one line through it, C and
+    # D side by side, costs the same repeat and one latent
     g = gc.ContactGraph(list("ABCDE"), ["AB", "BE", "BC", "BD", "CD"])
     spec = built(g)
-    assert spec["kind"] == "simplex"
-    inner = [x for x in spec["groups"] if isinstance(x, dict)]
-    assert len(inner) == 1 and inner[0]["kind"] == "threshold"
+    assert gc.map_latents(spec) == 1 and len(gc._leaves(spec)) == 6
+    assert gc.map_contacts(spec) == set(map(frozenset, g.contacts))
+
+
+def test_the_map_is_the_same_in_another_process():
+    import subprocess
+    import sys
+    code = ("import warnings; warnings.simplefilter('ignore');"
+            "from geoml.data import contacts as gc;"
+            "g = gc.ContactGraph(list('ABCDEF'), ['AB', 'AD', 'BC', 'BD', "
+            "'BF', 'CD', 'CE', 'CF']);"
+            "print(gc.describe_map(g.category_map()))")
+    here = built(gc.ContactGraph(list("ABCDEF"), ["AB", "AD", "BC", "BD",
+                                                  "BF", "CD", "CE", "CF"]))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    there = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        cwd=root, env={**os.environ, "PYTHONHASHSEED": "12345"},
+        check=True).stdout.strip()
+    assert there == gc.describe_map(here)
+
+
+def test_a_large_branch_is_a_walk():
+    # past the searched size, the walk: still exactly the graph's contacts
+    k = gc._MAX_SEARCHED_GROUPS + 1
+    labels = list("ABCDEFGHIJ"[:k])
+    ring = [(labels[i], labels[(i + 1) % k]) for i in range(k)]
+    g = gc.ContactGraph(labels, ring)
+    spec = built(g)
+    assert gc.map_latents(spec) == 1
     assert gc.map_contacts(spec) == set(map(frozenset, g.contacts))
 
 
@@ -132,9 +178,10 @@ def test_every_connected_graph_gets_its_own_contacts(k):
 
 
 def test_random_graphs_of_six_and_seven():
+    # twenty: a seven-category graph costs the search up to seconds
     rng = np.random.default_rng(20261205)
     done = 0
-    while done < 60:
+    while done < 20:
         k = int(rng.integers(6, 8))
         pairs = list(itertools.combinations(range(k), 2))
         edges = [p for p in pairs if rng.random() < 0.4]
@@ -284,10 +331,98 @@ THRESHOLD_MAPS = {
 }
 
 
-def _initialized(spec, proportions):
-    lik = lk.CategoryMapIndicator(spec)
+def _initialized(spec, proportions, shares="data"):
+    lik = lk.CategoryMapIndicator(spec, shares=shares)
     lik.initialize(np.eye(len(lik.labels)), weights=np.asarray(proportions))
     return lik
+
+
+RUN9 = gc.ContactGraph(
+    ["BIF", "Hematite", "Calcitic Hematite", "Diabase", "Limestone",
+     "Shale"],
+    [("BIF", "Hematite"), ("BIF", "Diabase"),
+     ("Hematite", "Calcitic Hematite"), ("Hematite", "Diabase"),
+     ("Hematite", "Shale"), ("Calcitic Hematite", "Diabase"),
+     ("Calcitic Hematite", "Limestone"), ("Calcitic Hematite", "Shale")])
+BUILT = {"star": graph(*NAMED["star"]),
+         "ring of four": graph(*NAMED["ring of four"]), "six rocks": RUN9}
+
+
+@pytest.mark.parametrize("name", sorted(BUILT))
+@pytest.mark.parametrize("shares", ["equal", "data"])
+def test_far_from_the_data_a_built_map_gives_its_shares(name, shares):
+    """A box rule's shares are exact: at the prior each category takes one
+    in N, or its proportion, however often the map repeats it."""
+    spec = built(BUILT[name])
+    k = len(gc.map_labels(spec))
+    proportions = np.linspace(1.0, 2.0, k) / np.linspace(1.0, 2.0, k).sum()
+    lik = _initialized(spec, proportions, shares)
+    p = _probabilities(lik, np.zeros((1, lik.size)), np.ones((1, lik.size)))
+    want = np.full(k, 1.0 / k) if shares == "equal" else proportions
+    np.testing.assert_allclose(p[0], want, atol=1e-12)
+    rng = np.random.default_rng(3)
+    mu = rng.normal(scale=2.0, size=(300, lik.size))
+    var = rng.uniform(1e-3, 3.0, size=(300, lik.size))
+    np.testing.assert_allclose(_probabilities(lik, mu, var).sum(axis=1),
+                               1.0, atol=1e-10)
+
+
+@pytest.mark.parametrize("name", sorted(BUILT))
+def test_a_built_map_realises_exactly_its_contacts(name):
+    lik = _initialized(built(BUILT[name]), None, "equal")
+    assert _raster_contacts(lik, n=81 if lik.size > 2 else 201) \
+        == set(map(frozenset, BUILT[name].contacts))
+
+
+def _without_shares(node):
+    """The description with every `shares` taken out, as a save made
+    before the default changed wrote it."""
+    if isinstance(node, dict):
+        if isinstance(node.get("kwargs"), dict):
+            node["kwargs"].pop("shares", None)
+        for value in node.values():
+            _without_shares(value)
+    elif isinstance(node, list):
+        for value in node:
+            _without_shares(value)
+
+
+def test_a_save_made_before_equal_shares_keeps_the_data(tmp_path):
+    """A save that does not name `shares` was built when the thresholds
+    followed the data, and opens that way."""
+    import zarr
+    import geoml.latent as latent
+    import geoml.transform as tr
+    data, _ = geoml.datasets.contact_section()
+    g = gc.ContactGraph.from_points(data, "rock", hole="HOLEID")
+
+    def saved(likelihood, name):
+        root = latent.BasicInput(
+            geoml.data.Grid2D(start=[0.0, 0.0], n=[6, 4],
+                              end=[200.0, 100.0]),
+            transform=tr.Isotropic(50.0))
+        leaves = [latent.BasicGP(root, size=1)
+                  for _ in range(likelihood.size)]
+        model = geoml.models.VGPNetwork(
+            data, "rock", likelihood,
+            leaves[0] if len(leaves) == 1 else latent.Concatenate(*leaves),
+            options=geoml.models.GPOptions(verbose=False))
+        path = str(tmp_path / name)
+        model.save(path)
+        return path
+
+    new = geoml.models.VGPNetwork.open(
+        saved(lk.CategoryMapIndicator(built(g)), "new.zarr")).likelihoods[0]
+    assert new.shares == "equal"
+    # built as before the change, and written without `shares`
+    path = saved(lk.CategoryMapIndicator(built(g), shares="data"),
+                 "old.zarr")
+    group = zarr.open_group(path, mode="r+")
+    meta = dict(group.attrs["geoml_model"])
+    _without_shares(meta)
+    group.attrs["geoml_model"] = meta
+    old = geoml.models.VGPNetwork.open(path).likelihoods[0]
+    assert old.shares == "data"
 
 
 def _probabilities(lik, mu, var):
@@ -393,7 +528,7 @@ def test_the_hard_rule_realises_the_maps_contacts():
 
 
 def test_the_variable_sets_the_order_of_the_categories():
-    lik = lk.CategoryMapIndicator(THRESHOLD_MAPS["paw"])
+    lik = lk.CategoryMapIndicator(THRESHOLD_MAPS["paw"], shares="data")
 
     class Variable:
         labels = ["D", "C", "B", "A"]
