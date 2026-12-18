@@ -842,3 +842,75 @@ decided), those two refusing a block model rather than fanning it out.
 
 Stages 11, 12 and 13 are independent once 9 and 10 have run; 14 needs all
 three.
+
+## Measured after the build
+
+### A categorical's `uncertainty` falls with the block's size (18 December 2026)
+
+On the Assen Block Set (GeoScape, "Run 10 - sharpness 5": a
+`CategoryMapIndicator` of six rocks on two latents, a Matern 3/2 GP reading
+a five-step `GPWalk`, two experts under coverage weights, a 2.5 m base cell
+and three levels), the rock's `uncertainty` does not grow with the distance
+from the data. Beyond 60 m it reads 0.89 on a 2.5 m block and 0.78 on a
+20 m one, and refinement leaves the unsampled ground in its coarsest
+blocks, so the ground farthest from any hole reads lower than ground
+halfway to it: median 0.877 at 60-80 m, 0.782 at 80-160 m
+(`docs/benchmarks/rock_uncertainty_distance.py`; the record is
+`figures/rock_uncertainty_distance.txt`).
+
+![The stored Block Set's uncertainty, entropy, latent variance and largest probability against the distance to the nearest sample, by block size](benchmarks/figures/rock_uncertainty_blocks.png)
+
+**The cause is the support as built (D6, stage 12).** A cube's sub-block
+is a ball of its own variance `h²/12`, and `_support_pairs` reads one ball
+against itself as two independent draws: the walk hands the reader its own
+variance as `within` for every pair of a row's points, the balls none, so
+on the diagonal the points differ by twice the ball. A support point's
+moments are therefore those of its sub-block's *mean*, and its prior
+variance is that mean's, not one. Far from the data the latent variance
+stops there: 0.992, 0.965, 0.903 and 0.758 for blocks of 2.5, 5, 10 and
+20 m (sub-blocks of 1.25 to 10 m). The same 20 m blocks' sub-block
+centres, predicted as points, reach 1.000. On the block route the variance
+plus the explained variance is that ceiling to the third decimal, and the
+variance's share of it reaches 1.00 at every size.
+
+![The same ground as 20 m blocks and as points at their sub-block centres](benchmarks/figures/rock_uncertainty_same_ground.png)
+
+Every categorical likelihood reports `sqrt(sum_k p_k var_k * entropy)`, and
+`CategoryMapIndicator._category_variance` describes `var_k` as the share of
+a prior of one that the data leave unexplained. On a support that prior is
+the ceiling above, so a 20 m block in unsampled ground can read at most
+`sqrt(0.758 * 0.81) = 0.78`. Weighed by the share of each support point's
+own prior instead, `var / (var + explained)`, the uncertainty of the four
+sizes falls on one curve that rises with distance (the roadmap's "A
+categorical's `uncertainty` on a support" proposes this).
+
+![The block route: the variance as stored, its share of the sub-block's own prior, and the uncertainty weighed by that share](benchmarks/figures/rock_uncertainty_block_route.png)
+
+The probabilities read the same moments, so a sub-block's category
+probability is that of its mean latent. That is sharper than the expected
+share of the sub-block which `CategoryMapIndicator`'s docstring describes:
+within 10 m of a sample the 20 m blocks' entropy is 0.42 against 0.52 at
+their sub-block centres, while far from the data the two agree
+(0.807 / 0.802).
+
+**The other candidates, measured at points along eight transects leaving
+the data.** None of them makes the block map non-monotonic:
+- the latent variance grows monotonically once a line has left the data
+  for good, the largest step down 0.0035;
+- the coverage weights hand a location from one expert to the other
+  without a step in the variance;
+- the walk's variance dips and recovers, and its reader's variance does
+  not follow;
+- the entropy peaks at 0.86-0.87 at mid-distance and settles at 0.80, the
+  map's far-field shares rather than `1/N`, so a point's uncertainty peaks
+  at 0.92-0.93 and settles at 0.895;
+- near the data the uncertainty is low inside a sampled rock and high on
+  contacts, as the entropy factor intends, and refinement puts the finest
+  blocks on the contacts.
+
+![Uncertainty, latent variance, entropy, the expert weight and the walk's variance along eight transects at point support](benchmarks/figures/rock_uncertainty_transects.png)
+
+GeoScape's Run 12 on the same lattice, a `CategoricalGaussianIndicator`
+(the Block Set's live prediction), stores the same four ceilings in its
+columns: 0.993, 0.968, 0.913 and 0.768. The cause sits in the network,
+not in one likelihood.

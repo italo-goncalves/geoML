@@ -1663,6 +1663,37 @@ et al., 2019). No kernel in geoML can say this.
 
 ### Likelihoods and noise
 
+**S — A categorical's `uncertainty` on a support, as a share of the
+support's own prior** (found 2026-12-18 on GeoScape's Assen Block Set;
+`docs/support.md`, "A categorical's `uncertainty` falls with the block's
+size"; `docs/benchmarks/rock_uncertainty_distance.py`). Every categorical
+likelihood reports `sqrt(sum_k p_k var_k * entropy)`, with `var_k` read as
+the share of a prior of one that the data leave unexplained. On a support,
+each sub-block's prior is the variance of its mean (D6): 0.992, 0.965,
+0.903 and 0.758 for blocks of 2.5, 5, 10 and 20 m on Assen. So far from
+the data a 20 m block reads 0.78 where a 2.5 m one reads 0.89, and the
+coarse blocks that refinement leaves in unsampled ground read lower than
+ground halfway to it. Proposed, not built: weigh the entropy by `s_k =
+var_k / (var_k + explained_k)`, the share of the support point's own prior
+left unexplained, which the likelihood can already form from the `var` and
+`explained_var` it is handed. Measured on 600 blocks of each size: `var +
+explained` equals the ceiling to the third decimal, `s` reaches 1.00 at
+every size, and the uncertainty weighed by it falls on one rising curve
+for all four sizes (0.89-0.90 beyond 60 m). At a point with a certain
+input `var + explained = 1`, so nothing moves there. At an uncertain input
+under `deep_moments="hinge"`, `var` carries the spread of the mean and
+`var + explained = 1 + spread`. Measure that before choosing between this
+form and handing the likelihood the prior itself (the diagonal of `k_pq`
+in `_supported`). The change covers the whole family (design rule 2): both
+`Bernoulli`s, `CategoricalGaussianIndicator` with its hierarchical
+subclass, `OrderedGaussianIndicator` and `CategoryMapIndicator`. `variance`
+is stored as it is, since it is a variance. The gate: a refined set's
+`uncertainty` far from the data agrees across block sizes within 0.01.
+Left open: the probabilities read the sub-block-mean moments too, so they
+are the probability of the mean latent rather than the expected share of
+the sub-block. Within 10 m of a sample the 20 m blocks' entropy is 0.42
+against 0.52 at their sub-block centres, and far away the two agree.
+
 **S — The nugget cost a few percent on a real model** (from stage 17 of
 `docs/support.md`, 10 December 2026; internal, the scores are not in the
 repository). Zn on one Macpass deposit, 80% of the holes trained, every
