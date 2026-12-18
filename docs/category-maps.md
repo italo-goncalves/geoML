@@ -133,13 +133,25 @@ rejected: it ties every save to a builder no one may improve.
   three, so a branch is searched within **three latents**
   (`_MAX_BRANCH_LATENTS`; within two, 3 of 30 graphs of six and seven kept
   a repeat a third latent removed), and a quotient of more than eight
-  groups is a walk along every contact on one latent. The repeats and
+  groups is a walk along every contact on one latent, as is a branch whose
+  search tries more than `_SEARCH_BUDGET` extensions (thirty million, about
+  5 s of CPU, a count so the map is the same everywhere): unbounded, half
+  of twelve random eight-group graphs ran past two minutes, one to 194 s;
+  bounded, two rules of 42 graphs of six to eight groups fell back to the
+  walk (six repeats where the search found two). The repeats and
   latents found equal the note's coverage table (K1,3, C4, C5, spider and
   house one repeat; K1,4 and K2,3 two; graphs with a tree none). The far
   shares are one in N by default (`CategoryMapIndicator(shares="equal")`;
   `"data"` for the declustered proportions, and what a save made before
   opens with): on Assen's Run 9 the data's shares left the rare categories
   thin regions that were never the most probable at their own samples.
+  A repeated category's share is split among its leaves by a trained
+  softmax (`train_split=True`, the default; the note's `GraphIndicator`
+  trains it the same way): the thresholds are read off the leaves' masses,
+  each category's proportion (`category_proportions`, a fixed parameter so
+  a save keeps it) times its leaves' weights (`leaf_split`, one logit per
+  leaf), so the far shares stay exact. Leaves of a category also held under
+  a simplex branch keep the equal split its target was set from.
 - `compare(other)`: a table of counts per pair, each marked allowed or
   forbidden. The realized graph of a model is `from_points` on one
   realization of a grid with `max_distance` the grid step, or on the

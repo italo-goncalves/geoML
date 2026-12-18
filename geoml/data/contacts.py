@@ -339,8 +339,9 @@ class ContactGraph:
         cannot, a group may appear more than once: the rule with the fewest
         repeated categories is taken, and among those the one with the
         fewest latents, within three latents to a branch, with a warning
-        naming the repeated categories. A branch of more than eight groups
-        is a walk along every contact, on one latent.
+        naming the repeated categories. A branch of more than eight groups,
+        or one the search cannot settle in a fixed number of steps (about
+        five seconds), is a walk along every contact, on one latent.
 
         Two categories touch in the map exactly where the graph lets them,
         and only along a face, never at a corner alone; the probabilities
@@ -752,6 +753,17 @@ _MAX_EXTRA_LEAVES = 4
 _MAX_BRANCH_LATENTS = 3
 # above this many groups a branch is the covering walk, unsearched
 _MAX_SEARCHED_GROUPS = 8
+# the extensions one branch's search may try, over all its deepening, before
+# it gives up for the covering walk: a count, not a clock, so the map is the
+# same on every machine. About 5 s of CPU: on 42 random graphs of six to
+# eight groups it changed two rules, a seven and an eight the unbounded
+# search took 8 s and 15 s over (two repeats, against the walk's six), and
+# bounded the rest, which had run to 194 s
+_SEARCH_BUDGET = 30_000_000
+
+
+class _OutOfBudget(Exception):
+    pass
 
 
 def _box_rule(q, weights):
@@ -762,28 +774,33 @@ def _box_rule(q, weights):
     The rule with the fewest leaves (repeats) within
     `_MAX_BRANCH_LATENTS` latents, and among those the fewest latents, the
     lightest repeats (by `weights`) breaking ties. Where no rule is found
-    within `_MAX_EXTRA_LEAVES` repeats, or there are more than
-    `_MAX_SEARCHED_GROUPS` groups, a walk using every contact read as one
-    latent's intervals, which always realises the graph.
+    within `_MAX_EXTRA_LEAVES` repeats, within `_SEARCH_BUDGET` extensions
+    tried, or there are more than `_MAX_SEARCHED_GROUPS` groups, a walk
+    using every contact read as one latent's intervals, which always
+    realises the graph.
     """
     n = len(q)
     if n > _MAX_SEARCHED_GROUPS:
         return {"children": _covering_walk(q)}
+    budget = [_SEARCH_BUDGET]
     # the cap deepened one repeat at a time: the first that finds a rule
     # holds the fewest repeats, and a small cap is what keeps the search
     # quick (K5 took 30 s with four repeats allowed, against none here)
     for extra in range(_MAX_EXTRA_LEAVES + 1):
         for latents in range(1, max(1, min(n - 1,
                                            _MAX_BRANCH_LATENTS)) + 1):
-            found = _box_search(q, weights, max_latents=latents,
-                                max_extra=extra)
+            try:
+                found = _box_search(q, weights, max_latents=latents,
+                                    max_extra=extra, budget=budget)
+            except _OutOfBudget:
+                return {"children": _covering_walk(q)}
             if found:
                 return min(found,
                            key=lambda item: (item[0], item[2], item[1]))[3]
     return {"children": _covering_walk(q)}
 
 
-def _box_search(q, weights, max_latents, max_extra):
+def _box_search(q, weights, max_latents, max_extra, budget=None):
     """The search of the research note (GP binning, `box_rule.search`):
     a dynamic programme over subtree signatures -- the groups under a
     subtree, the contacts inside it, the latents it uses -- keeping the
@@ -840,6 +857,10 @@ def _box_search(q, weights, max_latents, max_extra):
                 continue
             last, groups, inner, latents, _ = state
             sequence = best[state][1]
+            if budget is not None:
+                budget[0] -= len(items)
+                if budget[0] < 0:
+                    raise _OutOfBudget()
             for (g2, inner2, latents2), (cost2, c2) in items:
                 total = (cost[0] + cost2[0], cost[1] + cost2[1])
                 if short(groups | g2, total[0]) \

@@ -3149,8 +3149,7 @@ def category_map(model, variable: str, data, resolution: int = 201,
         keep = _np.isin(measured, under)
         panel = {"title": _contacts.describe_map(branch), "groups": groups}
         if branch["kind"] == "threshold":
-            shares = _np.asarray(likelihood.parameters[
-                f"branch_{number}_shares"].get_value(), float)
+            shares = _np.asarray(likelihood._branch_shares(number), float)
             inner = _np.asarray(likelihood._thresholds(number), float)
             panel.update(latents=1, shares=shares,
                          bounds=_np.concatenate([[-_np.inf], inner,

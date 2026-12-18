@@ -368,6 +368,48 @@ def test_far_from_the_data_a_built_map_gives_its_shares(name, shares):
 
 
 @pytest.mark.parametrize("name", sorted(BUILT))
+def test_a_trained_split_keeps_every_categorys_share(name):
+    """Whatever the weights of a repeated category's leaves, the category
+    takes its share far from the data; the weights only move it between
+    its repetitions."""
+    spec = built(BUILT[name])
+    k = len(gc.map_labels(spec))
+    proportions = np.linspace(1.0, 2.0, k) / np.linspace(1.0, 2.0, k).sum()
+    lik = _initialized(spec, proportions)
+    zero = np.zeros((1, lik.size))
+    before = _probabilities(lik, zero, np.ones((1, lik.size)))
+    lik.parameters["leaf_split"].set_value(
+        np.random.default_rng(5).normal(scale=2.0, size=len(lik._leaves)))
+    p = _probabilities(lik, zero, np.ones((1, lik.size)))
+    np.testing.assert_allclose(p[0], proportions, atol=1e-12)
+    mu = np.random.default_rng(6).normal(size=(200, lik.size))
+    moved = _probabilities(lik, mu, np.full((200, lik.size), 0.3))
+    np.testing.assert_allclose(moved.sum(axis=1), 1.0, atol=1e-10)
+    equal = _probabilities(_initialized(spec, proportions), mu,
+                           np.full((200, lik.size), 0.3))
+    # the weights move the probabilities near the data, only where a
+    # category is repeated
+    assert np.allclose(moved, equal) == (not lik._free_leaves.any())
+    np.testing.assert_allclose(before[0], proportions, atol=1e-12)
+
+
+def test_the_split_trains_only_where_a_category_repeats():
+    spec = built(BUILT["star"])                        # C | A | B | A | D
+    lik = _initialized(spec, [0.25] * 4)
+    assert lik._free_leaves.tolist() == [
+        label == "A" for label, _ in lik._leaves]
+    y = np.eye(4)[[0, 0, 1, 2]]
+    mu = np.random.default_rng(7).normal(size=(4, lik.size))
+    split = lik.parameters["leaf_split"].variable
+    with tf.GradientTape() as tape:
+        total = lik.log_lik(tf.constant(mu), tf.constant(np.full_like(mu, .5)),
+                            tf.constant(y), tf.constant(np.ones_like(y)))
+    grad = tape.gradient(total, split).numpy()
+    assert np.all(grad[~lik._free_leaves] == 0.0)
+    assert np.any(grad[lik._free_leaves] != 0.0)
+
+
+@pytest.mark.parametrize("name", sorted(BUILT))
 def test_a_built_map_realises_exactly_its_contacts(name):
     lik = _initialized(built(BUILT[name]), None, "equal")
     assert _raster_contacts(lik, n=81 if lik.size > 2 else 201) \
@@ -380,6 +422,7 @@ def _without_shares(node):
     if isinstance(node, dict):
         if isinstance(node.get("kwargs"), dict):
             node["kwargs"].pop("shares", None)
+            node["kwargs"].pop("train_split", None)
         for value in node.values():
             _without_shares(value)
     elif isinstance(node, list):
@@ -413,16 +456,17 @@ def test_a_save_made_before_equal_shares_keeps_the_data(tmp_path):
 
     new = geoml.models.VGPNetwork.open(
         saved(lk.CategoryMapIndicator(built(g)), "new.zarr")).likelihoods[0]
-    assert new.shares == "equal"
-    # built as before the change, and written without `shares`
-    path = saved(lk.CategoryMapIndicator(built(g), shares="data"),
-                 "old.zarr")
+    assert new.shares == "equal" and new.train_split
+    # built as before the change, and written without the two arguments
+    path = saved(lk.CategoryMapIndicator(built(g), shares="data",
+                                         train_split=False), "old.zarr")
     group = zarr.open_group(path, mode="r+")
     meta = dict(group.attrs["geoml_model"])
     _without_shares(meta)
     group.attrs["geoml_model"] = meta
     old = geoml.models.VGPNetwork.open(path).likelihoods[0]
-    assert old.shares == "data"
+    assert old.shares == "data" and not old.train_split
+    assert "leaf_split" not in old.parameters
 
 
 def _probabilities(lik, mu, var):

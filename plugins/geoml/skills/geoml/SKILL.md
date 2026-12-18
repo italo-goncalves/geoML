@@ -402,7 +402,8 @@ The papers and the code name the same things differently.
   read the fit with `Explorer.category_map()`. The builder writes box
   rules: threshold branches only, a category repeated where the graph
   needs it (the warning names it), probabilities exact, nothing about the
-  map trained. Far from the data each category takes one in N; pass
+  map trained but how a repeated category's share is split between its
+  copies. Far from the data each category takes one in N; pass
   `shares="data"` for the declustered proportions. A hand-written simplex
   branch depends on its start (the record has the spread); compare models
   by held-out scores, not the bound, which carries a simplex branch's

@@ -9,14 +9,20 @@ where the graph needs it, after the research note's box rules: contacts
 exact and only along faces, probabilities in closed form, shares exact with
 no anchor, nothing about the map trained. Among the rules it finds, the
 fewest repeated categories, then the fewest latents, within three latents
-to a branch; a branch of more than eight groups is a walk along every
-contact on one latent. A map written by hand, and a saved model, keep
+to a branch; a branch of more than eight groups, or whose search runs past
+about five seconds (a count of the steps it tries, the same on every
+machine), is a walk along every contact on one latent. A map written by hand, and a saved model, keep
 whatever branches they hold.
 * **`CategoryMapIndicator(shares="equal")`**: far from the data every
 category takes one in N, by default; `shares="data"` is the declustered
 proportions, as before, and a model saved before opens with it. On Assen's
 Run 9 the data's shares left BIF and Shale never the most probable
 category at their own samples.
+* **`CategoryMapIndicator(train_split=True)`**: a category the map holds
+more than once shares its far share among its repetitions by trained
+weights, a softmax over its leaves, so the data can give one repetition a
+wide region and another a thin one; the category's total stays its share
+whatever the weights. Equal before, and in a model saved before.
 
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since
