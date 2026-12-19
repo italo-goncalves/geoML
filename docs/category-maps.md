@@ -166,7 +166,21 @@ rejected: it ties every save to a builder no one may improve.
   a nesting at the price of a repeat: a vein V inside layer A of a stack
   A-B-C has the contacts of the line `C | B | A | V`, which the builder
   takes over `(A | V) | A | B | C` (a repeat and a second latent), the
-  order or not.
+  order or not. Inside one box-rule search the pair counts cannot be
+  carried, since they do not add up over subtrees, so the search weighs a
+  stand-in that does: each leaf's group's rank (its categories' places in
+  the order, centred on the middle) times the branches above it, after the
+  leaves and before the weight. Under one more branch every leaf sinks a
+  level, which adds the subtree's summed ranks -- carried beside the cost --
+  so the dynamic programme stays exact for the stand-in within a signature.
+  The rule the search finds without the order is scored by the pair counts
+  as well, so an order never makes the map follow it less. Measured on 40
+  random six-category graphs under five orders each, against the best of 40
+  relabelled plain builds: the plain search fell short on 8 of 200, a
+  group ranked by its youngest category (or by its ranks summed, uncentred)
+  on 12, centred on 5, centred with the plain rule kept on 2 -- those two
+  short on the second count only. Without an order the search is the old
+  one to the bit.
 - `compare(other)`: a table of counts per pair, each marked allowed or
   forbidden. The realized graph of a model is `from_points` on one
   realization of a grid with `max_distance` the grid step, or on the

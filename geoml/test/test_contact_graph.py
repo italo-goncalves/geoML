@@ -1020,3 +1020,51 @@ def test_an_order_keeps_the_contacts_repeats_and_latents(name):
     assert gc.map_contacts(ordered) == gc.map_contacts(plain)
     assert len(gc._leaves(ordered)) == len(gc._leaves(plain))
     assert gc.map_latents(ordered) == gc.map_latents(plain)
+
+
+def _order_score(spec, order):
+    return gc._order_score(spec, list(order), {i: i for i in range(len(order))})
+
+
+def test_an_order_chooses_among_the_rules_of_one_search():
+    """A graph with no modules to arrange is one box-rule search; the order
+    still finds the rule nesting its old categories deeper. Here the
+    builder used to keep B at the root beside D and E, older than the three
+    below it."""
+    labels = list("ABCDEF")
+    g = gc.ContactGraph(labels, ["AC", "AE", "AF", "BE", "CE", "DE", "EF"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ordered = g.category_map(order=labels)
+    other = {"kind": "threshold", "groups": [
+        "D", "E", {"kind": "threshold",
+                   "groups": ["B", "E", "C", "A", "F"]}]}
+    gc.check_map(other, labels)
+    assert gc.map_contacts(other) == set(map(frozenset, g.contacts))
+    assert len(gc._leaves(ordered)) == len(gc._leaves(other))
+    assert gc.map_latents(ordered) == gc.map_latents(other)
+    assert _order_score(ordered, labels) >= _order_score(other, labels)
+
+
+def test_an_order_never_nests_worse_than_the_plain_map():
+    rng = np.random.default_rng(20261218)
+    done = 0
+    while done < 8:
+        pairs = list(itertools.combinations(range(6), 2))
+        edges = [p for p in pairs if rng.random() < 0.45]
+        adjacency = np.zeros((6, 6), dtype=bool)
+        for i, j in edges:
+            adjacency[i, j] = adjacency[j, i] = True
+        if not gc._connected(adjacency, range(6)):
+            continue
+        g = gc.ContactGraph(list(L[:6]), [(L[i], L[j]) for i, j in edges])
+        plain = built(g)
+        for order in (g.labels, g.labels[::-1]):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ordered = g.category_map(order=order)
+            assert gc.map_contacts(ordered) == gc.map_contacts(plain)
+            assert len(gc._leaves(ordered)) == len(gc._leaves(plain))
+            assert gc.map_latents(ordered) == gc.map_latents(plain)
+            assert _order_score(ordered, order) >= _order_score(plain, order)
+        done += 1

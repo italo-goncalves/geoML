@@ -355,10 +355,13 @@ class ContactGraph:
             own where omitted, equal shares where it has none.
         order : list of str, optional
             The categories from oldest to youngest. Among rules with as
-            many repeats and latents, the one whose nesting follows it is
-            taken: the most pairs in which the younger category's shallowest
-            interval sits no deeper in the map than the older's, then the
-            most in which it sits shallower. A younger category placed
+            many repeats and latents, the builder takes the one it finds
+            whose nesting follows it best: the most pairs in which the
+            younger category's shallowest interval sits no deeper in the map
+            than the older's, then the most in which it sits shallower. The
+            search weighs the order as it goes and keeps the rule it finds
+            without it as a candidate, so the map never follows the order
+            less than the map built without one. A younger category placed
             nearer the root holds its ground whatever the older ones below
             it do, as an intrusion overrides its host; on a graph where
             every category touches every other the map is
@@ -819,18 +822,28 @@ def _build(adjacency, nodes, labels, proportions, memo=None, rank=None):
                         rank)
                  for p in parts]
         weights = [float(proportions[list(p)].sum()) for p in parts]
-        tree = _box_rule(q, weights)
-        spec = _threshold_tree(tree, built)
-        held = _leaves(spec)
-        repeated = [label for label in sorted(set(held), key=held.index)
-                    if held.count(label) > 1]
-        ordered = (0, 0) if rank is None \
-            else tuple(-n for n in _order_score(spec, labels, rank))
-        score = (len(held) - len(nodes), map_latents(spec), ordered,
-                 sum(proportions[labels.index(label)]
-                     * (held.count(label) - 1) for label in repeated))
-        if best is None or score < best[0]:
-            best = (score, spec, repeated)
+        trees = [_box_rule(q, weights)]
+        if rank is not None:
+            # the search ranks a group by its categories' places in the
+            # order, centred, so an old group sinks as a young one rises --
+            # a linear stand-in for the order's pair counts, which do not
+            # add up over subtrees. The rule found without it is scored
+            # too, so an order never nests worse than the plain map does
+            middle = (len(rank) - 1) / 2
+            trees.append(_box_rule(q, weights, [
+                sum(rank[c] - middle for c in p) for p in parts]))
+        for tree in trees:
+            spec = _threshold_tree(tree, built)
+            held = _leaves(spec)
+            repeated = [label for label in sorted(set(held), key=held.index)
+                        if held.count(label) > 1]
+            ordered = (0, 0) if rank is None \
+                else tuple(-n for n in _order_score(spec, labels, rank))
+            score = (len(held) - len(nodes), map_latents(spec), ordered,
+                     sum(proportions[labels.index(label)]
+                         * (held.count(label) - 1) for label in repeated))
+            if best is None or score < best[0]:
+                best = (score, spec, repeated)
     # the partition into single categories is always connected, its
     # quotient being the graph itself, so a rule was always found
     assert best is not None
@@ -904,18 +917,19 @@ class _OutOfBudget(Exception):
     pass
 
 
-def _box_rule(q, weights):
+def _box_rule(q, weights, ranks=None):
     """A box rule realising the graph `q` exactly: a tree whose nodes cut a
     latent of their own into intervals, each holding a group's index or a
     further node, a group allowed in several intervals.
 
     The rule with the fewest leaves (repeats) within
-    `_MAX_BRANCH_LATENTS` latents, and among those the fewest latents, the
-    lightest repeats (by `weights`) breaking ties. Where no rule is found
-    within `_MAX_EXTRA_LEAVES` repeats, within `_SEARCH_BUDGET` extensions
-    tried, or there are more than `_MAX_SEARCHED_GROUPS` groups, a walk
-    using every contact read as one latent's intervals, which always
-    realises the graph.
+    `_MAX_BRANCH_LATENTS` latents, and among those the fewest latents, then
+    -- where `ranks` gives each group's place in an event order -- the one
+    nesting the younger groups shallower, then the lightest repeats (by
+    `weights`). Where no rule is found within `_MAX_EXTRA_LEAVES` repeats,
+    within `_SEARCH_BUDGET` extensions tried, or there are more than
+    `_MAX_SEARCHED_GROUPS` groups, a walk using every contact read as one
+    latent's intervals, which always realises the graph.
     """
     n = len(q)
     if n > _MAX_SEARCHED_GROUPS:
@@ -929,23 +943,27 @@ def _box_rule(q, weights):
                                            _MAX_BRANCH_LATENTS)) + 1):
             try:
                 found = _box_search(q, weights, max_latents=latents,
-                                    max_extra=extra, budget=budget)
+                                    max_extra=extra, budget=budget,
+                                    ranks=ranks)
             except _OutOfBudget:
                 return {"children": _covering_walk(q)}
             if found:
-                return min(found,
-                           key=lambda item: (item[0], item[2], item[1]))[3]
+                return min(found, key=lambda item: (item[0], item[2],
+                                                    item[4], item[1]))[3]
     return {"children": _covering_walk(q)}
 
 
-def _box_search(q, weights, max_latents, max_extra, budget=None):
+def _box_search(q, weights, max_latents, max_extra, budget=None,
+                ranks=None):
     """The search of the research note (GP binning, `box_rule.search`):
     a dynamic programme over subtree signatures -- the groups under a
     subtree, the contacts inside it, the latents it uses -- keeping the
-    fewest leaves, then the lightest, per signature. A node is a sequence of
-    two or more children whose neighbours' groups touch only through the
-    graph's contacts. Returns `(leaves, weight, latents, tree)` for every
-    rule covering all groups and every contact."""
+    fewest leaves, then the shallowest young groups, then the lightest, per
+    signature. A node is a sequence of two or more children whose
+    neighbours' groups touch only through the graph's contacts. Returns
+    `(leaves, weight, latents, tree, depth)` for every rule covering all
+    groups and every contact, `depth` the sum over its leaves of their
+    group's rank in `ranks` (zero without) times the branches above them."""
     k = len(q)
     allowed = [(i, j) for i, j in _it.combinations(range(k), 2) if q[i, j]]
     index = {e: i for i, e in enumerate(allowed)}
@@ -972,11 +990,19 @@ def _box_search(q, weights, max_latents, max_extra, budget=None):
         return leaves + k - bin(groups).count("1") > max_leaves
 
     pairs = {}
-    # (groups, inner contacts, latents) -> ((leaves, weight), construction)
-    # a signature's cheapest subtree: a group's number at a leaf, a dict of
-    # children above one
-    pool: "dict[tuple, tuple[tuple[int, float], int | dict]]" = {
-        (1 << g, 0, 0): ((1, weights[g]), g) for g in range(k)}
+    rank = [0] * k if ranks is None else list(ranks)
+    # (groups, inner contacts, latents) -> (cost, construction), a
+    # signature's cheapest subtree: a group's number at a leaf, a dict of
+    # children above one. Its cost is (leaves, the ranked depth it would
+    # bring a node above it, weight, its leaves' ranks summed): a subtree's
+    # ranked depth is sum(rank * branches above) over its leaves, and under
+    # one more branch every leaf sinks one level, adding the summed ranks --
+    # which is what keeps the order's preference additive, the dynamic
+    # programme exact for it within a signature. Without ranks both are
+    # zero and the costs order as (leaves, weight) did
+    pool: "dict[tuple, tuple[tuple[int, float, float, float], int | dict]]" \
+        = {(1 << g, 0, 0): ((1, rank[g], weights[g], rank[g]), g)
+           for g in range(k)}
     for _ in range(max_latents):
         items = sorted(pool.items(), key=lambda kv: (kv[1][0], kv[0]))
         items = [(sig, val) for sig, val in items
@@ -985,6 +1011,9 @@ def _box_search(q, weights, max_latents, max_extra, budget=None):
         heap, best = [], {}
         for sig, (cost, c) in items:
             state = (sig[0], sig[0], sig[1], sig[2], 1)
+            # a sequence's cost is its node's: the children's ranked depths
+            # each sunk one level more
+            cost = (cost[0], cost[1] + cost[3], cost[2], cost[3])
             if cost[0] <= max_leaves and (state not in best
                                           or best[state][0] > cost):
                 best[state] = (cost, (c,))
@@ -1000,7 +1029,8 @@ def _box_search(q, weights, max_latents, max_extra, budget=None):
                 if budget[0] < 0:
                     raise _OutOfBudget()
             for (g2, inner2, latents2), (cost2, c2) in items:
-                total = (cost[0] + cost2[0], cost[1] + cost2[1])
+                total = (cost[0] + cost2[0], cost[1] + cost2[1] + cost2[3],
+                         cost[2] + cost2[2], cost[3] + cost2[3])
                 if short(groups | g2, total[0]) \
                         or latents + latents2 + 1 > max_latents:
                     continue
@@ -1023,7 +1053,7 @@ def _box_search(q, weights, max_latents, max_extra, budget=None):
             sig = (groups, inner, latents + 1)
             if sig not in pool or pool[sig][0] > cost:
                 pool[sig] = (cost, {"children": list(sequence)})
-    return [(cost[0], cost[1], latents, tree)
+    return [(cost[0], cost[2], latents, tree, cost[1] - cost[3])
             for (groups, inner, latents), (cost, tree) in pool.items()
             if latents >= 1 and groups == every_group
             and inner == every_contact]

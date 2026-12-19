@@ -33,7 +33,12 @@ leaves to none (where every draw is negative); its probabilities sum to
 one. **`ContactGraph.category_map(order=)`** takes the categories oldest
 to youngest and, among rules with as many repeats and latents, takes the
 one whose nesting follows it -- a younger category nearer the root; on a
-complete graph that is `priority_map(order)`.
+complete graph that is `priority_map(order)`. Inside one box-rule search
+the order is weighed as the rule is built (a group's categories' places,
+centred, times its depth), and the rule found without it is scored too, so
+the map never follows the order less than the plain one; on 40 random
+six-category graphs under five orders each, two of the 200 maps fell short
+of the best of 40 relabelled builds, on the second count only.
 * **A subset of a rock type codes its measurements against its own
 categories.** Subsetting a container drops the categories its rows do not
 hold and recoded `predicted` to match, but left `measurements_a` and
