@@ -1822,6 +1822,68 @@ non-Gaussian leaves use. To settle when taken up: the protocol, the naming
 of the family (`Mixture` against `LikelihoodMixture`), and a first forward
 model.
 
+**L–XL — Geophysics as observations: a support with any weights** (filed
+2026-12-18 from a feature survey; nothing built). A gravity or magnetic
+reading is a weighted integral of a property field (density,
+susceptibility) under a forward kernel that falls off with distance from
+the station. `set_support` already scores a row as a weighted average of
+the field over its points, which is the same thing with three differences:
+its weights must be non-negative and sum to one (it refuses otherwise), and
+a support is a sample's few dozen points, where a station sees the whole
+volume. Lifting those would train one density field on drillhole densities
+and gravity stations together, the stations constraining the ground
+between the holes.
+- **What it takes.** Weights of any sign and sum on a row; the covariance
+  between a reading and the inducing points, `∫ w(x) k(x, Z) dx`, by
+  quadrature on a mesh far coarser than the volume (the kernel is smooth at
+  a station's distance); a forward kernel per method (a prism's vertical
+  attraction first, closed form); the reading's own noise and a regional
+  trend (a `Bias` or `Linear` node). The reading is linear in the field only
+  before the warping: under a nonlinear warping it is a nonlinear
+  functional, which is the likelihood subsystem's "physics-driven
+  likelihoods" above, trained on realizations.
+- **To settle.** Memory, since a station's support is the volume: whether a
+  reading rides the inducing points alone (its covariance with `Z` and
+  nothing per point), and what experts mean when every expert sees every
+  station. And the data: a gravity survey with logged densities over the
+  same ground.
+- **Gate.** 2-D synthetic: a dense body, its gravity profile and three
+  holes; the joint model against the holes alone, scored on the body's
+  volume and position against the truth.
+- **Prior art** (abstracts read in a web survey, the papers to be read
+  before building): Reid et al., Bayesian joint inversions for the
+  exploration of earth resources (IJCAI 2013), gravity and drillholes on a
+  South Australian dataset; GeoBO (JOSS 2020, arXiv 2010.05386), GP kernels
+  jointly inverting magnetics and gravity into 3-D properties under
+  drillhole constraints.
+
+**M — Count likelihoods: Poisson and negative binomial, over a support**
+(filed 2026-12-18 from a feature survey; nothing built). No likelihood
+takes counts. The first use is fracture frequency: the count logged on an
+interval is a Poisson draw whose mean is the intensity integrated along it,
+and since 0.11.0 a support scores a row as the average of its points in
+data units -- the intensity `exp(f)` averaged over the interval, times its
+length, is the expected count. Grain counts (the grain items under
+"Compositions and censoring") are a second use; a log-Gaussian Cox process
+for point patterns (deposit occurrences, epicentres) is the same likelihood
+with the domain as one row's support.
+- **What it takes.** `Poisson` and `NegativeBinomial` on the samples path
+  (`_MONTE_CARLO`, the mean being nonlinear in the field over a support),
+  an exposure (the interval's length), `integrated_backward` reporting the
+  intensity, and `measurement_samples` drawing a count. A Cox process also
+  needs a quadrature grid over the domain as a support, which meets the
+  geophysics item's memory question.
+- **To settle.** Whether the exposure is a metadata column (`LENGTH`, which
+  every drillhole conversion carries) or the support's extent; what a
+  block's prediction reports (the intensity, or the block's expected
+  count). RQD is a share, not a count, and stays out.
+- **Gate.** Counts drawn from a known intensity along synthetic holes: the
+  intensity recovered between the holes, and coverage of held-out counts.
+- **Prior art** (abstracts only): Lloyd et al. (arXiv 1411.0254), variational
+  inference for GP-modulated Poisson processes on inducing points; John and
+  Hensman (arXiv 1804.01016), Cox processes with variational Fourier
+  features.
+
 **M — Categorical sharpness inversely proportional to class abundance**
 (requested 2026-11-14; nothing built or measured). `sharpness` is one
 integer today, multiplying every row's log-density alike
@@ -2188,6 +2250,33 @@ script trains, so it goes in the changelog, and the old settings should
 stay reachable: today `set_learning_rate` takes a rate only, so the
 outcome may also be an option for the decay and the optimizer.
 
+**M — Conditioning a trained model on new data without retraining it**
+(filed 2026-12-18 from a feature survey; nothing built). Grade control
+drills blast holes bench by bench, and each bench's assays should update
+the model for the benches below without a retrain. The pieces exist inside
+`cross_validate`: `_set_data` swaps rows in, the parameters are held,
+`_fresh_variational_state` and a short refit fit the variational state.
+What is missing is the public door and the realizations: a call that adds
+rows to a trained model, refits only what has to move, and updates a
+target's stored realizations -- by Matheron's update (`_update_parts`) where
+the likelihood is Gaussian, by predicting again elsewhere.
+- **To settle.** A warm refit or a fresh one (cross-validation measured the
+  warm start keeping a memory of the held-out rows; here no row is held
+  out, so warm may be right); new inducing points where the new data fall
+  outside the old ones' cover (a blast-hole pattern is far denser than the
+  exploration drilling); whether and when the parameters move again.
+- **Shared with** "Where to drill next" (section 3): both condition a
+  trained model on rows it has not seen, real assays here and assays read
+  off a realization there. Build the step once.
+- **Gate.** A synthetic 3-D deposit mined bench by bench: after each bench,
+  the updated model against one retrained from scratch on the same data --
+  scores on the next bench, and time.
+- **Prior art** (abstracts only): Wambeke and Benndorf (Math. Geosci. 2018),
+  ensemble Kalman filter reconciliation of grade control models; the
+  Tropicana pilot (TU Delft repository); Hamelijnck et al. (arXiv
+  2111.01732), spatio-temporal variational GPs filtering over spatial
+  inducing points.
+
 ---
 
 ## 3. Diagnostics and validation
@@ -2222,6 +2311,50 @@ solids turned into that column by the fraction each block sits inside.
 Read it after calibration: the ladder measured 0.86 coverage at nominal
 0.90 on Jura, and a relative error off overconfident intervals flatters the
 deposit by exactly that.
+
+**L — Where to drill next, by the value of the information** (filed
+2026-12-18 from a feature survey; nothing built). Nothing in the package
+says where the next hole should go, though what it needs is here: since
+0.12.2 a GP node at a certain input draws its realizations as functions,
+by Matheron's update on the inducing points' pseudo-observations
+(`_update_parts`), so a realization can in principle be conditioned on
+assays it has not seen without retraining. (A reader whose inducing points
+are uncertain keeps the whitened prior draw, and has no such update yet.)
+The pre-posterior loop, for one candidate hole: in realization s, read the
+hole's assays off realization s itself (with the
+measurement noise `predict_measurements` draws), update the realizations on
+them with the parameters held, and measure what the update changed in a
+quantity the user names -- the relative error of a production volume (the
+classification item's aggregates, just above), the tonnage over a cut-off,
+or how far a mesh-set shell moves. The expected reduction over the
+realizations is the hole's value; a batch is chosen greedily, each hole
+conditioned on those already chosen.
+- **Why it fits here.** The literature re-simulates every realization per
+  candidate; here an update is one solve per realization against the
+  inducing points, and the realizations already carry the field's
+  continuity (design rule 1).
+- **To settle.** Matheron's update on the latent (exact for a Gaussian
+  likelihood with the warping fixed; the conjugate trainer's closed form)
+  or a short refit of the variational state (any likelihood: the item
+  "Conditioning a trained model on new data" in section 2, the same step);
+  a categorical target, read through the likelihood's rule; candidate
+  holes as collar, dip, azimuth and length through `DrillholeData`'s
+  desurvey, so inclined holes come free; the cost per candidate, which
+  decides whether candidates can be a dense grid.
+- **Gate.** A synthetic deposit with a known truth, 2-D first: holes chosen
+  by the criterion against a regular infill of the same count, scored by
+  the error removed against the truth -- never against the model's own
+  expectation, which is what the criterion maximizes. Then Walker, thinned,
+  the exhaustive data as the truth.
+- **Prior art** (abstracts read in a web survey, the papers to be read
+  before building): Harding (University of Alberta MSc), value of
+  information for drillhole spacing; Dirkx and Dimitrakopoulos (Math.
+  Geosci. 2017), infill patterns as multi-armed bandits over conditional
+  simulations; a 2026 preprint on the value of drillhole information for
+  iron ore grades with GPs (arXiv 2605.23172); GeoBO (arXiv 2010.05386),
+  drill-core placement on a joint GP of geophysics and drillholes.
+- It gives the classification item a consumer: classifying and planning
+  read the same aggregate.
 
 ### Cross-validation and scores
 
