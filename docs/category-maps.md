@@ -115,12 +115,72 @@ rejected: it ties every save to a builder no one may improve.
 - The graph questions the builder asks: connectivity, chordality (maximum
   cardinality search), maximal cliques, clique separators, modules.
 - `category_map()`: a threshold branch wherever a modular partition with a
-  path quotient exists (most groups first, backtracking); otherwise a
-  simplex branch on the coarsest modular partition with a connected
-  quotient, with `min(2, groups - 1)` latents (two sufficed for every graph
-  the research tested but K5); where that quotient is not chordal, the least
-  abundant category that removes the hole is repeated, with a warning that
-  names it. Starting defaults, to be confirmed in stage 5.
+  path quotient exists (most groups first, backtracking). Until 0.12.3,
+  otherwise a simplex branch on the coarsest modular partition with a
+  connected quotient, two latents, the least abundant category repeated
+  where the quotient was not chordal. **Since 0.12.3 otherwise a box rule**
+  (research note "GP binning", section "Box rules", 2026-12-18): threshold
+  branches nested, a group allowed to label several intervals. Every
+  connected modular partition's quotient is searched by the note's dynamic
+  programme over subtree signatures (groups under a subtree, contacts
+  inside it, latents used), the repeat cap deepened from zero and the
+  latent budget from one, so the first rule found has the fewest repeats
+  and then the fewest latents; across partitions the same order, the least
+  abundant repeated category breaking ties. Contacts are exact and only
+  along faces, probabilities closed form, shares exact with no anchor, one
+  start. The search is exponential: on random graphs a seven-group
+  quotient cost up to 34 s of CPU with six latents allowed, 7 s within
+  three, so a branch is searched within **three latents**
+  (`_MAX_BRANCH_LATENTS`; within two, 3 of 30 graphs of six and seven kept
+  a repeat a third latent removed), and a quotient of more than eight
+  groups is a walk along every contact on one latent, as is a branch whose
+  search tries more than `_SEARCH_BUDGET` extensions (thirty million, about
+  5 s of CPU, a count so the map is the same everywhere): unbounded, half
+  of twelve random eight-group graphs ran past two minutes, one to 194 s;
+  bounded, two rules of 42 graphs of six to eight groups fell back to the
+  walk (six repeats where the search found two). The repeats and
+  latents found equal the note's coverage table (K1,3, C4, C5, spider and
+  house one repeat; K1,4 and K2,3 two; graphs with a tree none). The far
+  shares are one in N by default (`CategoryMapIndicator(shares="equal")`;
+  `"data"` for the declustered proportions, and what a save made before
+  opens with): on Assen's Run 9 the data's shares left the rare categories
+  thin regions that were never the most probable at their own samples.
+  A repeated category's share is split among its leaves by a trained
+  softmax (`train_split=True`, the default; the note's `GraphIndicator`
+  trains it the same way): the thresholds are read off the leaves' masses,
+  each category's proportion (`category_proportions`, a fixed parameter so
+  a save keeps it) times its leaves' weights (`leaf_split`, one logit per
+  leaf), so the far shares stay exact. Leaves of a category also held under
+  a simplex branch keep the equal split its target was set from.
+  **An event order** (`category_map(order=)`, oldest first) breaks the ties
+  the repeats and latents leave: among two-group lines and among box rules
+  with as many of each, the most pairs whose younger category's shallowest
+  interval sits no deeper than the older's, then the most where it sits
+  shallower (the first count alone ties a chain with the balanced tree
+  `(A | B) | (C | D)`, every category at depth two). A line is turned so its
+  youngest group comes last. On a complete graph the result is
+  `priority_map(order)`, the chain `((A | B) | C) | D` that is
+  `HierarchicalGaussianIndicator`'s rule with K - 1 latents (cut at zero,
+  the same ground wherever a later draw is positive, the first category
+  taking the ground that likelihood leaves to none). The order never buys
+  a nesting at the price of a repeat: a vein V inside layer A of a stack
+  A-B-C has the contacts of the line `C | B | A | V`, which the builder
+  takes over `(A | V) | A | B | C` (a repeat and a second latent), the
+  order or not. Inside one box-rule search the pair counts cannot be
+  carried, since they do not add up over subtrees, so the search weighs a
+  stand-in that does: each leaf's group's rank (its categories' places in
+  the order, centred on the middle) times the branches above it, after the
+  leaves and before the weight. Under one more branch every leaf sinks a
+  level, which adds the subtree's summed ranks -- carried beside the cost --
+  so the dynamic programme stays exact for the stand-in within a signature.
+  The rule the search finds without the order is scored by the pair counts
+  as well, so an order never makes the map follow it less. Measured on 40
+  random six-category graphs under five orders each, against the best of 40
+  relabelled plain builds: the plain search fell short on 8 of 200, a
+  group ranked by its youngest category (or by its ranks summed, uncentred)
+  on 12, centred on 5, centred with the plain rule kept on 2 -- those two
+  short on the second count only. Without an order the search is the old
+  one to the bit.
 - `compare(other)`: a table of counts per pair, each marked allowed or
   forbidden. The realized graph of a model is `from_points` on one
   realization of a grid with `max_distance` the grid step, or on the

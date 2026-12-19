@@ -1,4 +1,44 @@
 ## version 0.12.3
+* **`ContactGraph.category_map()` builds box rules.** Where a contact graph
+cannot be met by a line of threshold branches, the builder used to write a
+simplex branch: trained weights and offsets, a softmax relaxation with a
+trained sharpness, a repair, and a Dirichlet anchor holding the shares,
+which needed a random start and could leave a rare category a sliver of
+latent space. It now writes threshold branches only, a category repeated
+where the graph needs it, after the research note's box rules: contacts
+exact and only along faces, probabilities in closed form, shares exact with
+no anchor, nothing about the map trained. Among the rules it finds, the
+fewest repeated categories, then the fewest latents, within three latents
+to a branch; a branch of more than eight groups, or whose search runs past
+about five seconds (a count of the steps it tries, the same on every
+machine), is a walk along every contact on one latent. A map written by
+hand, and a saved model, keep whatever branches they hold.
+* **`CategoryMapIndicator(shares="equal")`**: far from the data every
+category takes one in N, by default; `shares="data"` is the declustered
+proportions, as before, and a model saved before opens with it. On Assen's
+Run 9 the data's shares left BIF and Shale never the most probable
+category at their own samples.
+* **`CategoryMapIndicator(train_split=True)`**: a category the map holds
+more than once shares its far share among its repetitions by trained
+weights, a softmax over its leaves, so the data can give one repetition a
+wide region and another a thin one; the category's total stays its share
+whatever the weights. Equal before, and in a model saved before.
+* **`contacts.priority_map(labels)`** writes the priority rule of
+`HierarchicalGaussianIndicator` as a category map: a chain of threshold
+branches, the highest-priority category alone at the root, every category
+touching every other through one latent fewer than that likelihood reads.
+Cut at zero it puts each realization's ground where the hierarchical rule
+does, and gives the lowest category the ground the hierarchical rule
+leaves to none (where every draw is negative); its probabilities sum to
+one. **`ContactGraph.category_map(order=)`** takes the categories oldest
+to youngest and, among rules with as many repeats and latents, takes the
+one whose nesting follows it -- a younger category nearer the root; on a
+complete graph that is `priority_map(order)`. Inside one box-rule search
+the order is weighed as the rule is built (a group's categories' places,
+centred, times its depth), and the rule found without it is scored too, so
+the map never follows the order less than the plain one; on 40 random
+six-category graphs under five orders each, two of the 200 maps fell short
+of the best of 40 relabelled builds, on the second count only.
 * **A subset of a rock type codes its measurements against its own
 categories.** Subsetting a container drops the categories its rows do not
 hold and recoded `predicted` to match, but left `measurements_a` and

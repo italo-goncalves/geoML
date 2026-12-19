@@ -794,8 +794,10 @@ def _conditioned_builds():
     for nugget in ({}, {"nugget": 0.1, "nugget_range": 1.0}):
         builds.append((lk.CensoredSimplex, (simplex,), nugget, {}))
     for spec in (_SIMPLEX_MAP, _THRESHOLD_MAP):
-        builds.append((lk.CategoryMapIndicator, (spec,), {},
-                       {"branch_kind": {spec["kind"]}}))
+        for split in (True, False):
+            builds.append((lk.CategoryMapIndicator, (spec,),
+                           {"train_split": split},
+                           {"branch_kind": {spec["kind"]}}))
     return builds
 
 

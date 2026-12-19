@@ -3205,6 +3205,14 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     conform to the geometry of the rocks below it.
 
     The priority is defined by the order of the labels in the data object, from lowest to highest.
+
+    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule normalized, through one latent fewer:
+    with its thresholds at zero it gives every category the ground this likelihood gives it wherever some later
+    category's draw is positive, and gives the first category the ground where every draw here is negative, which
+    this likelihood leaves to no category (a share 1/2^K of latent space at zero mean, K categories). Its
+    probabilities sum to one, where this likelihood scores each category's indicator separately. On the Thalanga
+    East section a chain of that kind, built from the complete contact graph, scored above this likelihood with
+    `bias=True` (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
     """
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
@@ -3715,15 +3723,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
 
     - a **threshold branch** cuts one latent into intervals, one per group,
       in order; its probabilities are exact, and its thresholds are set by
-      `initialize` from the declustered proportions, so that far from the
-      data each group takes its share;
+      `initialize` so that far from the data each group takes its share
+      (see `shares`);
     - a **simplex branch** maps its latents linearly onto one score per
       group, projects them onto the simplex (sparsemax) and repairs the
       result onto the compositions its contacts allow, so that the hard
       rule cannot cross between groups that do not touch. Its probabilities
       relax the hard rule by a softmax of trained sharpness, averaged over
       fixed scrambled Sobol points; a Dirichlet prior holds the groups'
-      shares of latent space to the proportions.
+      shares of latent space to their targets (see `shares`).
 
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
@@ -3754,6 +3762,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         and over all the latents for each category's predicted `mean`.
     n_far : int
         Sobol points for a simplex branch's shares of latent space.
+    shares : {"equal", "data"}
+        What each category takes far from the data: an equal share, one in
+        N, or its declustered proportion in the training data.
+    train_split : bool
+        Whether a category held more than once shares its far share among
+        its repetitions by trained weights (a softmax over its leaves),
+        rather than equally. The category's total stays its share whatever
+        the weights; repetitions under a simplex branch are always shared
+        equally.
 
     Notes
     -----
@@ -3780,10 +3797,20 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     _TAKES_SUPPORT = True
     _SUPPORT_MOMENTS = True
 
+    # equal shares by default since 0.12.3; a save made before then set the
+    # thresholds from the data's proportions
+    _CHANGED_DEFAULTS = {"shares": "data", "train_split": False}
+
     def __init__(self, category_map: dict, sharpness: int = 1,
                  anchor_strength: float = 1000.0, n_draws: int = 64,
-                 n_far: int = 4096):
+                 n_far: int = 4096, shares: str = "equal",
+                 train_split: bool = True):
         import geoml.data.contacts as _contacts
+
+        if shares not in ("equal", "data"):
+            raise ValueError(f"shares is 'equal' or 'data', got {shares!r}")
+        self.shares = shares
+        self.train_split = bool(train_split)
 
         _contacts.check_map(category_map)
         self.category_map = _copy.deepcopy(category_map)
@@ -3854,6 +3881,36 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                 _gpr.CompositionalParameter(_np.ones(distinct) / distinct,
                                             fixed=True))
 
+        # which leaves sit under which group of each branch, and which
+        # leaves' weights train: a repeated category's, unless one of its
+        # leaves sits under a simplex branch
+        self._leaf_groups = []
+        for number, info in enumerate(self._branches):
+            table = _np.zeros((len(self._leaves), info["n"]))
+            for leaf, (_, path) in enumerate(self._leaves):
+                for branch, g in path:
+                    if branch == number:
+                        table[leaf, g] = 1.0
+            self._leaf_groups.append(table)
+        held = [label for label, _ in self._leaves]
+        under_simplex = {label for label, path in self._leaves
+                         if any(self._branches[b]["kind"] == "simplex"
+                                for b, _ in path)}
+        self._free_leaves = _np.array(
+            [held.count(label) > 1 and label not in under_simplex
+             for label in held])
+        if self.train_split:
+            self._add_parameter(
+                "category_proportions",
+                _gpr.CompositionalParameter(
+                    _np.ones(len(self.labels)) / len(self.labels),
+                    fixed=True))
+            self._add_parameter(
+                "leaf_split",
+                _gpr.RealParameter(_np.zeros(len(self._leaves)),
+                                   _np.full(len(self._leaves), -20.0),
+                                   _np.full(len(self._leaves), 20.0)))
+
     # the sharpness of the soft rule the far-field shares are read through:
     # soft enough for a gradient, hard enough to be the rule's shares within
     # a hundredth (measured in the research note on 200 random rules)
@@ -3922,17 +3979,26 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     # proportions
     # ------------------------------------------------------------------
     def initialize(self, y, weights=None):
-        """Sets the thresholds from the proportions of the (declustered)
-        indicators: far from the data, with each latent N(0, 1), every
-        group takes its share. A category held more than once is shared
-        equally among its repetitions."""
+        """Sets the thresholds from the categories' shares -- equal, or the
+        proportions of the (declustered) indicators under `shares="data"`:
+        far from the data, with each latent N(0, 1), every group takes its
+        share. A category held more than once is shared equally among its
+        repetitions."""
         y = _np.asarray(y, dtype=float)
-        w = _np.ones(len(y)) if weights is None \
-            else _np.asarray(weights, dtype=float)
-        proportions = (w[:, None] * y).sum(axis=0) / max(w.sum(), 1e-300)
-        proportions = _np.clip(proportions, 1e-6, None)
-        proportions = proportions / proportions.sum()
+        if self.shares == "equal":
+            proportions = _np.ones(y.shape[1]) / y.shape[1]
+        else:
+            w = _np.ones(len(y)) if weights is None \
+                else _np.asarray(weights, dtype=float)
+            proportions = (w[:, None] * y).sum(axis=0) \
+                / max(w.sum(), 1e-300)
+            proportions = _np.clip(proportions, 1e-6, None)
+            proportions = proportions / proportions.sum()
         self.proportions = proportions
+        if self.train_split:
+            self.parameters["category_proportions"].set_value(proportions)
+            self.parameters["leaf_split"].set_value(
+                _np.zeros(len(self._leaves)))
         masses = self._group_masses(proportions)
         for number, info in enumerate(self._branches):
             shares = masses[number] / masses[number].sum()
@@ -3996,8 +4062,40 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     # ------------------------------------------------------------------
     # probabilities
     # ------------------------------------------------------------------
+    def _branch_shares(self, number):
+        """A threshold branch's groups' shares: fixed at `initialize`, or
+        under `train_split` the masses of the leaves under each group, every
+        category's mass its proportion shared among its leaves by their
+        weights."""
+        if not self.train_split:
+            return self.parameters[f"branch_{number}_shares"].get_value()
+        masses = _tf.linalg.matvec(
+            _tf.constant(self._leaf_groups[number]), self._leaf_masses(),
+            transpose_a=True)
+        return masses / _tf.reduce_sum(masses)
+
+    def _leaf_masses(self):
+        """Each leaf's share of latent space far from the data: its
+        category's proportion times the leaf's weight, a softmax of the
+        trained `leaf_split` over the category's free leaves (equal where a
+        leaf of the category sits under a simplex branch, whose target
+        holds the equal split)."""
+        index = {label: i for i, label in enumerate(self.labels)}
+        category = _np.array([index[label] for label, _ in self._leaves])
+        logits = _tf.where(_tf.constant(self._free_leaves),
+                           _tf.cast(self.parameters["leaf_split"]
+                                    .get_value(), _tf.float64),
+                           _tf.zeros(len(self._leaves), _tf.float64))
+        exp = _tf.exp(logits - _tf.reduce_max(logits))
+        total = _tf.math.unsorted_segment_sum(exp, category,
+                                              len(self.labels))
+        weight = exp / _tf.gather(total, category)
+        proportions = _tf.cast(self.parameters["category_proportions"]
+                               .get_value(), _tf.float64)
+        return _tf.gather(proportions, category) * weight
+
     def _thresholds(self, number):
-        shares = self.parameters[f"branch_{number}_shares"].get_value()
+        shares = self._branch_shares(number)
         cumulative = _tf.clip_by_value(_tf.cumsum(shares)[:-1],
                                        1e-12, 1.0 - 1e-12)
         return _tfd.Normal(_tf.constant(0.0, _tf.float64),
@@ -4666,7 +4764,10 @@ CategoryMapIndicator._catalogue = {
     "params": {"category_map": {"type": "json"},
                "anchor_strength": {"constraints": {"min": 0}},
                "n_draws": {"type": "int", "constraints": {"min": 1}},
-               "n_far": {"type": "int", "constraints": {"min": 1}}}}
+               "n_far": {"type": "int", "constraints": {"min": 1}},
+               "shares": {"type": "enum",
+                          "constraints": {"choices": ["equal", "data"]}},
+               "train_split": {"type": "bool"}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
     "accepts": ["ordered_rock_type"],
@@ -4710,7 +4811,11 @@ for _class, _trained in (
         (CategoryMapIndicator, [
             {"name": f"branch_{{i}}_{name}", "start": None,
              "exists_when": {"branch_kind": "simplex"}}
-            for name in ("weights", "offsets", "log_sharpness")]),
+            for name in ("weights", "offsets", "log_sharpness")] + [
+            # one logit per leaf, in the map's depth-first order; a leaf of
+            # a category held once has nothing to share and stays put
+            {"name": "leaf_split", "start": None,
+             "exists_when": {"argument": "train_split", "equals": True}}]),
         (OrderedGaussianIndicator, [
             {"name": "thresholds",
              "exists_when": {"argument": "levels", "at_least": 2}}])):

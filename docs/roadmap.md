@@ -1858,6 +1858,45 @@ honest. Focal loss was considered and rejected: it is not a proper scoring
 rule, and the probabilities would stop meaning anything. Try `τ` at 0.5
 and 1.
 
+**M — Whether box rules predict better held out** (filed 2026-12-18 with
+the box-rule builder, 0.12.3). The builder now writes box rules: a category
+the graph needs twice takes two intervals, its share split between them by
+a trained softmax (`train_split`, the default), and under
+`shares="equal"` every category takes one in N far from the data.
+On Assen's Run 9 rock branch (six categories; rule `Limestone | Calcitic
+Hematite | Hematite | (BIF | Diabase | Calcitic Hematite | Shale)`, one
+repeat, two latents; one seed, 50 epochs of `train_by_expert`, the
+scratchpad scripts `run9_maps.py`/`run9_cv.py`) against the simplex maps:
+
+| map | in-sample acc. / log | held-out acc. / log / Brier |
+|---|---|---|
+| trained simplex (Run 9's) | 0.763 / -0.615 | 0.493 / -1.435 / 0.676 |
+| fixed simplex, 1/6 each | 0.888 / -0.590 | 0.489 / -1.516 / 0.725 |
+| fixed simplex, data shares | 0.742 / -0.692 | 0.425 / -1.634 / 0.744 |
+| box rule, 1/6 each, equal split | 0.786 / -0.872 | 0.382 / -1.507 / 0.740 |
+| box rule, 1/6 each, trained split | 0.805 / -0.873 | 0.393 / -1.506 / 0.741 |
+
+Held out by hole (five folds over 13 holes, 807 samples pooled) no map
+predicts Limestone or Shale; the box rule all but never calls Calcitic
+Hematite (27.6% of the data; recall 0.00 equal, 0.04 trained), whose 1/6
+is cut into two bands, and calls Diabase at 31-40% against 11%. In-sample
+it finds BIF, Limestone and Shale (recall 0.92, 1.00, 0.96 trained) but
+Calcitic Hematite falls to 0.40-0.46. Training the split moved little.
+Open: whether the rule should repeat a rarer category where the graph
+allows (the builder repeats Calcitic Hematite whatever the proportions:
+no rule of one repeat and two latents avoids it); a share for a repeated
+category larger than one in N, its copies each taking one in N; more
+seeds and the full network with assays before any conclusion about the
+box rule held out, where 13 holes leave the rare categories in one or
+two folds; and whether the builder should prefer more latents among rules
+with as many repeats, where it takes the fewest: the research pilot fitted
+the star with two latents far better than with one (lpd -0.244 against
+-0.406; the note's step-5 smoke subsection), one section, one start. The
+event order (`category_map(order=)`) only breaks ties, so it cannot nest a
+vein whose contacts a line already meets (V-A-B-C is the line `C | B | A |
+V`, not `(A | V) | A | B | C`); an order that outranks the line would be a
+choice to make there too.
+
 ### Compositions and censoring
 
 **M — The latent score of a compositional warping counts the direction
