@@ -2797,7 +2797,8 @@ class Bernoulli(_Likelihood):
 
         return lik * self.sharpness
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         vals = _tf.expand_dims(_ROOTS_64, axis=0)
         vals = _tf.sqrt(2 * var) * vals + mu  # [n_data, n_vals]
         w = _tf.expand_dims(_WEIGHTS_64, axis=0)
@@ -2812,12 +2813,14 @@ class Bernoulli(_Likelihood):
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
+        unexplained = _aggregate(_unexplained(var, explained_var, supported),
+                                 n_splits)
         var = _aggregate(var, n_splits)
         explained_var = _aggregate(explained_var, n_splits)
 
         entropy = (- prob * _tf.math.log(prob)
                    - (1 - prob) * _tf.math.log(1 - prob)) / _np.log(2)
-        uncertainty = _tf.sqrt(_tf.squeeze(var) * entropy)
+        uncertainty = _tf.sqrt(_tf.squeeze(unexplained) * entropy)
 
         prob_sims = distribution.cdf(sims)
         prob_sims = _aggregate(prob_sims, n_splits)
@@ -2875,7 +2878,8 @@ class BernoulliMaximumMargin(_Likelihood):
 
         return lik
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         vals = _tf.expand_dims(_ROOTS_64, axis=0)
         vals = _tf.sqrt(2 * var) * vals + mu  # [n_data, n_vals]
         w = _tf.expand_dims(_WEIGHTS_64, axis=0)
@@ -2885,11 +2889,14 @@ class BernoulliMaximumMargin(_Likelihood):
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
+        unexplained = _aggregate(_unexplained(var, explained_var, supported),
+                                 n_splits)
         var = _aggregate(var, n_splits)
+        explained_var = _aggregate(explained_var, n_splits)
 
         entropy = (- prob * _tf.math.log(prob)
                    - (1 - prob) * _tf.math.log(1 - prob)) / _np.log(2)
-        uncertainty = _tf.sqrt(_tf.squeeze(var) * entropy)
+        uncertainty = _tf.sqrt(_tf.squeeze(unexplained) * entropy)
 
         prob_sims = self.cdf(sims)
         prob_sims = _aggregate(prob_sims, n_splits)
@@ -2916,6 +2923,24 @@ class BernoulliMaximumMargin(_Likelihood):
             1 / (1 + _tf.exp(- c_rate * (x + _tf.sign(x))))
         )
         return prob
+
+
+def _unexplained(var, explained_var, supported):
+    """The share of each latent's prior variance the data leave unexplained,
+    which a categorical's `uncertainty` weighs its entropy by.
+
+    A latent GP's prior variance is one at a point, so there the share is
+    `var` itself -- under an uncertain input `var + explained_var` is one
+    plus the spread of the mean over the input, which is uncertainty and
+    stays in. At a support point the prior is the variance of its
+    sub-block's mean (`docs/support.md`, D6), below one and the lower the
+    larger the block, and the network splits it exactly into `var` and
+    `explained_var`, so the share is their ratio: without it a coarse block
+    in unsampled ground read less uncertain than a fine one.
+    """
+    if not supported:
+        return var
+    return var / _tf.maximum(var + explained_var, 1e-300)
 
 
 class _CategoricalLikelihood(_Likelihood):
@@ -3132,7 +3157,8 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
 
         return log_density * self.sharpness
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu, sims = self._shifted(mu), self._shifted(sims)
         # n_cat = _tf.shape(mu)[1]
         # n_data = _tf.shape(mu)[0]
@@ -3151,8 +3177,9 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
         # prob = _tf.nn.softmax(log_prob_positive, axis=1)
         prob = _tf.nn.softmax(log_prob_final, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
@@ -3297,7 +3324,8 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
             later = _tf.minimum(later, -draws[k])
         return _tf.stack(fields, axis=1)
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu, sims = self._shifted(mu), self._shifted(sims)
         # n_data = _tf.shape(mu)[0]
         # mu = _tf.concat([
@@ -3357,8 +3385,9 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
 
         prob = _tf.nn.softmax(log_prob_final, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
@@ -3523,7 +3552,8 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         upper = _tf.concat([bounds, infinite], axis=0)[None, :, None]
         return _tf.minimum(sims - lower, upper - sims)
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu = mu + (self.levels - 1) / 2
         # var = var * self.levels ** 2
         # explained_var = explained_var * self.levels ** 2
@@ -3543,8 +3573,9 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
             prob.append(dist.survival_function(self.levels - 1))
         prob = _tf.concat(prob, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
 
@@ -4119,14 +4150,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         """(n, categories): each category's latent variance, the mean of
         the variances of the latents its leaves read along their paths.
 
-        Each latent is a GP of prior variance one, so this is the share of
-        the prior variance the data leave unexplained where the category
-        would be decided, the quantity the other categorical likelihoods
-        weigh the entropy by. Read off the moments, not the realizations,
-        whose sample variance changes from one location to the next with
-        the draws. Held to [0, 1], so a latent made wider than its prior
-        cannot push `uncertainty` past one. Reported as the category's
-        `variance` too."""
+        Each latent is a GP of prior variance one at a point, so this is
+        the share of the prior variance the data leave unexplained where the
+        category would be decided; on a support the `uncertainty` is handed
+        the shares themselves (`_unexplained`), as the other categorical
+        likelihoods weigh the entropy by. Read off the moments, not the
+        realizations, whose sample variance changes from one location to
+        the next with the draws. Held to [0, 1], so a latent made wider
+        than its prior cannot push `uncertainty` past one. Reported as the
+        category's `variance` too."""
         columns = []
         for info in self._branches:
             width = info["latents"] if info["kind"] == "simplex" else 1
@@ -4143,7 +4175,7 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     _fractions = False
 
     def _shares(self, prob, draws, var, explained_var, n_splits, cutoffs,
-                dominance):
+                dominance, supported=False):
         """What a mass fraction stores: each category's share of a location
         -- one category at a point, its sub-blocks' or support points'
         share on a support -- in every realization, the probabilities'
@@ -4164,8 +4196,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                    _tf.shape(shares)[:2],
                    _tf.constant(_np.nan, prob.dtype)),
                "uncertainty": _aggregate(self.entropy_and_indicators(
-                   prob, self._category_variance(var), explained_var)[1],
-                   n_splits)}
+                   prob, self._category_variance(
+                       _unexplained(var, explained_var, supported)),
+                   explained_var)[1], n_splits)}
         if cutoffs is not None:
             out["proportions"] = _proportions(values, cutoffs,
                                               n_splits=n_splits)
@@ -4176,19 +4209,21 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return out
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
-                cutoffs=None, dominance=None, **kwargs):
+                cutoffs=None, dominance=None, supported=False, **kwargs):
         prob = _tf.exp(self._category_log_probabilities(mu, var))
         prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
         draws = self._category_draws(sims)
         if self._fractions:
             return self._shares(prob, draws, var, explained_var, n_splits,
-                                cutoffs, dominance)
+                                cutoffs, dominance, supported)
         # one mean and one variance per category, off the moments, as the
         # other categorical likelihoods report theirs and weigh the entropy
         # by
         category_var = self._category_variance(var)
-        indicators = self._resolve(prob, category_var,
-                                   explained_var, n_splits, draws)
+        indicators = self._resolve(
+            prob, self._category_variance(
+                _unexplained(var, explained_var, supported)),
+            explained_var, n_splits, draws)
         output = {"mean": _aggregate(self._category_mean(mu, var), n_splits),
                   "variance": _aggregate(category_var, n_splits),
                   "probability": _aggregate(prob, n_splits),
