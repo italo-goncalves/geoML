@@ -2327,6 +2327,83 @@ With them go the older candidates this item carried: importance-sampling
 leave-out on blocks, the EP-style cavity, and the closed-form leaf under a
 frozen interior (E2's verdict stands).
 
+*Ranked by difficulty, 2026-12-18* (a review of 0.12.2, master 4e057e9,
+against the spatial cross-validation research project, `report/cv_plan.pdf`
+there). The improvements still open, easiest first. The project's numbers are
+on one synthetic 2-D section (16 drill holes of 12 samples, leave-one-hole-out,
+error in reference posterior sd) and **were all measured on 0.8.0**. Since
+0.9.14 the leaf's moments are different and the objective of a deep network is
+no longer smooth, so none of them has been rerun on the current code.
+
+1. **S — A distance that can be differentiated twice.** `covariance_matrix`
+   takes a plain `sqrt` of the scaled squared distance
+   (`latent/network.py`, the expected-kernel branch), so every autodiff
+   Hessian is NaN at zero distance. A double-`where` square root gives the
+   same values and finite Hessians (the project's `bncv_prototype.py`
+   monkeypatches it). This is a prerequisite for 8 and 9.
+2. **S — Closed-form `Laplace` expectation**, the sub-item of *Experts as
+   blocks of one GP, conditioned in sequence*. The 64-node quadrature's
+   second derivative in the mean is zero between nodes, which stalls every
+   second-order method. That makes it a prerequisite for 9 too, beyond the
+   accuracy that item argues for.
+3. **S — Say whether each fold converged.** Report the final gradient norm or
+   the bound's last change per fold in the score table, and stop on it
+   ((5) above). The 200-iteration default was checked only on Walker V (E1).
+   Too few iterations read as pessimism, and today nothing in the table says
+   when that happened.
+4. **S — A `seed` argument.** `_fresh_variational_state` draws from the
+   package RNG, so two runs disagree unless `geoml.set_seed` is called between
+   them (the trap the design record names). Taking the seed in the driver
+   makes a run reproducible on its own.
+5. **S–M — Categorical and ordered scores**, the two items below.
+6. **M — Engineering speed-ups**: score a subset of the folds, hoist the
+   fixed root, and run all folds in one traced loop ((2), (8), (9) above).
+   Nothing measured. A subset of folds trades the score's variance for time.
+7. **M — An honest tier**: hyperparameters and warping refitted per fold
+   from a model factory the user passes, the reference E1 and E2 built by
+   hand (*What was deliberately not built* in `docs/cross-validation.md`).
+   The project measured what freezing costs against it: 0.14--0.32 nats of
+   optimism per drill hole for a VGP, against 0.2--1.8 for the error of
+   exact cross-validation itself.
+8. **M — The ridge solve for Gaussian leaves**, the shelved arm above:
+   within 0.2% of the converged refit with one expert, 2--4 s against
+   83--305 s. It covers Gaussian leaves on a single layer only.
+9. **M–L — One block-Newton step on the variational state**, which takes
+   8 to any likelihood: the likelihood's curvature in the mean becomes the
+   site weights ((4) above). The rock-type likelihood takes the second
+   derivative in the mean, not `-2 dl/dvar`. Measured by the project on a
+   single-layer VGP with hyperparameters fixed:
+   - Gaussian: one Gauss--Newton step, 0.038 sd and 0.09 nats per hole from
+     the converged refit at 0.009 s a fold; two steps, 0.002 sd.
+   - Student-t: one exact trust-region step, 0.013 sd at 0.23 s.
+   - Laplace, closed form: one exact trust-region step, 0.091 sd at 0.13 s.
+   - A converged refit cost 0.6--1.4 s a fold.
+
+   This is the one candidate so far that could meet the requirement above
+   for every likelihood on a single layer. Gate: rerun on the current code,
+   then Jura's held-out set (CRPS, coverage of a conformal cut from the
+   PITs) against a refit run to convergence.
+10. **L–XL — Deep networks: SR1 iterations from the downdated Gauss--Newton
+    matrix, with an exact Newton step for folds that fail a gradient test.**
+    On the project's contact field, with the correlated-uncertainty leaf, it
+    reproduced the refit to 0.001 sd at 5 s against 27 s. It works only
+    where the deep model is stable, and it needs a smooth objective first.
+    The project's `report/kq_closure.pdf` leaves that choice open:
+    - Hg, the node-free form with a Gaussian hinge. It is not a bound.
+    - Xe, the exact bound with a closed-form spread. It narrows the hidden
+      layer and overfits when trained to convergence.
+
+    One step or a few local steps did not work: they missed the refit by 5
+    to 13 sd. Neither did fixing the hidden layer, which reproduces the
+    in-sample score.
+
+**The scores are not a ranking for deep networks.** On the project's folded
+field both leave-one-hole-out and kNNDM folds ranked the deep GPs in the
+reverse of their scores on 200 new drill holes, off by up to 8 and 19 nats a
+hole. Both were accurate for the VGP. On the non-periodic contact field both
+ranked correctly. Whatever 9 and 10 make cheaper should say so where it
+reports.
+
 **S–M — Categorical scores in `cross_validate`** (suggested 2026-09-11).
 The driver's score table holds continuous variables only: a categorical
 one is predicted into the out-of-fold container like the rest and then
