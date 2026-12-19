@@ -2899,6 +2899,10 @@ class VGPNetwork(_GPModel):
                 extra = {} if jitter is None else {"jitter": jitter}
                 if smooth_sim is not None and own is not None:
                     extra = {"smooth": smooth_sim, "own": own}
+                # a support point's prior variance is its sub-block mean's,
+                # which a categorical's `uncertainty` is a share of
+                if support is not None:
+                    extra["supported"] = True
                 output.append(
                     lik.predict(
                         mu, var, sim, exp_var,
@@ -4556,6 +4560,11 @@ class VGPNetwork(_GPModel):
                                       check_measurements=check_measurements,
                                       grouped=bool(slots))
                     report(done + 1)
+                if not groups:
+                    # no location to visit: the target is left as a plain
+                    # prediction of none leaves it, its variables allocated
+                    self._predict(newdata, n_sim, include_noise, mask,
+                                  check_measurements=check_measurements)
         finally:
             self.__dict__.pop("_grouped_batch", None)
         single = len(sizes) == 1
@@ -4602,8 +4611,10 @@ class VGPNetwork(_GPModel):
             if exact is not None:
                 # the locations' own weights, exactly: no carrying from the
                 # data, and an expert of zero weight is never needed
+                # the width stated: with no location the table is empty,
+                # and NumPy cannot infer a free axis of an empty array
                 weights = exact[:, start:start + count].reshape(
-                    [len(locations), rows_per, -1])
+                    [len(locations), rows_per, count])
             else:
                 tree = self._data_tree(root)
                 targets = self._transformed(newdata, locations, root=root,
@@ -4622,7 +4633,7 @@ class VGPNetwork(_GPModel):
                     weights[part] = _np.einsum(
                         "rn,rnj->rj", inverse, own[nearest]) \
                         / inverse.sum(axis=1, keepdims=True)
-                weights = weights.reshape([len(locations), rows_per, -1])
+                weights = weights.reshape([len(locations), rows_per, count])
             home_sets = [sets[r] for sets in home[start:start + count]]
             # in slots, as many as training's largest active set, so that
             # prediction holds what training held, or as many as asked for;

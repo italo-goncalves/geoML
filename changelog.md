@@ -1,3 +1,88 @@
+## version 0.12.3
+* **`ContactGraph.category_map()` builds box rules.** Where a contact graph
+cannot be met by a line of threshold branches, the builder used to write a
+simplex branch: trained weights and offsets, a softmax relaxation with a
+trained sharpness, a repair, and a Dirichlet anchor holding the shares,
+which needed a random start and could leave a rare category a sliver of
+latent space. It now writes threshold branches only, a category repeated
+where the graph needs it, after the research note's box rules: contacts
+exact and only along faces, probabilities in closed form, shares exact with
+no anchor, nothing about the map trained. Among the rules it finds, the
+fewest repeated categories, then the fewest latents, within three latents
+to a branch; a branch of more than eight groups, or whose search runs past
+about five seconds (a count of the steps it tries, the same on every
+machine), is a walk along every contact on one latent. A map written by
+hand, and a saved model, keep whatever branches they hold.
+* **`CategoryMapIndicator(shares="equal")`**: far from the data every
+category takes one in N, by default; `shares="data"` is the declustered
+proportions, as before, and a model saved before opens with it. On Assen's
+Run 9 the data's shares left BIF and Shale never the most probable
+category at their own samples.
+* **`CategoryMapIndicator(train_split=True)`**: a category the map holds
+more than once shares its far share among its repetitions by trained
+weights, a softmax over its leaves, so the data can give one repetition a
+wide region and another a thin one; the category's total stays its share
+whatever the weights. Equal before, and in a model saved before.
+* **`contacts.priority_map(labels)`** writes the priority rule of
+`HierarchicalGaussianIndicator` as a category map: a chain of threshold
+branches, the highest-priority category alone at the root, every category
+touching every other through one latent fewer than that likelihood reads.
+Cut at zero it puts each realization's ground where the hierarchical rule
+does, and gives the lowest category the ground the hierarchical rule
+leaves to none (where every draw is negative); its probabilities sum to
+one. **`ContactGraph.category_map(order=)`** takes the categories oldest
+to youngest and, among rules with as many repeats and latents, takes the
+one whose nesting follows it -- a younger category nearer the root; on a
+complete graph that is `priority_map(order)`. Inside one box-rule search
+the order is weighed as the rule is built (a group's categories' places,
+centred, times its depth), and the rule found without it is scored too, so
+the map never follows the order less than the plain one; on 40 random
+six-category graphs under five orders each, two of the 200 maps fell short
+of the best of 40 relabelled builds, on the second count only.
+* **A subset of a rock type codes its measurements against its own
+categories.** Subsetting a container drops the categories its rows do not
+hold and recoded `predicted` to match, but left `measurements_a` and
+`measurements_b` holding the parent's codes: a held-out hole came back
+with the categories `[BIF, Hematite, Calcitic Hematite, Shale]` and codes
+up to 5, so anything reading the codes against the variable's `labels`
+named the wrong rock. Both columns are now recoded with the slice's
+categories first, then whatever they hold outside the parent's labels
+(`_recode_measurements`), as a newly built variable lays them out. The
+decoded values never changed, and neither did training, which reads the
+categories' indicators.
+* **A prediction by expert of no location predicts nothing.** Under fixed
+expert weights on a network that groups locations by their experts,
+`predict(where=)` naming no row -- and `predict_by_expert`, `predict_node`
+and `measurement_batches` by expert likewise -- raised `ValueError: cannot
+reshape array of size 0` in `_expert_groups`, which shaped the empty
+weight table with a free axis NumPy cannot infer. The width is stated
+now, and an empty prediction leaves the target as the plain path does.
+Predicting far from every expert was never at fault: the nearest expert
+takes the whole weight there and the prior comes back, a test now holds.
+* **A categorical's `uncertainty` no longer falls with the block's size.**
+Every categorical likelihood reports `sqrt(sum_k p_k s_k * entropy)`, with
+`s_k` the share of the latent's prior variance the data leave unexplained.
+At a point that prior is one and `s_k` is the latent variance, as before.
+On a support it is the variance of the sub-block's mean (`docs/support.md`,
+D6) -- below one, the lower the larger the block -- and the likelihood was
+reading the bare variance as the share, so far from the data a coarse block
+read less uncertain than a fine one, and the coarse blocks a refinement
+leaves in unsampled ground read lower than ground halfway out (Assen: 0.78
+for a 20 m block against 0.89 for a 2.5 m one). On a support the share is
+now `var / (var + explained)`, which the network splits the support point's
+prior into exactly; the model tells the likelihood its rows are support
+points (`supported=`). All six categorical likelihoods (`Bernoulli`,
+`BernoulliMaximumMargin`, `CategoricalGaussianIndicator`,
+`HierarchicalGaussianIndicator`, `OrderedGaussianIndicator`,
+`CategoryMapIndicator`); `variance` is stored as it was, and nothing at a
+point moves. Predicted again, the Assen Block Set reads 0.888-0.898 beyond
+60 m at every size, its entropy and variance unchanged to the bit. Block
+models need predicting again. Gate in `test_support_uncertainty.py`; the
+Assen measurement in `docs/benchmarks/rock_uncertainty_distance.py`.
+* `BernoulliMaximumMargin` predicts into a block model: it reduced every
+column over a block's sub-blocks but the explained variance, and the
+weights it divides by it raised a shape error on any support.
+
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since
 0.11.0 a block's realization drew what the inducing points leave

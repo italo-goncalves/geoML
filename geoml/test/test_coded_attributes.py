@@ -194,8 +194,69 @@ def test_slicing_drops_the_categories_that_are_gone():
     # the code that meant granite was 1 in the parent and is 0 here
     assert np.array_equal(np.asarray(sliced.predicted.values), [0, 0, 0])
     assert np.array_equal(sliced.predicted.to_numpy(), ["granite"] * 3)
-    # a measurement column keeps its own dictionary, which is harmless
-    assert sliced.measurements_a.labels == ["basalt", "granite"]
+    # the measurement columns are recoded the same way, so a class has one
+    # code in every column of the slice as it has in the parent
+    assert sliced.measurements_a.labels == ["granite"]
+    assert np.array_equal(np.asarray(sliced.measurements_a.values),
+                          [0, 0, 0])
+
+
+def _four_rocks():
+    """Four categories, both measurement columns differing, and one value
+    the variable has no label for."""
+    point = geoml.data.PointData(
+        pd.DataFrame({"c0": np.arange(8.0), "c1": np.arange(8.0)}),
+        ["c0", "c1"])
+    point.add_rock_type_variable(
+        "rock", labels=["bif", "hematite", "shale", "diabase"],
+        measurements_a=np.array(["bif", "hematite", "shale", "diabase",
+                                 "diabase", "hematite", "bif", "shale"]),
+        measurements_b=np.array(["hematite", "hematite", "diabase", "diabase",
+                                 "gneiss", "bif", "bif", "shale"]))
+    return point
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_slice_codes_its_measurements_against_its_own_labels(
+        tmp_path, opened):
+    """A slice drops the categories it does not hold, so codes copied from
+    the parent index the wrong list: a held-out hole came back with labels
+    [BIF, Hematite, Calcitic Hematite, Shale] and codes {0, 1, 2, 5}."""
+    point = _four_rocks()
+    if opened:
+        path = str(tmp_path / "rock.zarr")
+        point.to_zarr(path)
+        point = geoml.data.PointData.open(path, mode="r")
+    full = point.variables["rock"]
+    keep = np.array([0, 1, 3, 4, 6])    # bif, hematite and diabase measured
+    sliced = point[keep].variables["rock"]
+
+    assert list(sliced.labels) == ["bif", "hematite", "diabase"]
+    for column in ("measurements_a", "measurements_b"):
+        mine, theirs = getattr(sliced, column), getattr(full, column)
+        assert np.array_equal(mine.to_numpy(), theirs.to_numpy()[keep])
+        codes = np.asarray(mine.values).astype(int)
+        # the variable's categories first, in its order, then the rest
+        assert list(mine.labels[:3]) == list(sliced.labels)
+        decoded = np.asarray(list(mine.labels) + [""], dtype=object)[codes]
+        assert np.array_equal(decoded, theirs.to_numpy()[keep])
+        inside = codes < len(sliced.labels)
+        assert np.array_equal(
+            np.asarray(sliced.labels, dtype=object)[codes[inside]],
+            theirs.to_numpy()[keep][inside])
+    # the value outside the labels is kept, after them
+    assert sliced.measurements_b.labels == \
+        ["bif", "hematite", "diabase", "gneiss"]
+    # the parent is untouched
+    assert full.measurements_a.labels == \
+        ["bif", "hematite", "shale", "diabase"]
+    # the categories' indicators agree with the recoded measurements
+    for label in sliced.labels:
+        a = (sliced.measurements_a.to_numpy() == label).astype(float)
+        b = (sliced.measurements_b.to_numpy() == label).astype(float)
+        assert np.allclose(
+            np.asarray(sliced.components[label].indicator.values,
+                       dtype=float), 0.5 * (a + b))
 
 
 def test_slicing_an_unmeasured_variable_keeps_its_categories():

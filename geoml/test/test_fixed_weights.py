@@ -374,3 +374,55 @@ def test_measurements_and_nodes_by_expert_are_the_plain_ones():
                                a.values("n/0/latent_mean"), rtol=1e-9,
                                atol=1e-12)
     np.testing.assert_allclose(sims(b), sims(a), rtol=1e-8, atol=1e-10)
+
+
+def test_far_from_every_expert_a_prediction_is_the_prior():
+    # under fixed weights the nearest expert takes the whole weight where
+    # every coverage has underflowed, so a location kilometres away is
+    # predicted by that expert alone, from its prior
+    model, data = _model(deep=True, n_experts=2, expert_weights="coverage")
+    model.train_full(5)
+    far = np.array([[3000.0, 50.0], [3000.0, 3000.0], [-3000.0, 20.0],
+                    [50.0, -2500.0], [40.0, 60.0]])
+    whole = geoml.data.PointData.from_array(far, ["X", "Y"])
+    parts = geoml.data.PointData.from_array(far, ["X", "Y"])
+    model.predict(whole, n_sim=4)
+    model.options.prediction_batch_size = 2
+    model.predict(parts, n_sim=4)
+    for column in ("prediction", "latent_mean", "latent_variance"):
+        values = np.asarray(whole.values("v/" + column))
+        assert np.all(np.isfinite(values))
+        np.testing.assert_allclose(np.asarray(parts.values("v/" + column)),
+                                   values, rtol=1e-9, atol=1e-12)
+    # the far locations are the prior's: no mean, the prior's variance
+    mean = np.asarray(whole.values("v/latent_mean"))[:4]
+    variance = np.asarray(whole.values("v/latent_variance"))[:4]
+    np.testing.assert_allclose(mean, 0.0, atol=1e-6)
+    np.testing.assert_allclose(variance, variance[0], rtol=1e-6)
+    assert np.all(np.isfinite(np.asarray(whole.get("v").simulations[:, :])))
+
+
+def test_a_prediction_by_expert_of_no_location_predicts_nothing():
+    # `_expert_groups` reshaped an empty weight table with a free axis,
+    # which NumPy cannot infer: `cannot reshape array of size 0`
+    model, data = _model(deep=True, n_experts=2, expert_weights="coverage")
+    model.train_full(5)
+    none = np.zeros(_grid(11).n_data, dtype=bool)
+    grouped, plain = _grid(11), _grid(11)
+    model.predict(grouped, n_sim=3, where=none)
+    model._predict(plain, 3, True, none)
+    assert grouped.unpredicted().all()
+    np.testing.assert_array_equal(grouped.values("v/prediction"),
+                                  plain.values("v/prediction"))
+    info = model.predict_by_expert(_grid(11), n_sim=3, where=none)
+    assert info["subsets"] == [] and info["sizes"] == []
+    node = model.leaves[0].parent.parents[1]
+    target = _grid(11)
+    model.predict_node(node, target, n_sim=3, name="n", where=none,
+                       by_expert=True)
+    assert np.all(np.isnan(target.values("n/0/latent_mean")))
+    held = data[np.arange(20)]
+    batches = list(model.measurement_batches(
+        held, n_sim=3, n_nodes=2, where=np.zeros(20, dtype=bool),
+        by_expert=True))
+    assert batches == []

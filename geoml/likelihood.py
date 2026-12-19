@@ -2797,7 +2797,8 @@ class Bernoulli(_Likelihood):
 
         return lik * self.sharpness
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         vals = _tf.expand_dims(_ROOTS_64, axis=0)
         vals = _tf.sqrt(2 * var) * vals + mu  # [n_data, n_vals]
         w = _tf.expand_dims(_WEIGHTS_64, axis=0)
@@ -2812,12 +2813,14 @@ class Bernoulli(_Likelihood):
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
+        unexplained = _aggregate(_unexplained(var, explained_var, supported),
+                                 n_splits)
         var = _aggregate(var, n_splits)
         explained_var = _aggregate(explained_var, n_splits)
 
         entropy = (- prob * _tf.math.log(prob)
                    - (1 - prob) * _tf.math.log(1 - prob)) / _np.log(2)
-        uncertainty = _tf.sqrt(_tf.squeeze(var) * entropy)
+        uncertainty = _tf.sqrt(_tf.squeeze(unexplained) * entropy)
 
         prob_sims = distribution.cdf(sims)
         prob_sims = _aggregate(prob_sims, n_splits)
@@ -2875,7 +2878,8 @@ class BernoulliMaximumMargin(_Likelihood):
 
         return lik
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         vals = _tf.expand_dims(_ROOTS_64, axis=0)
         vals = _tf.sqrt(2 * var) * vals + mu  # [n_data, n_vals]
         w = _tf.expand_dims(_WEIGHTS_64, axis=0)
@@ -2885,11 +2889,14 @@ class BernoulliMaximumMargin(_Likelihood):
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
+        unexplained = _aggregate(_unexplained(var, explained_var, supported),
+                                 n_splits)
         var = _aggregate(var, n_splits)
+        explained_var = _aggregate(explained_var, n_splits)
 
         entropy = (- prob * _tf.math.log(prob)
                    - (1 - prob) * _tf.math.log(1 - prob)) / _np.log(2)
-        uncertainty = _tf.sqrt(_tf.squeeze(var) * entropy)
+        uncertainty = _tf.sqrt(_tf.squeeze(unexplained) * entropy)
 
         prob_sims = self.cdf(sims)
         prob_sims = _aggregate(prob_sims, n_splits)
@@ -2916,6 +2923,24 @@ class BernoulliMaximumMargin(_Likelihood):
             1 / (1 + _tf.exp(- c_rate * (x + _tf.sign(x))))
         )
         return prob
+
+
+def _unexplained(var, explained_var, supported):
+    """The share of each latent's prior variance the data leave unexplained,
+    which a categorical's `uncertainty` weighs its entropy by.
+
+    A latent GP's prior variance is one at a point, so there the share is
+    `var` itself -- under an uncertain input `var + explained_var` is one
+    plus the spread of the mean over the input, which is uncertainty and
+    stays in. At a support point the prior is the variance of its
+    sub-block's mean (`docs/support.md`, D6), below one and the lower the
+    larger the block, and the network splits it exactly into `var` and
+    `explained_var`, so the share is their ratio: without it a coarse block
+    in unsampled ground read less uncertain than a fine one.
+    """
+    if not supported:
+        return var
+    return var / _tf.maximum(var + explained_var, 1e-300)
 
 
 class _CategoricalLikelihood(_Likelihood):
@@ -3132,7 +3157,8 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
 
         return log_density * self.sharpness
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu, sims = self._shifted(mu), self._shifted(sims)
         # n_cat = _tf.shape(mu)[1]
         # n_data = _tf.shape(mu)[0]
@@ -3151,8 +3177,9 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
         # prob = _tf.nn.softmax(log_prob_positive, axis=1)
         prob = _tf.nn.softmax(log_prob_final, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
@@ -3178,6 +3205,14 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     conform to the geometry of the rocks below it.
 
     The priority is defined by the order of the labels in the data object, from lowest to highest.
+
+    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule normalized, through one latent fewer:
+    with its thresholds at zero it gives every category the ground this likelihood gives it wherever some later
+    category's draw is positive, and gives the first category the ground where every draw here is negative, which
+    this likelihood leaves to no category (a share 1/2^K of latent space at zero mean, K categories). Its
+    probabilities sum to one, where this likelihood scores each category's indicator separately. On the Thalanga
+    East section a chain of that kind, built from the complete contact graph, scored above this likelihood with
+    `bias=True` (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
     """
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
@@ -3297,7 +3332,8 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
             later = _tf.minimum(later, -draws[k])
         return _tf.stack(fields, axis=1)
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu, sims = self._shifted(mu), self._shifted(sims)
         # n_data = _tf.shape(mu)[0]
         # mu = _tf.concat([
@@ -3357,8 +3393,9 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
 
         prob = _tf.nn.softmax(log_prob_final, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
         mu = _aggregate(mu, n_splits)
@@ -3523,7 +3560,8 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         upper = _tf.concat([bounds, infinite], axis=0)[None, :, None]
         return _tf.minimum(sims - lower, upper - sims)
 
-    def predict(self, mu, var, sims, explained_var, n_splits=None, *args, **kwargs):
+    def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
+                supported=False, **kwargs):
         mu = mu + (self.levels - 1) / 2
         # var = var * self.levels ** 2
         # explained_var = explained_var * self.levels ** 2
@@ -3543,8 +3581,9 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
             prob.append(dist.survival_function(self.levels - 1))
         prob = _tf.concat(prob, axis=1)
 
-        indicators = self._resolve(prob, var, explained_var, n_splits,
-                                   self._category_draws(sims))
+        indicators = self._resolve(
+            prob, _unexplained(var, explained_var, supported), explained_var,
+            n_splits, self._category_draws(sims))
 
         prob = _aggregate(prob, n_splits)
 
@@ -3684,15 +3723,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
 
     - a **threshold branch** cuts one latent into intervals, one per group,
       in order; its probabilities are exact, and its thresholds are set by
-      `initialize` from the declustered proportions, so that far from the
-      data each group takes its share;
+      `initialize` so that far from the data each group takes its share
+      (see `shares`);
     - a **simplex branch** maps its latents linearly onto one score per
       group, projects them onto the simplex (sparsemax) and repairs the
       result onto the compositions its contacts allow, so that the hard
       rule cannot cross between groups that do not touch. Its probabilities
       relax the hard rule by a softmax of trained sharpness, averaged over
       fixed scrambled Sobol points; a Dirichlet prior holds the groups'
-      shares of latent space to the proportions.
+      shares of latent space to their targets (see `shares`).
 
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
@@ -3723,6 +3762,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         and over all the latents for each category's predicted `mean`.
     n_far : int
         Sobol points for a simplex branch's shares of latent space.
+    shares : {"equal", "data"}
+        What each category takes far from the data: an equal share, one in
+        N, or its declustered proportion in the training data.
+    train_split : bool
+        Whether a category held more than once shares its far share among
+        its repetitions by trained weights (a softmax over its leaves),
+        rather than equally. The category's total stays its share whatever
+        the weights; repetitions under a simplex branch are always shared
+        equally.
 
     Notes
     -----
@@ -3749,10 +3797,20 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     _TAKES_SUPPORT = True
     _SUPPORT_MOMENTS = True
 
+    # equal shares by default since 0.12.3; a save made before then set the
+    # thresholds from the data's proportions
+    _CHANGED_DEFAULTS = {"shares": "data", "train_split": False}
+
     def __init__(self, category_map: dict, sharpness: int = 1,
                  anchor_strength: float = 1000.0, n_draws: int = 64,
-                 n_far: int = 4096):
+                 n_far: int = 4096, shares: str = "equal",
+                 train_split: bool = True):
         import geoml.data.contacts as _contacts
+
+        if shares not in ("equal", "data"):
+            raise ValueError(f"shares is 'equal' or 'data', got {shares!r}")
+        self.shares = shares
+        self.train_split = bool(train_split)
 
         _contacts.check_map(category_map)
         self.category_map = _copy.deepcopy(category_map)
@@ -3823,6 +3881,36 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                 _gpr.CompositionalParameter(_np.ones(distinct) / distinct,
                                             fixed=True))
 
+        # which leaves sit under which group of each branch, and which
+        # leaves' weights train: a repeated category's, unless one of its
+        # leaves sits under a simplex branch
+        self._leaf_groups = []
+        for number, info in enumerate(self._branches):
+            table = _np.zeros((len(self._leaves), info["n"]))
+            for leaf, (_, path) in enumerate(self._leaves):
+                for branch, g in path:
+                    if branch == number:
+                        table[leaf, g] = 1.0
+            self._leaf_groups.append(table)
+        held = [label for label, _ in self._leaves]
+        under_simplex = {label for label, path in self._leaves
+                         if any(self._branches[b]["kind"] == "simplex"
+                                for b, _ in path)}
+        self._free_leaves = _np.array(
+            [held.count(label) > 1 and label not in under_simplex
+             for label in held])
+        if self.train_split:
+            self._add_parameter(
+                "category_proportions",
+                _gpr.CompositionalParameter(
+                    _np.ones(len(self.labels)) / len(self.labels),
+                    fixed=True))
+            self._add_parameter(
+                "leaf_split",
+                _gpr.RealParameter(_np.zeros(len(self._leaves)),
+                                   _np.full(len(self._leaves), -20.0),
+                                   _np.full(len(self._leaves), 20.0)))
+
     # the sharpness of the soft rule the far-field shares are read through:
     # soft enough for a gradient, hard enough to be the rule's shares within
     # a hundredth (measured in the research note on 200 random rules)
@@ -3891,17 +3979,26 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     # proportions
     # ------------------------------------------------------------------
     def initialize(self, y, weights=None):
-        """Sets the thresholds from the proportions of the (declustered)
-        indicators: far from the data, with each latent N(0, 1), every
-        group takes its share. A category held more than once is shared
-        equally among its repetitions."""
+        """Sets the thresholds from the categories' shares -- equal, or the
+        proportions of the (declustered) indicators under `shares="data"`:
+        far from the data, with each latent N(0, 1), every group takes its
+        share. A category held more than once is shared equally among its
+        repetitions."""
         y = _np.asarray(y, dtype=float)
-        w = _np.ones(len(y)) if weights is None \
-            else _np.asarray(weights, dtype=float)
-        proportions = (w[:, None] * y).sum(axis=0) / max(w.sum(), 1e-300)
-        proportions = _np.clip(proportions, 1e-6, None)
-        proportions = proportions / proportions.sum()
+        if self.shares == "equal":
+            proportions = _np.ones(y.shape[1]) / y.shape[1]
+        else:
+            w = _np.ones(len(y)) if weights is None \
+                else _np.asarray(weights, dtype=float)
+            proportions = (w[:, None] * y).sum(axis=0) \
+                / max(w.sum(), 1e-300)
+            proportions = _np.clip(proportions, 1e-6, None)
+            proportions = proportions / proportions.sum()
         self.proportions = proportions
+        if self.train_split:
+            self.parameters["category_proportions"].set_value(proportions)
+            self.parameters["leaf_split"].set_value(
+                _np.zeros(len(self._leaves)))
         masses = self._group_masses(proportions)
         for number, info in enumerate(self._branches):
             shares = masses[number] / masses[number].sum()
@@ -3965,8 +4062,40 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     # ------------------------------------------------------------------
     # probabilities
     # ------------------------------------------------------------------
+    def _branch_shares(self, number):
+        """A threshold branch's groups' shares: fixed at `initialize`, or
+        under `train_split` the masses of the leaves under each group, every
+        category's mass its proportion shared among its leaves by their
+        weights."""
+        if not self.train_split:
+            return self.parameters[f"branch_{number}_shares"].get_value()
+        masses = _tf.linalg.matvec(
+            _tf.constant(self._leaf_groups[number]), self._leaf_masses(),
+            transpose_a=True)
+        return masses / _tf.reduce_sum(masses)
+
+    def _leaf_masses(self):
+        """Each leaf's share of latent space far from the data: its
+        category's proportion times the leaf's weight, a softmax of the
+        trained `leaf_split` over the category's free leaves (equal where a
+        leaf of the category sits under a simplex branch, whose target
+        holds the equal split)."""
+        index = {label: i for i, label in enumerate(self.labels)}
+        category = _np.array([index[label] for label, _ in self._leaves])
+        logits = _tf.where(_tf.constant(self._free_leaves),
+                           _tf.cast(self.parameters["leaf_split"]
+                                    .get_value(), _tf.float64),
+                           _tf.zeros(len(self._leaves), _tf.float64))
+        exp = _tf.exp(logits - _tf.reduce_max(logits))
+        total = _tf.math.unsorted_segment_sum(exp, category,
+                                              len(self.labels))
+        weight = exp / _tf.gather(total, category)
+        proportions = _tf.cast(self.parameters["category_proportions"]
+                               .get_value(), _tf.float64)
+        return _tf.gather(proportions, category) * weight
+
     def _thresholds(self, number):
-        shares = self.parameters[f"branch_{number}_shares"].get_value()
+        shares = self._branch_shares(number)
         cumulative = _tf.clip_by_value(_tf.cumsum(shares)[:-1],
                                        1e-12, 1.0 - 1e-12)
         return _tfd.Normal(_tf.constant(0.0, _tf.float64),
@@ -4119,14 +4248,15 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         """(n, categories): each category's latent variance, the mean of
         the variances of the latents its leaves read along their paths.
 
-        Each latent is a GP of prior variance one, so this is the share of
-        the prior variance the data leave unexplained where the category
-        would be decided, the quantity the other categorical likelihoods
-        weigh the entropy by. Read off the moments, not the realizations,
-        whose sample variance changes from one location to the next with
-        the draws. Held to [0, 1], so a latent made wider than its prior
-        cannot push `uncertainty` past one. Reported as the category's
-        `variance` too."""
+        Each latent is a GP of prior variance one at a point, so this is
+        the share of the prior variance the data leave unexplained where the
+        category would be decided; on a support the `uncertainty` is handed
+        the shares themselves (`_unexplained`), as the other categorical
+        likelihoods weigh the entropy by. Read off the moments, not the
+        realizations, whose sample variance changes from one location to
+        the next with the draws. Held to [0, 1], so a latent made wider
+        than its prior cannot push `uncertainty` past one. Reported as the
+        category's `variance` too."""
         columns = []
         for info in self._branches:
             width = info["latents"] if info["kind"] == "simplex" else 1
@@ -4143,7 +4273,7 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     _fractions = False
 
     def _shares(self, prob, draws, var, explained_var, n_splits, cutoffs,
-                dominance):
+                dominance, supported=False):
         """What a mass fraction stores: each category's share of a location
         -- one category at a point, its sub-blocks' or support points'
         share on a support -- in every realization, the probabilities'
@@ -4164,8 +4294,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
                    _tf.shape(shares)[:2],
                    _tf.constant(_np.nan, prob.dtype)),
                "uncertainty": _aggregate(self.entropy_and_indicators(
-                   prob, self._category_variance(var), explained_var)[1],
-                   n_splits)}
+                   prob, self._category_variance(
+                       _unexplained(var, explained_var, supported)),
+                   explained_var)[1], n_splits)}
         if cutoffs is not None:
             out["proportions"] = _proportions(values, cutoffs,
                                               n_splits=n_splits)
@@ -4176,19 +4307,21 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return out
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
-                cutoffs=None, dominance=None, **kwargs):
+                cutoffs=None, dominance=None, supported=False, **kwargs):
         prob = _tf.exp(self._category_log_probabilities(mu, var))
         prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
         draws = self._category_draws(sims)
         if self._fractions:
             return self._shares(prob, draws, var, explained_var, n_splits,
-                                cutoffs, dominance)
+                                cutoffs, dominance, supported)
         # one mean and one variance per category, off the moments, as the
         # other categorical likelihoods report theirs and weigh the entropy
         # by
         category_var = self._category_variance(var)
-        indicators = self._resolve(prob, category_var,
-                                   explained_var, n_splits, draws)
+        indicators = self._resolve(
+            prob, self._category_variance(
+                _unexplained(var, explained_var, supported)),
+            explained_var, n_splits, draws)
         output = {"mean": _aggregate(self._category_mean(mu, var), n_splits),
                   "variance": _aggregate(category_var, n_splits),
                   "probability": _aggregate(prob, n_splits),
@@ -4631,7 +4764,10 @@ CategoryMapIndicator._catalogue = {
     "params": {"category_map": {"type": "json"},
                "anchor_strength": {"constraints": {"min": 0}},
                "n_draws": {"type": "int", "constraints": {"min": 1}},
-               "n_far": {"type": "int", "constraints": {"min": 1}}}}
+               "n_far": {"type": "int", "constraints": {"min": 1}},
+               "shares": {"type": "enum",
+                          "constraints": {"choices": ["equal", "data"]}},
+               "train_split": {"type": "bool"}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
     "accepts": ["ordered_rock_type"],
@@ -4675,7 +4811,11 @@ for _class, _trained in (
         (CategoryMapIndicator, [
             {"name": f"branch_{{i}}_{name}", "start": None,
              "exists_when": {"branch_kind": "simplex"}}
-            for name in ("weights", "offsets", "log_sharpness")]),
+            for name in ("weights", "offsets", "log_sharpness")] + [
+            # one logit per leaf, in the map's depth-first order; a leaf of
+            # a category held once has nothing to share and stays put
+            {"name": "leaf_split", "start": None,
+             "exists_when": {"argument": "train_split", "equals": True}}]),
         (OrderedGaussianIndicator, [
             {"name": "thresholds",
              "exists_when": {"argument": "levels", "at_least": 2}}])):

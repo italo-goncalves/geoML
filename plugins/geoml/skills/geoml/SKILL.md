@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.2.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.3.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -399,10 +399,19 @@ The papers and the code name the same things differently.
   indicator is the simpler choice there. Give each latent of the
   experimental `CategoryMapIndicator` a GP of its own (their ranges differ
   widely), and
-  read the fit with `Explorer.category_map()`. Threshold branches are the
-  robust kind; a simplex branch depends on its start (the record has the
-  spread), and compare models by held-out scores, not the bound, which
-  carries the share anchor's constant. A logged class read as a mass
+  read the fit with `Explorer.category_map()`. The builder writes box
+  rules: threshold branches only, a category repeated where the graph
+  needs it (the warning names it), probabilities exact, nothing about the
+  map trained but how a repeated category's share is split between its
+  copies. Far from the data each category takes one in N; pass
+  `shares="data"` for the declustered proportions. Where the user knows
+  which rocks are younger, pass `category_map(order=[oldest, ...,
+  youngest])`; `contacts.priority_map(labels)` is
+  `HierarchicalGaussianIndicator`'s rule as a map, one latent fewer and
+  probabilities that sum to one. A hand-written simplex
+  branch depends on its start (the record has the spread); compare models
+  by held-out scores, not the bound, which carries a simplex branch's
+  share anchor. A logged class read as a mass
   fraction (`as_point_data(classes={name: column})`, one part per class,
   each contact a row of half of each of its two classes) goes into the
   same map and the same graph builder, on its intervals' supports or as

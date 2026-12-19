@@ -18,21 +18,7 @@ file is for the cross-cutting ones. Design records for finished work are the
 
 ## 1. Modelling and inference
 
-**S — The nugget cost a few percent on a real model** (from stage 17 of
-`docs/support.md`, 10 December 2026; internal, the scores are not in the
-repository). Zn on one Macpass deposit, 80% of the holes trained, every
-arm scored on the same held-out raw samples: raw intervals at points and
-at their supports tie, composites to one length are behind both, and a
-nugget beside the supports, at either range tried (0.5 m, 2 m), costs 3 to
-10% of rmse and 5 to 7% of CRPS against the supports alone -- one split,
-whose models all score below the mean, so within reach of its own noise;
-only the 2 m arm's bias, twice the others', stands out. The nugget took
-most of the short-scale variance and left the error at a tenth of it,
-which is expected of assays. The pair of nugget draws training reads a
-support through was checked against the exact interval mean with the
-trained parameters and agrees to 1%. Worth a cross-validation over folds
-of holes, and a censored likelihood for the tenth of the assays at the
-detection limit, before saying more.
+### Experts and inducing points
 
 **M — Coverage expert weights are confident in unsampled ground** (found
 2026-12-04, releasing 0.10.19). Chapter 16's Jura network on 700 inducing
@@ -54,145 +40,6 @@ data. To find out: whether the fixed reference coverage
 latent mean has not returned to zero there -- the categorical's `bias`
 being one candidate -- and whether `docs/expert-weights.md`'s wins on Tom
 East and the folded vein hold where a map extends past the data.
-
-**M — The walk's memory beyond 0.9.2** (measured 2026-10-16 on a GeoScape
-network: a size-3 field, a five-step walk, three readers, 32 experts of
-~200 inducing points, 17 active on a batch, a 16 GB card). 0.9.2 took one
-training epoch from ~26 GB (out of memory) to 3.7 GB, in 153 s an epoch:
-each walk step recomputed in the backward pass (10.1 GB), the expected
-kernel's sum over components given a gradient of its own (8.2 GB), and a
-parent several nodes share refreshed and propagated once a pass (3.7 GB,
-half the time) -- the walk sat under four paths and a step walked seven
-times. What is left at the 3.65 GB peak, read off the allocator's trace
-(`tf.profiler` events replayed, the walk's pieces in name scopes): 0.80 GB
-held before the step; ~1.0 GB in the per-expert Choleskys and solves of
-the refresh, forward and gradient (`[17, 3, 227, 227]` for the size-3
-GPs, `[17, 1, 227, 227]` for the size-1 one) -- the model's own size,
-where the peak sits; 0.6 GB in the walk's stored checkpoints, one `h`
-(`[17, n, 3, 3, 227]`) per step for each of the two walks; ~0.2 GB in the
-readers' expected kernel; the rest small or of unknown shape (~1 GB).
-Tried and dropped: recomputing the walked covariance (no gain); the slope
-given the expected kernel's own gradient (1 GB worse -- one Gaussian
-component, four accumulators); recomputing the readers' kernel with
-`tf.recompute_grad` instead (0.24 GB, the executor rebuilt every component
-at once); handing the field's matrices from step to step so their
-gradient comes back as one sum (no gain); TensorFlow's arithmetic
-optimizer switched off (no gain). Ideas that would change the method
-rather than squeeze it:
-- **Fewer, smaller experts.** The expert matrices and `h` grow with the
-  square of the points per expert, and the matrices are now the largest
-  item: the same inducing points in more experts should cost less per
-  batch. Measure memory and score together.
-- **A local `h`.** A walker's sensitivity to the field's normals reaches
-  all `m` inducing points of its expert, but the field it meets is the
-  kernel's reach around its path: keeping only the nearest few dozen
-  points per walker would cut `h`, its checkpoints and its products by
-  `m / k`. Needs a measure of what the truncated covariance loses against
-  the walk-along-draws test.
-- **Fewer checkpoints.** Storing every second step's `h` and recomputing
-  from it halves the 0.6 GB for one more step's work in the backward
-  pass; worth it only if the walk grows longer.
-
-**M — The shared prior draw's fixed part, once per call** (filed
-2026-10-27). A prediction batch at a certain input rebuilds, in every GP
-node, what `_shared_prior_simulate` computes at the inducing points alone:
-the features there, whitened (`_whitened_prior`, `[slots, m, J + 1]`), and
-`chol_r` times them (`[slots, size, m, J + 1]`) -- since 0.12.2 the
-features solved against `K` and `K + D` and the pseudo-observations' noise
-(`_update_parts`, `[slots, size, m, J + 1]` and `[slots, size, m, m]`), the
-same kind of fixed part, not re-measured. None of it depends on the
-batch's rows -- only on the node's seed, its state and the experts in the
-slots. Profiled on the GeoScape Run behind item 45 (four GP nodes, 19
-slots, J = 1024, an RTX 4060 Ti): a batch costs about 0.76 s whatever its
-rows plus 2 ms a row, 99% inside the graph, of it about 0.32 s of float64
-matrix products a 56-row batch spends at the inducing points and the rest
-launching some 3200 kernels. XLA halves the fixed part to 0.38 s, and the
-batches 0.9.11 grows past the estimate spread it: at the steady sizes it is
-about 5% of a batch under XLA (613 blocks, 7.2 s) and 26% on the plain
-graph (132 blocks, 2.9 s) -- the plain graph being what a model saved
-before 0.9.11 predicts with, and a GPU network reading an uncertain input.
-- **What it takes.** The values depend on the node's seed -- the basis and
-  the feature weights are drawn from it, and an operation above shifts its
-  parents' seeds (`_SHIFTS_PARENT_SEEDS`, replayed by `_seed_offset`) -- and
-  on the experts in the slots, which change per group of a prediction by
-  expert. So a cache keyed by seed, held in Variables the traced graph
-  reads, rebuilt at each call's refresh (`refresh_cached`) for every seed
-  the call will draw at. A cache left stale gives other realizations and
-  no error, which is the risk to gate on: realizations with the cache equal
-  to those without, bit for bit, by expert and with every expert, through
-  `Add`/`LinearCombination`, a `GPWalk` riding the field's normals
-  (`_shared_normals`), `predict_node` and `measurement_batches` (which runs
-  eagerly).
-- **The other way round**, deeper: contract the prior with the realizations'
-  normals first (`[slots, m, S]`, S the realizations, against `J + 1`
-  features) so that a row costs `S` columns rather than `J + 1`. What stops
-  it is the blend's rescale, which needs each row's norm over the features
-  -- the same obstacle the experts-as-blocks item names -- and would have to
-  come from the features' Gram matrices across experts.
-- Go only if a plain-graph workload matters enough (old saves, GPU
-  networks with the quadrature); under XLA there is little left to win.
-
-**M — Refinement cuts unsampled ground wherever the background sits on a
-cut-off** (found 2026-10-27, on a GeoScape Run; *the coherence rule for
-`divided` is built, the share bias is what is left*). GeoScape's Run 12 -- a
-`GPWalk` network, a `LikelihoodMixture` of two populations over Ag, Pb and
-Zn with `shares="latent"` beside a rock type, 32 experts -- refined a 20 m
-block set to three levels, every variable voting (`split_on` unset): the
-rock contact, and Ag at 100/200/300 ppm, Pb and Zn at 5/10/15 %. Pass 1
-cut 21405 of 22724 blocks, and the run was stopped seven hours in, its
-third prediction's first group about a million blocks at 68 ms a block.
-Read off the first prediction (`C:\Users\Public\segv\why94.py`):
-- **What marks the blocks.** 93% of them by any decision, 98% beyond 100 m
-  of a sample and 61% within 20 m. The rock contact marks 10.5% within
-  20 m and none past 50 m, Ag next to nothing; **Zn @ 10 marks 79% of the
-  blocks beyond 50 m, Zn @ 15 half of them, Pb @ 5 57%**. A block is
-  divided where its sub-blocks' prediction straddles a cut-off, and far
-  from the data the prediction sits on these three: Zn 11.2 % (5-95 %:
-  7.6-15.6), Pb 3.9 % (2.9-5.4), against 3.5 % and 1.6 % within 20 m.
-- **Why the background is high.** The populations are a barren one (Zn
-  0.03 %) and a mineralized one (Zn 12.5 % near the data). Near the data
-  the shares are the samples', 72 % barren; far from them they return to
-  the mixture's trained `bias`, **59 % mineralized**, and the mineralized
-  population's own mean rises with the latent variance (Zn 12.5 -> 19.2 %).
-  Not the mean alone: the realizations' median Zn is 8.4 % far and 0.8 %
-  near. The data's own median is 2.0 %, mean 4.6 %. Whether a bias that
-  calls unsampled ground mineralized is what the fit should say (drilling
-  aimed at ore, no declustering in the share's start, the bias weakly
-  identified where the shares' GP explains the data) is open.
-- **What to do**, in order of cost: GeoScape names `split_on` (the rock
-  type alone here, or the metals at the cut-offs that matter), which is
-  what `needs_splitting`'s docstring advises for a polymetallic deposit;
-  `refine(where=)` with `assign_from_data` keeps unsampled ground out of
-  the passes altogether (it is then not predicted either); in geoML, a
-  criterion that leaves a block whose cut-off the model cannot place --
-  the mean's contour through ground where the variance is the prior's
-  buys no surface, the argument 0.8.5 made against judging realizations
-  -- needs a measure of "cannot place" (the explained share of the
-  variance, the proportion's distance from a half) and a gate on a model
-  with a real contact. And the share bias above, as a question of its own.
-  **Built 2026-10-29 (0.9.12)** -- the criterion is the realizations'
-  coherence (`likelihood._coherence`, the share of the variation inside a
-  block they hold in common), at least max(0.2, a Beta noise floor):
-  Run 12's far blocks marked 0% at 25 and 200 realizations, every block
-  the old rule marked on four known fields still marked
-  (`docs/benchmarks/split_coherence.py`). The share bias stays open.
-
-**M — Covariance between a node's outputs** (from the expected kernel,
-2026-10-08). Mixing operations drop it, as they drop it for the variances
-today; the closed form takes a full S×S block per pair of locations
-(`det(I + 6Σ/r²)^(-1/2) exp(-3 mᵀ(r²I + 6Σ)⁻¹ m)`) at `[n, m, S, S]` and a
-determinant a pair. Worth it only if a tree mixing columns under a GP
-measures worse than the same tree unmixed.
-
-**M — `UncertainInputGP`, `RadialTrend` and `GradientConstrainedInput`
-under the expected kernel** (from the expected kernel, 2026-10-08). Refused
-under `"joint"`: a GP node on a `GradientConstrainedInput`, a random root
-whose covariance between locations is not carried (its refresh also hands
-on predictions at the directional rows, which no child can read);
-`UncertainInputGP`'s Sobol mixture of marginals is what the
-expected kernel replaces, and it is deprecated since 2026-10-09 (removed
-with the simplification item in section 5); `RadialTrend` is a nonlinear function of its parent's
-mean whose variance is dropped.
 
 **L–XL — Experts as blocks of one GP, conditioned in sequence** (requested
 2026-10-26; theory only, nothing measured). The user's proposal: with the
@@ -284,340 +131,6 @@ approximation in blocks. The assessment:
   edges, the long-lag variogram against the exhaustive field, held-out
   rmse/CRPS/goodness, memory and time per realization. It goes on only if
   it beats the blend on scores or memory at equal time.
-
-**S–M — Network presets** (requested 2026-10-14). Common patterns that
-today take several nodes wired by hand, offered as one:
-- `ReduceSum(parent)`: the sum of a node's outputs into one, which today
-  is a `SelectInput` per column and an `Add` over them (the user's name for
-  the selector was `SelectVariable`; the node is `SelectInput`).
-- A linear combination with spatially varying weights: the outputs of
-  one node weighted, location by location, by the outputs of a weights
-  node and summed -- `ReduceSum(Multiply(values, weights))`, the GP-based
-  analogue of geographically weighted regression, where
-  `LinearCombination` has constant weights.
-The GeoScape network that found 0.9.1's `Concatenate` bug built exactly
-the second by hand (`Multiply`, eight `SelectInput`s, two `Add`s), so the
-hand-wired form is error-prone as well as long. Decide first whether a
-preset is a **function that returns ordinary nodes** -- nothing new in a
-save, which replays the underlying nodes, and nothing new to keep
-importable forever -- or a **class** (one node in the diagram and the
-catalogue, a cheaper single sum instead of k selections, but a new dotted
-path saves will record, a `_catalogue` declaration and a stand-in in
-`test_catalogue.py`, and its own `propagates_inducing` and `_GAUSSIAN`:
-a sum of Gaussian outputs is Gaussian, a product is not, so the weighted
-form trains on realizations like any `Multiply` leaf). Either way the
-catalogue must offer it, since GeoScape builds networks from it. Gate: the
-preset gives the hand-wired network's bound and prediction to the bit,
-and trains under `train_svi` and `train_by_expert`. The weighted form
-may be better served by the Gaussian node of the next item, which would
-make that half of this preset unnecessary.
-
-**M — The conditioned quadrature takes a `Linear`'s columns as independent**
-(found 2026-10-31 by the research project, measured 2026-12-14).
-`_conditioned_sums`, `_at_input_nodes` and the expected kernel read a
-location's input as independent columns, one variance each: the moment
-protocol carries `var [n, d]` and no covariance between a location's
-columns. A `Linear` over an uncertain GP output makes its columns
-correlated -- perfectly so when it is wider than what it reads. Measured
-in closed form for the Gaussian kernel at unit range (the full covariance
-`v a a^T` against its diagonal, weights from the `Linear`'s prior, 200
-draws, inducing points around the mean; `docs/benchmarks/wide_linear_kernel.py`):
-
-| width | latent variance | largest error | mean error |
-|---|---|---|---|
-| 1 | any | 0 | 0 |
-| 2 | 0.01 / 0.1 / 0.5 | 0.015 / 0.076 / 0.128 | 0.001 / 0.007 / 0.020 |
-| 4 | 0.01 / 0.1 / 0.5 | 0.021 / 0.123 / 0.197 | 0.001 / 0.011 / 0.027 |
-| 8 | 0.01 / 0.1 / 0.5 | 0.033 / 0.132 / 0.185 | 0.001 / 0.005 / 0.011 |
-
-on a kernel of one, the variance in range² of the reader. The fix is the
-columns' covariance: every linear operation carrying a `d x d` block per
-location beside the variance (as `_Joint.within` carries a support's), the
-quadrature drawing its nodes through its Cholesky, the expected kernel
-taking it whole -- hence M. A warning was not added: it would fire on any
-GP reading a mixing `Linear`, the manual's deep inputs among them.
-
-**L — Spatially varying weights as a Gaussian node (the offset taper)**
-(requested 2026-10-26, planned 2026-10-30, from the research project
-`OneDrive\Claude\Research\Deep taper\`, report `report/main.pdf`, run against
-0.9.8 at `f83603e`).
-**State, 2026-10-31**: stages 1-4 are built on `tapered-gp`, not committed and
-in no release. The fold gate passes only at its minimum as first specified.
-The research project's follow-up (under stage 4, from its `report/geoml_note.pdf`)
-found better forms that have not been run on the node, and that contradict part
-of the design below; the statements it overturned are corrected where they
-stand. Open for the user: whether stage 5 is held, and whether stage 6's "no
-worse" allows a margin.
-Today a combination whose weights vary in space is a `Multiply` of a
-weights node and the values -- a product, not Gaussian, so a leaf like it
-trains on `training_samples` realizations, passes no inducing points on,
-and nothing can sit on it.
-- **The model**: for output m, `z_m = sum_j a_mj g_mj f_j`, with shared
-  basis GPs `f_j` (covariance `k_j`), an LMC matrix `a`, and an
-  *offset-normalized* weight `g_mj = (sqrt(kappa_j) xi_j + w_mj) / d_mj`
-  -- a random global intercept `xi_j` shared by the outputs of basis j, the
-  weight GP `w_mj` (mean `mu`, covariance `C`), `d_mj` making the weight's
-  second moment one everywhere. Its covariance is closed:
-  `sum_j a_mj a_m'j k_j T_j`, `T_j = (kappa_j + mu_mj mu_m'j + [m = m']
-  C_mj) / (d_mj d_m'j)` (the report's Proposition 7, checked against 1e6
-  Monte Carlo draws, PSD in 100 random configurations), and with `w = 0`
-  or `kappa -> infinity` it is exactly the LMC. Proposition 8 builds a
-  Gaussian process with that covariance from ordinary GPs, so the node is
-  a GP node: inducing points pass through, nodes stack on it, and no
-  Monte Carlo is needed. It matches the product model's first two moments
-  jointly, so its mean is the product model's best linear predictor; it
-  drops the product's heavy tails where the weights are uncertain
-  (excess kurtosis up to 6). Uncertain weights shrink the outputs'
-  cross-correlation toward `kappa / (kappa + 1)` instead of inventing it.
-  **Measured 2026-10-31**: the heavy tails are the prior's (excess kurtosis
-  median 3.3, up to 4.9); conditioned draws show almost none (median 0.01,
-  largest 0.17), so there is little to drop once there are data. The floor is
-  `E[k_s] (kappa + rho_w) / (kappa + 1)`, `rho_w` the taper's own far
-  correlation, so `kappa / (kappa + 1)` needs `rho_w = 0`. The two-moment proof
-  at a certain input holds.
-- **Measured in the report**, on Jura's seven metals (one split, three
-  seeds; the research's own exact models, so not yet under geoML's
-  likelihoods and warpings):
-  - **RMSE/sd** at J = 3, 5 and 7 bases: the offset taper 0.975, 0.966
-    and 0.960; the exact LMC 0.991, 0.992 and 0.989; geoML's
-    `Multiply` network 0.969 at J = 3 and 1.037 at J = 7 (56 GP nodes,
-    worse than kriging).
-  - **CRPS/sd** for the offset taper: 0.471, 0.462 and 0.460. At J = 7 it
-    is the best exact model on all three scores.
-  - **Against the LMC with the same bases**, both tapers win on squared
-    error and CRPS, the bootstrap intervals excluding zero.
-  - **Against seven independent GPs**, nothing wins decisively.
-  - **The unnormalized (linear) weight** has the highest objective and the
-    worst NLPD: it overfits the variance, which the normalization stops.
-  - **On the folded-vein benchmark**, a bank of four fixed orientations
-    selected by such weights, its range cap at 30 m, beat the stationary
-    model with 5 holes (IoU 0.842 against 0.816). The offset taper scored
-    0.849 and `GPWalk` 0.859. With 3 near-vertical holes only `GPWalk`
-    beat the stationary model, narrowly.
-- **What the report does not say.** With 3 near-vertical holes the offset
-  taper is clearly worse than a stationary model under geoML's indicator
-  (IoU 0.656, log score 0.458, 3.3 bodies, against 0.709, 0.270, 1), and
-  worse than the selection bank (0.685, 0.388, 2), which also keeps one body
-  with 5 holes. On the fold it works as a soft domain, anticorrelated across
-  the boundary, not as anisotropy: free bases grew into a trend in every run.
-  The selection taper stays the recorded alternative.
-- **Decided 2026-10-30** (a grilling session; these replace the options
-  listed here before):
-  - **The node**: `TaperedGP(parent, tapers, kernel=None, ...)`, a subclass
-    of `MultiStructureGP`, experimental. `tapers` is a list of nodes, one per
-    output, so `size = len(tapers)`; every taper has one column per basis, so
-    `J` is their common size, independent of the parent's. Each basis reads
-    the whole parent, with ranges per parent dimension (the measured form).
-    No per-basis rotation: a `Linear` wider than the hidden layer under it
-    gives orientation through the ranges, up to their ceiling. **Measured
-    2026-10-31, this reason is wrong**: the `Linear` gives reach, not
-    orientation (stage 4).
-  - **Outputs are independent** (the report's option A, one output at a
-    time). Each output has its own taper and so its own `K`, `M` Choleskys a
-    step where a `BasicGP` has one. It does not replace a `Multiply` network
-    with bases shared across outputs; that needs its own evidence, since on
-    Jura nothing beat independent GPs decisively.
-  - **`offset`**: one per basis, shared by the outputs, trainable, starting
-    at 1 within 1e-4 to 1e4. Large switches the taper off, leaving a
-    `MultiStructureGP`.
-  - **The taper's parents are independent of the bases**, by construction,
-    so no covariance between them is needed, and none between a taper's
-    columns. What a taper needs is each column's own `C(x, x')` at any two
-    point sets, through a new method `_pair_covariance(x1, x2)`, recursive:
-    exact for a GP on a certain input on any root (`k12 - k1 (K+D)^-1 k2`)
-    and the linear operations; approximate for a GP on an uncertain input
-    (`E[k(h1, h2)] - l1 (K+D)^-1 l2`, which drops the mean's spread between
-    locations; on a hand-set GP on a GP it correlates 0.94 with the model's own
-    realizations at nearby pairs, rms 0.030 on covariances of 0.09, Monte Carlo
-    0.011). **Its diagonal is its own, never the node's variance**, which may
-    read either side of it, so that `d` and `T` stay PSD with a unit diagonal
-    and no jump at coincident points (the first design put the variance there;
-    a test found it smaller at some locations, which could break positive
-    definiteness). Refused for `Multiply`, `Exponentiation`, `GaussianMixture` and
-    `GPWalk`, though the taper needs only `E[w w']`, so `Multiply` could come
-    later. Experts blend as `sum_e sqrt(pi_e(x) pi_e(x')) C_e(x, x')`: PSD, and
-    at a certain input its diagonal is the variance the blend reports. At an
-    uncertain input its correlation against draws reads RMS 0.053-0.059, Monte
-    Carlo 0.016 (2026-10-31).
-  - **Certain and uncertain inputs are both supported.** The taper is a fixed
-    `[n, m]` factor computed at the coordinates, whatever the input does, and
-    adds no second moment of its own: at a certain input the variance is
-    `1 - k (K+D)^-1 k^T` (the report's Proposition 8 and what it measured; the
-    Isserlis line once written here is dropped). At an uncertain input the
-    existing conditioned second moment takes `k_q = sum_j a_j^2 k_j(h_q, Z |
-    h_q) o T_j(x, Z)` and `K = sum_j a_j^2 E[k_j(Z, Z)] o T_j(Z, Z)`, always by
-    the 64-point quadrature, since the closed form's fixed `[m, m]` matrix
-    would need one per row. `MultiStructureGP` itself keeps its flag and its
-    bits. Expected about `J` times the quadrature's time, on networks where it
-    is already 83% of a step; measured about `2J` (stage 5).
-  - **Realizations are the full draw.** `g_mj,s = (sqrt(kappa_j) xi_js +
-    w_mj,s) / d_mj`, `z~_m,s = sum_j a_j g_mj,s f_mj,s` by random features, and
-    `z_m,s = z~_m,s + k K^-1 (K (alpha + R eta_s) - z~_m,s(Z))`. Exact in two
-    moments at a certain input, non-Gaussian where the weights are unknown
-    (the product's own tail). At an uncertain input, `k` is the draw's
-    conditioned kernel times `T`, rescaled to the reported variance as
-    `_pathwise_simulate` does. Seeds stay keyed by node name, so batch
-    invariance holds and the draws at `Z` can be cached. `Spherical` and
-    `Cubic` bases are refused, having no features, and so are tapers whose
-    realizations leave a gap (`MultiStructureGP`, `AdditiveGP`, `TaperedGP`).
-  - **The weights enter through the moments of `q(w)`**, as every
-    expected-kernel node's input does, so the bound is not comparable with
-    a `Multiply` network's. The report's tapered models reached much
-    higher objectives without better maps: choose on held-out data.
-- **Stages**, on a branch `tapered-gp` in its own worktree. Stages 1-4 do not
-  wait for the research project; stage 5 reads its derivation of the
-  uncertain-input moments:
-  1. `_pair_covariance` on the nodes above, with the Expert blend: against
-     draws of the posterior, PSD, the diagonal its own. (The reported variance
-     on the diagonal, as first written here, is indefinite: smallest eigenvalue
-     -0.11 to -0.047. `C(x, x)` sits RMS 0.07-0.08 from the reported variance,
-     which moves `T` by RMS 0.03; the effect on the fold is not measured.)
-  2. `TaperedGP` at a certain input and one Expert, refusing the rest with
-     messages in `_check_expected_kernel`. The report's Propositions 7 and 8
-     as unit tests (`verification/prop7_svc_taper.py`,
-     `prop8_gaussian_construction.py`): the covariance against draws of the
-     generative model, positive definiteness, and `kappa -> infinity` giving
-     `MultiStructureGP`. The catalogue's declaration comes here, since the
-     completeness test demands it: `parents` slots, the `len` size rule,
-     `gaussian` true, `trainable` (`weights`, `ranges_{i}`, `offset`), a
-     stand-in in `test_catalogue.py`, the refusals in `_conditioned_builds`.
-  3. The full draw at a certain input: the ensemble's two moments against
-     the node's.
-  4. **Gate, the fold at a certain input**, six seeds, basin hits counted:
-     the hierarchical indicator, waste a `BasicGP`, ore this node, against the
-     stationary model and `GPWalk` rerun on today's code. With 5 holes it must
-     beat stationary on IoU, Brier and log score on at least 5 of 6 seeds,
-     which also tests the departures from the report (no rotations,
-     compositional shares, range priors, geoML's variational family). 3 holes
-     is recorded without blocking, and the docstring says it. **Failing stops
-     the item, which moves to Settled with its numbers.**
-     **Measured 2026-10-31** (`docs/benchmarks/fold_regression/fold_tapered.py`
-     on `tapered-gp`): IoU, Brier, log score with 5 holes, stationary 0.790,
-     0.0458, 0.172. At x/2, the node directly on the coordinates **fails**, 0 of
-     6 (0.782, 0.0473, 0.174). With a `Linear(4, unit_norm=False)` as its parent,
-     then read as the design's replacement for rotations, it **passes at the
-     minimum**, 5 of 6 on all three together (0.864, 0.0316, 0.167); seed 3
-     stands at a bound 20 nats lower at 500 steps with IoU 0.759. The log score's
-     margin is small on two of the five (0.1709 and 0.1633 against 0.1715), and
-     `GPWalk` stays far ahead on it (0.101). A unit-norm `Linear` fails (0.767, 1
-     of 6); why was not looked into. With 3 holes the free-weight form loses on
-     all six (0.681, 0.0796, 0.448, 2.2 bodies, against 0.701, 0.0676, 0.306, 1),
-     at a higher bound. The `GPWalk` rows are the research project's at
-     `fcd2a02`, this branch's base, not rerun here. The node matches the research
-     prototype to the third decimal of the bound over 100 steps.
-     **Why the margin is thin, off the gate's maps**: the free-weight form's
-     good seeds halve the area wrong at p = 0.5 (3.2% of the section against
-     6.0%) but not the area confidently wrong, error above 0.9 (2.1% against
-     1.8%), with 2.9% of the section undecided against 16.7%. With 3 holes the
-     area wrong is the same (9.0% against 8.8%) and the area confidently wrong
-     nearly double (5.8% against 3.2%): the node cuts the vein at the gap between
-     holes and is sure of the cut.
-     **The research project's follow-up, 2026-10-31**
-     (`experiments/tg_fold.py`, its `report/geoml_note.pdf` and `main.pdf`), on
-     its prototype, 6 seeds unless stated, the same section, 500 steps. IoU,
-     Brier, log score, seeds beating stationary:
-     - **Long scale, no `Linear`** (the coordinates at x/20 instead of x/2):
-       0.884, 0.027, 0.148, 6 of 6, one body, 0.26 s/step. So the node on the
-       coordinates can beat stationary, and the sentence saying otherwise in its
-       docstring on `tapered-gp` (written from the x/2 run alone) is false and
-       has to go, with "needs a parent with directions of its own". All four
-       bases of the `Linear` form share one azimuth (145-149 degrees), main ranges
-       97-146 m by 23-26 m on a 16 by 20 m section, and the taper makes the
-       structure: ore-waste correlation at 4-8 m falls from 0.83 to -0.04 with
-       it. The x/20 run changes the start and the ceiling of the ranges together,
-       so it does not say which matters, nor whether that is why the unit-norm
-       `Linear`, which cannot shrink the coordinates, fails.
-     - **`Linear(4)` with the offset fixed at 1**: 0.889, 0.025, 0.124, 6 of 6,
-       seed 3's poor start gone, 0.23 s/step. Trained, the main basis's offset
-       falls to about 0.09. `parameters["offset"].fix()` does this on the node
-       with no new code. Offset fixed at 10 or 100, or started at 10: about 0.709,
-       3 bodies. A small fixed offset costs too (0.01: 0.815, and 0.566 with 3
-       holes). Per-column tapers also clear seed 3 (0.890, 0.025, 0.143, 6 of 6) at
-       twice the time. Fixed offset with long scale was not tried together.
-     - **With the taper off** (`Linear(4)`, offset fixed at 1e4; 3 seeds): 0.697,
-       0.073, 0.298, 3 bodies.
-     - **Steps**: at 2000, seed 1, stationary reaches 0.820, log 0.141 (3 holes
-       0.730, 0.290); `Linear(4)` 0.890, 0.117 (0.703, 0.472); offset fixed at 1
-       0.888, 0.099 (0.706, 0.452). Seed 3 recovers to 0.838 with one body, so its
-       poor start is partly slow convergence. One seed each, and `GPWalk` was not
-       rerun at 2000. The gate does not state a step count; it should.
-     - **3 holes**: no setting tried keeps stationary's scores along with the
-       5-hole gain. Best with the gain: per-column 0.699, log 0.449; offset fixed
-       at 1 0.685, 0.424. `GPWalk` alone wins here (0.733, 0.054, 0.239).
-     - **The bound does not pick the form**, at 5 holes: mean bound -66 for long
-       scale (log 0.148), -80 for the fixed offset (0.124), -81 for the `Linear`
-       with a trained offset (0.167), -93 for `GPWalk` (0.101), -104 for
-       stationary (0.172).
-     - **Time**, one job at a time, 12 threads, tracing excluded, 5 holes, in
-       s/step: stationary 0.089, `Linear(4)` 0.239, long scale 0.263, fixed offset
-       0.230, per-column 0.514, `GPWalk` 1.721.
-     **Still to do at this stage**: run long scale, the fixed offset, and both
-     together on the node itself, since only the two forms above were compared
-     with it. These forms were chosen among about thirty on this one section and
-     these seeds, and a seed only changes the start, so rerunning the same gate
-     cannot confirm them: state the step count and add a hole layout that no
-     form was chosen on. Then correct the docstring on `tapered-gp`, including
-     its "settle at a poorer fit". Whether long scale can become a default is
-     open: x/20 is a choice for this section's size.
-  5. Uncertain inputs: `_conditioned_sums` and the pathwise draw generalized
-     to several structures with the taper factor; the moments and the
-     ensemble's variance against Monte Carlo, the ensemble within 10% before
-     the rescale is relied on. **Gate, the fold** with GP, `Linear`, this
-     node, against stage 4 and `GPWalk`, with time per step and the prediction
-     cost. Failing keeps the node at certain inputs, refusing the rest.
-     **Measured 2026-10-31, on the research prototype, not built here, and the
-     experiment was cancelled partway** (9 by 11 inducing grid, 4 of the planned
-     six seeds; stationary 0.760, the design 0.853): GP, node 0.747, 1 of 4; GP,
-     `Linear(4)`, node 0.620, 0 of 4, 3.75 bodies. Offsets stay at 2.5-31, and in
-     the two runs diagnosed the correlation is unchanged by the taper to 0.01:
-     the taper is off and the hidden GP makes the domain. A stationary reader on
-     the same layers also scores only 0.70 and 0.63, so the deep network may be
-     unconverged at 500 steps; this says the gate would fail, not that the node
-     cannot work. Cost about `2J`: 5.2 and 11.5 s/step against 0.70 and 1.43 with
-     a stationary reader. **The condition "within 10% before the rescale" cannot
-     pass**: the unscaled ratio has median 1.65 (1.20-2.20), 1.77 at width 4, none
-     within 10%, because the moments are of the mixture at a fixed `K`, not of
-     the network; compare the ensemble with the network, or drop the condition.
-     The moment formula itself is right (variance to 1e-15), the clamp harmless
-     (3.5% of nodes, mean excess 0.0026). A wider `Linear` also meets the
-     independent nodes of the item "The conditioned quadrature takes a wide
-     `Linear`'s columns as independent". Both the research note and the reading
-     here recommend holding this stage until a use appears that a stationary reader or
-     `GPWalk` cannot serve; that reverses the decision that uncertain inputs must
-     be supported, so **it is the user's**, not settled.
-  6. **Gate, Jura** at J = 3, 5 and 7, independent outputs, geoML's warping,
-     against plain independent GPs by paired bootstrap on the validation set:
-     CRPS and NLPD no worse.
-     **Measured 2026-10-31 on the research prototype, six seeds, 500 steps: it
-     would fail on CRPS as written.** CRPS/sd against 0.462: J = 3 +0.0019
-     [+0.0006, +0.0033], J = 5 +0.0021 [-0.0000, +0.0042], J = 7 +0.0031 [+0.0004,
-     +0.0057]; NLPD indistinguishable; 0.28-0.45 s/step against 0.09. At most
-     0.7%, and the taper is not the cause: with it off the scores agree to 0.0002.
-     So the node brings nothing on Jura. **Open for the user**: whether "no worse"
-     allows a margin. Recommended: no, a margin chosen after the result proving
-     little; record it as no gain on Jura and describe the node as a soft
-     domain, for data that constrain the domain.
-  7. Experts: dense, then the slots path, after checking how `train_by_expert`
-     treats a taper on a second root. GeoScape trains by Expert wherever a Run
-     has Experts, so this is what lets it offer the node.
-  8. The skill, the changelog, a section in the manual if a gate earned one.
-
-**Low priority — the selection bank as a kernel: a gated mixture of
-anisotropic kernels** (from the Lab review, 2026-12-09; nothing built in
-the package). The covariance `k(x, x') = sum_i w_i(x) w_i(x') k_i(x, x')`,
-with deterministic weights (a softmax over a few trained fields) and each
-`k_i` a stationary kernel with its own range and orientation, is the
-covariance of `sum_i w_i(x) f_i(x)` for independent `f_i`. It is the
-selection taper above with the weights held certain, and it is positive
-definite by construction. It changes the covariance's local shape, where
-`GPWalk` and the transforms move the coordinates instead; and it gates the
-kernels inside one node, where `GaussianMixture` gates whole nodes'
-outputs. The Lab prototypes: `Lab\geoML\Covariance\mixing_weights.py`
-(2-D simulation, two anisotropic kernels), `covariance_weights_net.py`,
-`Scrap\kernel_neural_net.py` (`NonStationarySum`) and `NonStationary` in
-`Scrap\vgp_experimental_layers.py` (none records a result). Pursue it only
-as an arm of this item or of LVA as a transform (section 1, *[geostat]*),
-against the offset taper and `GPWalk` on the folded vein.
 
 **What the gridded-GP research gives geoML as it stands** (assessed
 2026-10-14 from the research project `OneDrive\Claude\Research\Kronecker
@@ -819,6 +332,266 @@ layouts or Walker, most from one layout or one run. The first is built
   quadrature stays for a latent that is not Gaussian, a mixing warping, a
   nugget, and for `Huber`, whose value was not derived. Gate: the trained
   scale, held-out CRPS and step time on Jura's Laplace model.
+
+**M — Low priority: Fourier features as an inducing family, beyond 1-D
+through turning bands** (from the Lab review, 2026-12-09). Variational
+Fourier features (Hensman, Durrande and Solin, 2017) use the Fourier
+coefficients on a box as the inducing variables. `Kuu` is diagonal plus
+low rank for the Matérn 1/2 and 3/2, so no Cholesky is needed. In d
+dimensions the tensor-product basis grows as `(2F+1)^d`. The dark module
+`latent/fourier.py` already avoids that growth the turning-bands way:
+`VFFMatern0/1/2` project the input onto `uniform_directions` and put 1-D
+features on each projection. It is unadvertised, untested and imported by
+nothing. The settled result "the variational family is not why intervals
+tighten" concerns `q`, not the inducing basis, so this is untested rather
+than rejected. Lab prototypes: `Scrap\vgp_gridded_layer_mk12 fourier
+features.py` and `Covariance\variational fourier features.py`. First step:
+bring one `VFFMatern` node up to the current node protocol and measure it on
+Walker against `BasicGP` at equal cost. The edges of the box and the
+directions' coverage in 3-D are the known risks.
+
+**M — Low priority: amortized variational sites** (from the Lab review,
+2026-12-09). `alpha_white` and `delta` as a small network's function of the
+inducing coordinates, instead of free values per point
+(`Lab\geoML\Scrap\vgp_nnet.py`, `NetGP`; unmeasured). The parameters per
+expert would then no longer grow with its inducing points, which bears on
+the finding that many small experts cost more than a few large ones. It
+pulls against the conjugate trainer (section 2, item L), which removes `q`
+altogether. Consider it only if expert scaling reopens.
+
+### Realizations and the walk
+
+**M — The walk's memory beyond 0.9.2** (measured 2026-10-16 on a GeoScape
+network: a size-3 field, a five-step walk, three readers, 32 experts of
+~200 inducing points, 17 active on a batch, a 16 GB card). 0.9.2 took one
+training epoch from ~26 GB (out of memory) to 3.7 GB, in 153 s an epoch:
+each walk step recomputed in the backward pass (10.1 GB), the expected
+kernel's sum over components given a gradient of its own (8.2 GB), and a
+parent several nodes share refreshed and propagated once a pass (3.7 GB,
+half the time) -- the walk sat under four paths and a step walked seven
+times. What is left at the 3.65 GB peak, read off the allocator's trace
+(`tf.profiler` events replayed, the walk's pieces in name scopes): 0.80 GB
+held before the step; ~1.0 GB in the per-expert Choleskys and solves of
+the refresh, forward and gradient (`[17, 3, 227, 227]` for the size-3
+GPs, `[17, 1, 227, 227]` for the size-1 one) -- the model's own size,
+where the peak sits; 0.6 GB in the walk's stored checkpoints, one `h`
+(`[17, n, 3, 3, 227]`) per step for each of the two walks; ~0.2 GB in the
+readers' expected kernel; the rest small or of unknown shape (~1 GB).
+Tried and dropped: recomputing the walked covariance (no gain); the slope
+given the expected kernel's own gradient (1 GB worse -- one Gaussian
+component, four accumulators); recomputing the readers' kernel with
+`tf.recompute_grad` instead (0.24 GB, the executor rebuilt every component
+at once); handing the field's matrices from step to step so their
+gradient comes back as one sum (no gain); TensorFlow's arithmetic
+optimizer switched off (no gain). Ideas that would change the method
+rather than squeeze it:
+- **Fewer, smaller experts.** The expert matrices and `h` grow with the
+  square of the points per expert, and the matrices are now the largest
+  item: the same inducing points in more experts should cost less per
+  batch. Measure memory and score together.
+- **A local `h`.** A walker's sensitivity to the field's normals reaches
+  all `m` inducing points of its expert, but the field it meets is the
+  kernel's reach around its path: keeping only the nearest few dozen
+  points per walker would cut `h`, its checkpoints and its products by
+  `m / k`. Needs a measure of what the truncated covariance loses against
+  the walk-along-draws test.
+- **Fewer checkpoints.** Storing every second step's `h` and recomputing
+  from it halves the 0.6 GB for one more step's work in the backward
+  pass; worth it only if the walk grows longer.
+
+**M — The shared prior draw's fixed part, once per call** (filed
+2026-10-27). A prediction batch at a certain input rebuilds, in every GP
+node, what `_shared_prior_simulate` computes at the inducing points alone:
+the features there, whitened (`_whitened_prior`, `[slots, m, J + 1]`), and
+`chol_r` times them (`[slots, size, m, J + 1]`) -- since 0.12.2 the
+features solved against `K` and `K + D` and the pseudo-observations' noise
+(`_update_parts`, `[slots, size, m, J + 1]` and `[slots, size, m, m]`), the
+same kind of fixed part, not re-measured. None of it depends on the
+batch's rows -- only on the node's seed, its state and the experts in the
+slots. Profiled on the GeoScape Run behind item 45 (four GP nodes, 19
+slots, J = 1024, an RTX 4060 Ti): a batch costs about 0.76 s whatever its
+rows plus 2 ms a row, 99% inside the graph, of it about 0.32 s of float64
+matrix products a 56-row batch spends at the inducing points and the rest
+launching some 3200 kernels. XLA halves the fixed part to 0.38 s, and the
+batches 0.9.11 grows past the estimate spread it: at the steady sizes it is
+about 5% of a batch under XLA (613 blocks, 7.2 s) and 26% on the plain
+graph (132 blocks, 2.9 s) -- the plain graph being what a model saved
+before 0.9.11 predicts with, and a GPU network reading an uncertain input.
+- **What it takes.** The values depend on the node's seed -- the basis and
+  the feature weights are drawn from it, and an operation above shifts its
+  parents' seeds (`_SHIFTS_PARENT_SEEDS`, replayed by `_seed_offset`) -- and
+  on the experts in the slots, which change per group of a prediction by
+  expert. So a cache keyed by seed, held in Variables the traced graph
+  reads, rebuilt at each call's refresh (`refresh_cached`) for every seed
+  the call will draw at. A cache left stale gives other realizations and
+  no error, which is the risk to gate on: realizations with the cache equal
+  to those without, bit for bit, by expert and with every expert, through
+  `Add`/`LinearCombination`, a `GPWalk` riding the field's normals
+  (`_shared_normals`), `predict_node` and `measurement_batches` (which runs
+  eagerly).
+- **The other way round**, deeper: contract the prior with the realizations'
+  normals first (`[slots, m, S]`, S the realizations, against `J + 1`
+  features) so that a row costs `S` columns rather than `J + 1`. What stops
+  it is the blend's rescale, which needs each row's norm over the features
+  -- the same obstacle the experts-as-blocks item names -- and would have to
+  come from the features' Gram matrices across experts.
+- Go only if a plain-graph workload matters enough (old saves, GPU
+  networks with the quadrature); under XLA there is little left to win.
+
+**M — What a walk still costs** (*the first part is done in 0.10.4, the
+other two are open*; measured 2026-11-05, after 0.10.3 cut the
+folded section's training step from 555 to 349 ms on the GPU and from 808 to
+609 on the CPU; `docs/benchmarks/walk_cost.py`, `walk_ops.py`). Three parts
+remain, largest first:
+- *The reader's pathwise draws* -- **done in 0.10.4** (profiled 2026-11-06,
+  `docs/benchmarks/realization_cost.py`): the triangle solved once per call
+  and the two products joined, the features' products in single precision
+  under `quadrature_precision="float32"` (the GPU's default), the chunks
+  compiled with XLA on a GPU outside a tape; the folded section's grid
+  prediction 12.3 -> 5.9 s on the GPU, 22.6 -> 21.7 s on the CPU in float64
+  and 17.8 in float32. What is left of a GPU prediction is the moments,
+  4.6 s at one realization. Contracting the feature weights first would
+  still halve the products, the norms that rescale each draw reading the
+  features whole; not tried.
+- *The moments, compiled with XLA on a GPU* -- **built and dropped
+  2026-11-06**. Profiled on the folded section after 0.10.4 (15 batches of
+  2158 rows): the walk's ten steps 70% of a batch, about 18 ms each, the
+  reader's expert moments 27%; XLA on each step alone bought 14% of the
+  walk, and the prediction's whole graph is refused by XLA on a GPU
+  ("Invalid TensorList shape" where the realizations come in several
+  chunks). Compiling `GPWalk._joint_walk` and a GP node's
+  `_expert_moments` over an uncertain input whole -- a fresh
+  `tf.function(jit_compile=True)` per call inside the outer trace, so it
+  captures no other graph's tensors -- took the folded section's grid from
+  5.9 to 4.5 s (4.6 to 3.1 at one realization), the realizations moving by
+  1.6e-7, the GPU's peak 0.42 GB against 0.63. On the 2026-10-22 GeoScape
+  walk network (many experts, three readers) the first `predict` of a
+  process took **897 s against 655** plain, the second 109 against 206,
+  and the process was killed at a 28 GB cap where the plain path peaks at
+  15.9 GB: every expert and every outer trace is an XLA compilation of its
+  own, kept alive. GeoScape predicts once per process, so the first call
+  is the one that counts. Worth retrying only with one compilation per
+  node and shape kept across calls, which needs the moments' inputs
+  (the node's refreshed state included) passed as arguments rather than
+  captured. Patch kept outside the repository.
+- *The refresh grows as the cube of the inducing points*: they walk
+  themselves every step, m walkers against m points, and at 775 a step is
+  2.0 s against 0.35 at 357. Experts divide it.
+- *XLA for the expected kernel during training on the CPU*: 9.2 ms to 6.7
+  with its gradient, isolated, at the folded section's shapes; never tried
+  in a training step, where XLA as a whole was slower and went NaN before,
+  and on the GPU it bought nothing in the step.
+- *A block prediction under a walk* (added 2026-12-17). Since 0.12.2 a
+  support's points are drawn as plain points are
+  (`_GPNode._support_point_draws`), which made neighbouring blocks
+  correlated again (D12 reversed in `docs/support.md`) and costs 2.7x
+  under a walk: 10 000 blocks of 2x2 sub-blocks at 25 realizations, warm,
+  5.1 -> 14.0 s (a GP on the coordinates 0.9 -> 1.1 s). Not yet timed on
+  Assen 0.17's Run 8 (43 024 blocks). The design rule forbids getting it
+  back by drawing any part per block. **Profiled 2026-12-17**
+  (`docs/benchmarks/walk_block_cost.py`, the gate test's walk network,
+  10 000 blocks of 2x2 at 25 realizations, warm): blocks 7.72 s on the CPU
+  and 0.50 s on the GPU, **the same as the 40 000 sub-blocks predicted as
+  plain points** (7.88 s, 0.48 s); the 0.12.1 path 0.06 s and 0.24 s, cheap
+  because it never drew a block through the walk at all. Run eagerly on
+  the CPU, the reader's `_pathwise_simulate` at the sub-blocks is 92% of a
+  call (2.62 of 2.84 s at 1 600 blocks): the features at every sub-block's
+  realized input, `n m S (J + 1)` cosines. The two candidates filed here
+  are not worth building: the moments computed twice (`_stamp_points`
+  inside `_support_point_draws`) are 1.4% of the call, and the shared
+  prior's fixed part (*once per call*, above) 0.4% with its whitening. So
+  the 2.7x is the price of drawing a support's points as points, not waste;
+  what would lower it changes the arithmetic (XLA for the realization
+  chunks on the CPU, `quadrature_precision="float32"`) or the model. On the
+  GPU the first call, which GeoScape pays, rises from 16.5 to 24.2 s,
+  nearly all of it tracing. *A reader's whitened prior is not
+  standard* (below) puts the covariance between locations off where the
+  features cannot resolve the kernel, and block realizations now inherit
+  it as points do -- the gate
+  (`test_neighbouring_blocks_are_correlated_as_the_field_is`) did not see
+  it, its five inducing points being sparse enough for the first row of
+  that item's table.
+
+**M — A reader's whitened prior is not standard** (found 2026-11-06,
+measured 2026-12-14). `BasicGP._whitened_prior` promises that `G^-1 Phi(Z)
+w` is standard, `G` the Cholesky of the features' Gram `Phi Phi^T + 1e-9
+I`; where the random features cannot resolve the kernel's small
+eigenvalues the Gram falls under the jitter and the draw at the inducing
+points has covariance `L W L^T`, `W = G^-1 Phi Phi^T G^-T`, where `K` is
+promised. Measured exactly (no sampling) with the node's own features,
+Matern32 at range 1, points none closer than a gap:
+
+| points | gap | Gram eigenvalues < 1e-9 | `|LWL^T - K| / |K|` | worst variance | worst covariance |
+|---|---|---|---|---|---|
+| 357 | 0.30 | 0 | 0.000 | 0.000 | 0.000 |
+| 357 | 0.15 | 10 | 0.012 | 0.18 | 0.033 |
+| 600 | 0.15 | 114 | 0.043 | 0.30 | 0.147 |
+
+The rescale to the moments' variance restores each marginal; the
+covariance between locations stays off by those amounts, the folded
+section's 357 points at 0.15 ranges sitting on the second row. **The fix
+is exact and known**: `G G^T = Phi Phi^T + 1e-9 I`, so `W = I - 1e-9 G^-1
+G^-T`, and drawing `G^-1 (Phi w + sqrt(1e-9) e)` with `m` normals `e` of
+the draw's own makes it standard to the bit (the residual's features take
+`m` zero columns beside them). It reaches `_shared_normals`, the coefficients
+in `_shared_prior_simulate`, `prior_parts` in the pathwise draw, the slots'
+padded masks (a padded point's `e` row zero) and every draw's shape, and
+changes every realization a reader draws -- hence M. The table is
+`docs/benchmarks/whitened_prior.py`, the gate for the fix. *Since 0.12.2
+(Better random features, done) the shared prior draw at a certain input and
+a walk's field no longer whiten*: `_shared_normals` is gone and this item
+is left to `prior_parts` in `_pathwise_simulate`, the draw of a GP reading
+an uncertain input, and there only where its inducing points are uncertain
+too (a GP reading a GP): where they are certain (a `GaussianInput`'s) the
+pathwise draw takes the direct update as well, so that a zero variance
+draws what a certain input draws. At uncertain inducing points the direct
+update was not applied, its pseudo-observations there (damped features, a
+stand-in `D`) never having been measured; it is the other candidate fix
+for this path.
+
+### Deep networks and uncertain inputs
+
+**M — Covariance between a node's outputs** (from the expected kernel,
+2026-10-08). Mixing operations drop it, as they drop it for the variances
+today; the closed form takes a full S×S block per pair of locations
+(`det(I + 6Σ/r²)^(-1/2) exp(-3 mᵀ(r²I + 6Σ)⁻¹ m)`) at `[n, m, S, S]` and a
+determinant a pair. Worth it only if a tree mixing columns under a GP
+measures worse than the same tree unmixed.
+
+**M — `UncertainInputGP`, `RadialTrend` and `GradientConstrainedInput`
+under the expected kernel** (from the expected kernel, 2026-10-08). Refused
+under `"joint"`: a GP node on a `GradientConstrainedInput`, a random root
+whose covariance between locations is not carried (its refresh also hands
+on predictions at the directional rows, which no child can read);
+`UncertainInputGP`'s Sobol mixture of marginals is what the
+expected kernel replaces, and it is deprecated since 2026-10-09 (removed
+with the simplification item in section 5); `RadialTrend` is a nonlinear function of its parent's
+mean whose variance is dropped.
+
+**M — The conditioned quadrature takes a `Linear`'s columns as independent**
+(found 2026-10-31 by the research project, measured 2026-12-14).
+`_conditioned_sums`, `_at_input_nodes` and the expected kernel read a
+location's input as independent columns, one variance each: the moment
+protocol carries `var [n, d]` and no covariance between a location's
+columns. A `Linear` over an uncertain GP output makes its columns
+correlated -- perfectly so when it is wider than what it reads. Measured
+in closed form for the Gaussian kernel at unit range (the full covariance
+`v a a^T` against its diagonal, weights from the `Linear`'s prior, 200
+draws, inducing points around the mean; `docs/benchmarks/wide_linear_kernel.py`):
+
+| width | latent variance | largest error | mean error |
+|---|---|---|---|
+| 1 | any | 0 | 0 |
+| 2 | 0.01 / 0.1 / 0.5 | 0.015 / 0.076 / 0.128 | 0.001 / 0.007 / 0.020 |
+| 4 | 0.01 / 0.1 / 0.5 | 0.021 / 0.123 / 0.197 | 0.001 / 0.011 / 0.027 |
+| 8 | 0.01 / 0.1 / 0.5 | 0.033 / 0.132 / 0.185 | 0.001 / 0.005 / 0.011 |
+
+on a kernel of one, the variance in range² of the reader. The fix is the
+columns' covariance: every linear operation carrying a `d x d` block per
+location beside the variance (as `_Joint.within` carries a support's), the
+quadrature drawing its nodes through its Cholesky, the expected kernel
+taking it whole -- hence M. A warning was not added: it would fire on any
+GP reading a mixing `Linear`, the manual's deep inputs among them.
 
 **M–L — Propagate individual realizations through the tree** (requested
 2026-09-08). What happens today: moments at every node. `_GPNode.propagate`
@@ -1202,137 +975,6 @@ draw -- Salimbeni & Deisenroth as written, whose inducing inputs are free
   closed form, though not as mixtures of Gaussians), which would let them
   carry the gap too.
 
-**M — The latent score of a compositional warping counts the direction
-the back-map discards.** `log_lik` scores the D-dimensional Gaussian at the
-warped row. For isotropic noise that splits into the density on the plane
-`1'v = 0` times a one-dimensional Gaussian along `1`, which the output never
-sees. For clr rows (`1'z = 0`) the extra factor rewards `1'f = 0` and adds
-one more `-0.5 log(2 pi sigma²)`; with `1'f` fitted to 0 the noise variance
-that maximizes it is `(D - 1)/D` of the variance on the plane (0.80 at
-D = 5). For `ScaledSimplex` the extra factor makes the redundant latent
-direction fit `sum(x/m)`, a quantity the back-map throws away. Not measured
-on a trained geoML model; the check is to score both warpings with the
-along-`1` component removed and compare fitted noise and CRPS.
-
-**M — A learnable, spatially variable `m(s)`.** Feasible in geoML (user,
-2026-11-13). What it changes: the compensation rule becomes local,
-`s_j = m_j(s)/(1 - m_i(s))`, and equals the log-ratio rule where
-`m(s) = x(s)`; `m(s)` acts as the composition's trend and `zeta` as a
-multiplicative residual, with noise on part *j* scaled by `m_j(s)`.
-`-sum(log m)` now enters the fit, which is right (the `-log D` above is
-the only constant missing). Under the current likelihood a part that is
-zero in a row contributes `log N(0; f_j, sigma²) - log m_j`, unbounded as
-`m_j -> 0` (+9.2 nats from `1e-4` to `1e-8`). Under the censored
-likelihood of the Box–Cox item the same row converges (−1.246), and the
-Fenchel–Young loss is finite at zeros too, so either removes the
-obstacle. Still open: `m(s)` and the GP's own mean both carry a trend, so
-one of them has to be held smooth or low-rank.
-
-**M — Other noise families and a further warping under the censored
-likelihood.** The censored likelihood only needs each part's latent
-density and distribution function. So Laplace or Student-t noise fit in,
-as does a monotone `ψ_k` applied to `w` (e.g. a sinh-arcsinh to normalise
-it). A positive part then contributes `f((ψ(w) - η)/σ) ψ'(w)/σ`, and a zero
-contributes `F((ψ(τ - 1/α) - η)/σ)`. The `τ` integral loses its closed form
-but stays one-dimensional. Its grid has to reach the noise family's 1e-10
-quantile: a ±12 s.d. grid lost 40% of a rare vertex probability under t4.
-`ψ` must be fitted inside this likelihood, not to the marginal of
-`forward(x)`, because there every zero sits at the atom `-1/α`. A non-linear
-`ψ` also breaks the exact shift invariance, so all `D` latent means become
-(weakly) identified. Checked against Monte Carlo for Laplace,
-Gauss + sinh-arcsinh and t4 + sinh-arcsinh (|z| < 2.1); the generic code
-matches the closed form to 9e-7.
-
-**Reference — Prior art for the censored likelihood, and the grain-count
-law as its α = 0 member** (2026-11-19): in `docs/censoring-and-em.md`,
-*Prior art and the grain-count law*. Cite it before any docstring or paper
-describes the likelihood as new.
-
-**M — `CensoredSimplex`'s measurement samples are zero far more often than
-the data** (found 2026-12-14 by E8, `docs/censoring-and-em.md`). On one
-deposit, the assays hold no exact zero. The realizations of the ground are
-zero in at most 1.4% of draws per oxide, but the measurement samples of
-`predict_measurements` are exactly zero 13-50% of the time, SiO2 included,
-which is never censored. The noise is added in the warped space, and the
-simplex's way back sets any part pushed under its threshold to zero. That
-zero mass is nearly all of the share predicted below a limit, 22-56% per
-fold against 1-23% observed, under every treatment of the limits, and it
-enters every oxide's CRPS.
-*To check first:* whether the likelihood prices the zeros it predicts --
-a row with no zero should score the probability that the noise makes none
--- and why the trained noise is this wide. Then compare with a noise added
-before the way back, or one bounded so that a positive part stays
-positive. *Gate:* E8's held-out share below the limit and each oxide's
-CRPS, against the share of zeros in the measurement samples and in the
-data.
-
-**M — An assayed part measured with error, so a closed row's limits can
-hold** (filed 2026-12-14, from the contradicted rows of 0.12.0).
-`CensoredSimplex` takes every assayed part as exact, so the unseen parts of
-a closed row must share exactly what the others leave. A detection limit
-can rule that out -- a lone censored part is the number held itself, and
-parts below limits summing to no more than what is left cannot hold it --
-and since 0.12.0 such rows' censored parts are read as not assayed, with a
-warning to curate the data. The principled reading lets the assayed parts
-carry their own error, so the remainder is uncertain and every limit can
-be on its side. That changes the likelihood: the row's closure becomes a
-soft constraint, and the shift integral gains the assayed parts' error.
-*Gate:* on rows built to contradict their limits, the limits' information
-recovered against reading them as not assayed, and nothing moved on rows
-that do not.
-
-*Bridges to the grain-count law* (2026-11-14). These compare the items above
-with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
-there; Section 9 of `scaled_simplex_entmax.tex` here). Checks:
-`verification/bridge_tos.py` here and `verification/censored_latent.py` there.
-
-**M — Per-part latent noise from grains, and what the "assay" term
-holds.** By the delta method, the latent variance of part *k* equals the
-relative variance of its amount at every α. That is 1/n for n expected
-grains (Poisson check, within 3% at n = 5). At α = 0 the exact values are the
-trigamma, and the digamma minus `log n` for the mean shift: the grain
-report's log-ratio nugget and support bias. So the noise of the volume item
-above splits as
-`σ_k²(v) ≈ σ_assay² + 1/(a_k N_f(V)) + v_grain,k/(m_k v)`: assay error,
-heterogeneity between facies pieces (gamma shape `a_k`, averaged over the
-`N_f(V)` pieces a sample crosses), and grain sampling. The constant fitted
-as "assay error" may hold piece heterogeneity, which is *not* constant
-across supports. One σ per part is required, not optional: no single
-concentration fits all parts unless all grains are equal (grain report,
-Prop. 2). The sum is a delta-method approximation and is unconfirmed as a whole.
-
-**M — Where the censored Gaussian latent stops working: sampling zeros.**
-With the matrix pinning `τ`, a trace part is zero with probability
-`Φ(-1/(α cv_k))` under a censored Gaussian latent, and `e^-n` (or the
-negative binomial `(1 + n/a)^-a`) under the grain law. At n = 1: 0.37
-against 0.16 (α = 1) or 0.023 (α = 0.5). The tails differ in rate
-(`exp(-n/(2α²))` against `e^-n`), and with heterogeneity the censored model
-levels off at `Φ(-√a/α)` = 0.013 (α = 1) at any support. Below about five
-grains per sample, zeros are sampling zeros, and only the discrete grain
-law is right about them. `ScaledSimplex` and its Box–Cox family fit the
-matrix and the major parts. Also: the Box–Cox power that removes the skew of
-a gamma amount is 0.28–0.333 (n = 1 to 300), the Wilson–Hilferty cube root.
-On grain-dominated data a fitted α near 1/3 may reflect sampling noise
-rather than how the parts compensate each other; a separate `ψ` warping
-would separate the two.
-
-**M — Proposals shared with the grain report (unconfirmed).**
-- *Detection limits inside the censored likelihood:* with the rest of the
-  composition unassayed, an assay below detection is the two-missing-parts
-  case, with the hidden part bounded by `t_k`. An exact zero is `t_k → 0`.
-  It is the compositional form of the Tobit likelihood (Done). *Built for 0.12.0
-  on both routes; on one deposit it earned nothing held out (E8).*
-- *Blocks larger than the range:* one latent mean and one variance per
-  sample leave systematic error (here 0.008–0.015; the grain report's
-  25 m blocks lose 0.02–0.04 g/t to point averaging). Averaged point
-  marginals are overconfident. Joint posterior draws of the sub-block
-  latents, each pushed through the back-map and then averaged, could keep
-  both the shape and the uncertainty.
-- *`m(ℓ)` from facies:* `m(ℓ) = Σ_c u_c(ℓ) m_c`, with `u_c` from Gaussian
-  indicators (as in the grain report's inference). This gives the learnable
-  scale a few global parameters and settles the trend identifiability noted
-  in the `m(s)` item.
-
 **M — Survey error as a location variance from the drillhole.** The use
 case for `GaussianInput` on coordinates: `as_point_data` returning a
 `GaussianData` whose variance grows down the hole from a declared survey
@@ -1340,182 +982,6 @@ accuracy, by minimum-curvature error propagation of dip and azimuth. Without
 it there is no honest source of coordinate variance. The primary stated use
 — high-dimensional inputs with missing entries — also has no container
 helper; the benchmark builds both by hand.
-
-**L — *[geostat]* Locally varying anisotropy, as a transform.** Every
-transform is a globally constant ellipsoid, so the package cannot say that
-the structure turns. The literature does LVA with graph distances because
-kriging has nowhere else to put the orientation; that route is
-non-differentiable and its metric is not Euclidean, so the induced
-covariance is not positive definite in general. geoML has a better route it
-is not using: `StructuralField` already fits an orientation field, so an
-`AnisotropyField` transform reading local orientation from it is LVA
-end-to-end differentiable, trained by the same ELBO as everything else.
-Folded stratigraphy and vein swarms are where kriging visibly fails. Open:
-fit the field and freeze it, or train it jointly and risk orientation and
-range trading against each other unidentifiably. Measure the frozen version
-first — it is also the fallback.
-
-**L — Mixtures of GP nodes for multimodal distributions.** *Partly built:
-`latent.GaussianMixture` (0.8.0, experimental) and
-`likelihood.LikelihoodMixture` (0.8.6); what is left is under "Open"
-below.* Nothing can say
-"this field is drawn from one of K regimes": every composition stays
-unimodal-Gaussian in the latent, and multimodality can only come from the
-warping, which is a global marginal reshaping rather than a spatial
-selection. Two gating designs, and the second is the interesting one: a free
-spatial gate, or **the gate read from a modelled rock type**, which is the
-classic domain-then-grade workflow made joint and *soft*, so domain
-uncertainty finally propagates into the grade instead of being frozen by a
-hard contour. To settle first: the ELBO of a mixture latent, the simulation
-path (draw the gate per realization so realizations are single-regime and
-the multimodality lives across the ensemble), and the new kind of edge the
-second design needs — a gate reading another variable's latent couples two
-likelihood heads, which the network never does today. Gate: a deposit with
-genuinely regime-split grades, scored held-out against the hard-domained
-workflow; the soft gate must beat the hard cut to earn its complexity.
-
-*Started 2026-09-25 (0.8.0): the free gate is `latent.GaussianMixture`,
-internal in the catalogue.* Settled in design: a soft blend per realization,
-`y = Σ softmax(w)_k c_k`, no temperature and no hard mode; K weights; the
-moments from fixed Sobol points over the weights, taken independent of the
-components; a leaf that is not Gaussian trains its continuous likelihood on
-the realizations (`gaussian` on every node), a likelihood with no samples
-path moment-matching with a warning. Measured
-(`docs/benchmarks/gaussian_mixture_gates.py`, 1-D sinusoids):
-- *Split at a boundary*: passes, RMSE 0.161 / CRPS 0.043 against one GP's
-  0.192 / 0.078, switch at 4.79 against the boundary at 5 — but only with
-  components smoother than the jump. On the GP's own root one component
-  fits everything (share 1.00). A `BasicGP` has unit prior variance, so
-  the node carries its own `amplitude` on the weights (decided 2026-09-25;
-  through `Scale` instead, 0.153 / 0.046). It trains to its ceiling of
-  100: the switch wants to be a step. Drawn
-  (`docs/benchmarks/figures/gaussian_mixture_gate1.png`), the components
-  are not "the left regime and the right": one smooth curve follows the
-  data left of the boundary and again past 7.5, the other only bridges
-  [5, 7].
-- *Against the construction in use* (chapter 5's deep GP: the input and
-  an inner two-column GP concatenated under an outer GP, root range 2):
-  RMSE 0.151 / CRPS 0.049 with the default kernels, 0.162 / 0.052 with the
-  chapter's spherical outer kernel. It follows the jump as closely as the
-  mixture, a better RMSE than its 0.161, but overshoots it (1.3 against
-  1.0 just before, ringing after) inside a band too narrow to cover the
-  miss, so the mixture's CRPS (0.043) is the better. Neither is bimodal on
-  the crossing curves. The deep GP's bound was still oscillating at 1000
-  iterations (step spread 0.34 against the mixture's 0.002). So on this
-  gate the mixture's gain over the construction in use is calibration, not
-  accuracy — too thin to make the node public on its own.
-- *Curves crossing throughout*: fails. The mixture blends the two into
-  their mean, no realization near either; the expected log-likelihood
-  rewards agreeing with each sample, and the weights never learn to switch
-  sample by sample.
-- *The training draws are the same every iteration* (`seed=options.seed`
-  on every step): the Monte Carlo bound is a fixed-sample average, biased
-  rather than noisy (fixed by fresh training draws, the default since
-  0.9.3).
-
-Open: the real-deposit gate against hard domains (likely Jura) before the
-node is public; Monte Carlo paths for the categorical likelihoods, so a rock-type
-leaf that is not Gaussian can train on its realizations; and the gate read
-from a rock-type leaf, where the indicator rule (the largest latent) and
-the mixture's softmax read one latent through two different links.
-
-**L — `LithologicalControl`: the logged rock type as an observation of the
-population** (requested 2026-10-31; proposed, nothing measured yet). Reading
-a rock type and a `LikelihoodMixture`'s shares off one latent node ties the
-*field*, and the effect is weak. Given the share columns `g`, the rock `c` and
-the population are independent:
-`log p(c | g) + log Σ_k π_k(g) exp(t_k)`, with `t_k` population k's expected
-log-density of the metals. The rock reaches a row's population only by moving
-`g`, and three things blunt that. A row's log-odds of population is
-`Δlog π + Δt`, and `Δt` likely dominates at an assayed row: in-sample agreement
-with `Code_Simple` above is 0.94 in every arm, including the one that never
-sees the rock. The mixture's own `amplitude` and `bias` let the shares' contact
-sit away from the rock's. And one field has several read-outs: a separate
-probit per column in training, `probability`, the largest column in a
-realization, a scaled softmax in the shares. With the rock on every logged
-interval, the rock's own call has recall 0.219 on Tom East and the shares
-0.555, off the same columns.
-
-This class ties the *label*: one likelihood over both variables, with a trained
-`P(c | k)`, populations by rock categories, and per row
-
-`log Σ_k π_k(g) · P(c | k) · exp(t_k)`
-
-`exp(t_k)` dropping out where a row has no assay and `P(c | k)` where it has
-no log. The rock then sits in the same sum as the metals, so it decides
-ambiguous rows' population directly, and through them each population's noise
-and warping. The rock's probability is `Σ_k E[π_k] P(c | k)` and its
-realizations come from the `population` store, so there is one contact.
-`amplitude` and `bias` stay and can no longer separate the two. An identity
-`P(c | k)` would be hard domains, forcing the rows where the log and the assay
-disagree (6% on Tom East) into the wrong population; trained, it absorbs them
-and reports how often they disagree. The number of populations need not match
-the number of categories.
-
-What it asks for:
-- **One likelihood reading two variables.** `_data_log_lik` gives each
-  likelihood its own variable and adds the results, and a sum inside a log does
-  not split that way. How a likelihood is named against two variables, and how
-  `predict` writes both, is the first design question; `update`,
-  `cross_validate`, `predict_measurements` and the catalogue all follow from it.
-- **Contact rows.** `is_boundary` needs a term; `log π_a + log π_b`, which
-  peaks at equal shares, is the natural candidate.
-- **The start.** `P(c | k)` starts from the clustering's overlap with the log,
-  or the population labels can switch.
-
-**Check before building**, on Tom East's tied arm: count the rows whose
-`responsibilities` change population with and without the rock. If almost none
-do, the assay decides the populations, and the class would change mainly the
-rock-only rows and the rock's contact, not the grades.
-
-**Gates**, against the tied and the metals-alone arms above, out of fold by
-hole: CRPS per metal; balanced accuracy of the rock on every logged interval;
-and the rock's probabilities against their own frequency, since the indicator
-they replace overstates its confidence (0.10.0: stated 0.821, right 0.680 on
-chapter 16). The rock type is barely predictable between holes on Tom East, so
-a large CRPS gain is not to be expected. The rock's scores in the tables above
-were taken before 0.10.0, when `predict` read a density; on chapters 6 and 16
-the fix moved under 1% of the grid's labels, and its effect on Tom East has not
-been measured.
-
-**S — Start a heavy-tailed noise under a log-like warping on the side
-with a finite mean** (requested 2026-10-15, after a GeoScape mixture that
-would not show its two populations; the warning it also asked for was
-built in 0.9.3, `_warn_log_tail`). `EpsilonInsensitive` trains its epsilon to
-zero and is a Laplace; pushed back through a log-like link (`Log`,
-`CenteredLogRatio`, `BoxCox` near zero) its exponential has a finite mean
-only where the noise rate exceeds the spread it is scaled by, the pole the
-Jura metals sat at (`2·sigma_log/c = 1` for the second moment, half that
-for the first). Measured on the Macpass assays (record 6ba2eb70, a
-`LikelihoodMixture` of two `EpsilonInsensitive` populations over
-`CenteredLogRatio(4) → PCA(4, 3)`, 120 epochs of `train_by_expert`): the
-waste population's clr spread is 1.86 on its first axis and the rate
-starts at 1, so its integrated ground value read 1.67 % Zn against a
-centre of 0.04 %, came down only as the rate climbed (2.6 by epoch 120),
-and the ground simulations reached the data's low-Pb mode at 0.011 against
-the data's 0.100. The same network with Gaussian populations: 0.040, the
-measurement draws at exactly the data's 0.100, the waste population's Zn
-0.20 % against 0.33 % -- at a bound 345 nats lower, as on Jura. What is
-left: `initialize` setting the noise rate from the spread the warping
-leaves (above `sigma` for a finite mean, `2·sigma` for a finite variance),
-so training never passes through the explosive region. It changes the
-starting point of every such model, so measure it on Jura and the Macpass
-record before making it the default.
-Initialization of the mixture itself was ruled out on the way: its
-clustering put population 0 at waste (0.04 % Zn) and population 1 at ore
-(8.8 % Zn), and they stayed apart throughout.
-
-**L — A likelihood subsystem** (raised 2026-10-01, deferred). Likelihoods
-composed as warpings are chained: a small protocol every component
-implements (the latent columns it reads, its log density in data space at
-quadrature nodes or realizations, its back-transform with the noise
-integrated out, a measurement draw, `initialize`) and combinators over it --
-the mixture above, today's `Mixture` as a configuration of it, and
-**physics-driven likelihoods** whose mean is a known function of several
-latent columns (a forward model), trained on realizations through the path
-non-Gaussian leaves use. To settle when taken up: the protocol, the naming
-of the family (`Mixture` against `LikelihoodMixture`), and a first forward
-model.
 
 **M — A sampling-based conditioned quadrature for training** (filed
 2026-10-30, from the GP-NN link research project, whose stage A is the
@@ -1778,118 +1244,645 @@ sit at rows of small variance.
   understood; (4) the clamp, as a modelling question of its own; (5) stage B
   finished, if (4) leaves it worth doing.
 
----
+### Network structure and non-stationarity
 
-**M — What a walk still costs** (*the first part is done in 0.10.4, the
-other two are open*; measured 2026-11-05, after 0.10.3 cut the
-folded section's training step from 555 to 349 ms on the GPU and from 808 to
-609 on the CPU; `docs/benchmarks/walk_cost.py`, `walk_ops.py`). Three parts
-remain, largest first:
-- *The reader's pathwise draws* -- **done in 0.10.4** (profiled 2026-11-06,
-  `docs/benchmarks/realization_cost.py`): the triangle solved once per call
-  and the two products joined, the features' products in single precision
-  under `quadrature_precision="float32"` (the GPU's default), the chunks
-  compiled with XLA on a GPU outside a tape; the folded section's grid
-  prediction 12.3 -> 5.9 s on the GPU, 22.6 -> 21.7 s on the CPU in float64
-  and 17.8 in float32. What is left of a GPU prediction is the moments,
-  4.6 s at one realization. Contracting the feature weights first would
-  still halve the products, the norms that rescale each draw reading the
-  features whole; not tried.
-- *The moments, compiled with XLA on a GPU* -- **built and dropped
-  2026-11-06**. Profiled on the folded section after 0.10.4 (15 batches of
-  2158 rows): the walk's ten steps 70% of a batch, about 18 ms each, the
-  reader's expert moments 27%; XLA on each step alone bought 14% of the
-  walk, and the prediction's whole graph is refused by XLA on a GPU
-  ("Invalid TensorList shape" where the realizations come in several
-  chunks). Compiling `GPWalk._joint_walk` and a GP node's
-  `_expert_moments` over an uncertain input whole -- a fresh
-  `tf.function(jit_compile=True)` per call inside the outer trace, so it
-  captures no other graph's tensors -- took the folded section's grid from
-  5.9 to 4.5 s (4.6 to 3.1 at one realization), the realizations moving by
-  1.6e-7, the GPU's peak 0.42 GB against 0.63. On the 2026-10-22 GeoScape
-  walk network (many experts, three readers) the first `predict` of a
-  process took **897 s against 655** plain, the second 109 against 206,
-  and the process was killed at a 28 GB cap where the plain path peaks at
-  15.9 GB: every expert and every outer trace is an XLA compilation of its
-  own, kept alive. GeoScape predicts once per process, so the first call
-  is the one that counts. Worth retrying only with one compilation per
-  node and shape kept across calls, which needs the moments' inputs
-  (the node's refreshed state included) passed as arguments rather than
-  captured. Patch kept outside the repository.
-- *The refresh grows as the cube of the inducing points*: they walk
-  themselves every step, m walkers against m points, and at 775 a step is
-  2.0 s against 0.35 at 357. Experts divide it.
-- *XLA for the expected kernel during training on the CPU*: 9.2 ms to 6.7
-  with its gradient, isolated, at the folded section's shapes; never tried
-  in a training step, where XLA as a whole was slower and went NaN before,
-  and on the GPU it bought nothing in the step.
-- *A block prediction under a walk* (added 2026-12-17). Since 0.12.2 a
-  support's points are drawn as plain points are
-  (`_GPNode._support_point_draws`), which made neighbouring blocks
-  correlated again (D12 reversed in `docs/support.md`) and costs 2.7x
-  under a walk: 10 000 blocks of 2x2 sub-blocks at 25 realizations, warm,
-  5.1 -> 14.0 s (a GP on the coordinates 0.9 -> 1.1 s). Not yet timed on
-  Assen 0.17's Run 8 (43 024 blocks). The design rule forbids getting it
-  back by drawing any part per block. **Profiled 2026-12-17**
-  (`docs/benchmarks/walk_block_cost.py`, the gate test's walk network,
-  10 000 blocks of 2x2 at 25 realizations, warm): blocks 7.72 s on the CPU
-  and 0.50 s on the GPU, **the same as the 40 000 sub-blocks predicted as
-  plain points** (7.88 s, 0.48 s); the 0.12.1 path 0.06 s and 0.24 s, cheap
-  because it never drew a block through the walk at all. Run eagerly on
-  the CPU, the reader's `_pathwise_simulate` at the sub-blocks is 92% of a
-  call (2.62 of 2.84 s at 1 600 blocks): the features at every sub-block's
-  realized input, `n m S (J + 1)` cosines. The two candidates filed here
-  are not worth building: the moments computed twice (`_stamp_points`
-  inside `_support_point_draws`) are 1.4% of the call, and the shared
-  prior's fixed part (*once per call*, above) 0.4% with its whitening. So
-  the 2.7x is the price of drawing a support's points as points, not waste;
-  what would lower it changes the arithmetic (XLA for the realization
-  chunks on the CPU, `quadrature_precision="float32"`) or the model. On the
-  GPU the first call, which GeoScape pays, rises from 16.5 to 24.2 s,
-  nearly all of it tracing. *A reader's whitened prior is not
-  standard* (below) puts the covariance between locations off where the
-  features cannot resolve the kernel, and block realizations now inherit
-  it as points do -- the gate
-  (`test_neighbouring_blocks_are_correlated_as_the_field_is`) did not see
-  it, its five inducing points being sparse enough for the first row of
-  that item's table.
+**S–M — Network presets** (requested 2026-10-14). Common patterns that
+today take several nodes wired by hand, offered as one:
+- `ReduceSum(parent)`: the sum of a node's outputs into one, which today
+  is a `SelectInput` per column and an `Add` over them (the user's name for
+  the selector was `SelectVariable`; the node is `SelectInput`).
+- A linear combination with spatially varying weights: the outputs of
+  one node weighted, location by location, by the outputs of a weights
+  node and summed -- `ReduceSum(Multiply(values, weights))`, the GP-based
+  analogue of geographically weighted regression, where
+  `LinearCombination` has constant weights.
+The GeoScape network that found 0.9.1's `Concatenate` bug built exactly
+the second by hand (`Multiply`, eight `SelectInput`s, two `Add`s), so the
+hand-wired form is error-prone as well as long. Decide first whether a
+preset is a **function that returns ordinary nodes** -- nothing new in a
+save, which replays the underlying nodes, and nothing new to keep
+importable forever -- or a **class** (one node in the diagram and the
+catalogue, a cheaper single sum instead of k selections, but a new dotted
+path saves will record, a `_catalogue` declaration and a stand-in in
+`test_catalogue.py`, and its own `propagates_inducing` and `_GAUSSIAN`:
+a sum of Gaussian outputs is Gaussian, a product is not, so the weighted
+form trains on realizations like any `Multiply` leaf). Either way the
+catalogue must offer it, since GeoScape builds networks from it. Gate: the
+preset gives the hand-wired network's bound and prediction to the bit,
+and trains under `train_svi` and `train_by_expert`. The weighted form
+may be better served by the Gaussian node of the next item, which would
+make that half of this preset unnecessary.
 
-**M — A reader's whitened prior is not standard** (found 2026-11-06,
-measured 2026-12-14). `BasicGP._whitened_prior` promises that `G^-1 Phi(Z)
-w` is standard, `G` the Cholesky of the features' Gram `Phi Phi^T + 1e-9
-I`; where the random features cannot resolve the kernel's small
-eigenvalues the Gram falls under the jitter and the draw at the inducing
-points has covariance `L W L^T`, `W = G^-1 Phi Phi^T G^-T`, where `K` is
-promised. Measured exactly (no sampling) with the node's own features,
-Matern32 at range 1, points none closer than a gap:
+**L — Spatially varying weights as a Gaussian node (the offset taper)**
+(requested 2026-10-26, planned 2026-10-30, from the research project
+`OneDrive\Claude\Research\Deep taper\`, report `report/main.pdf`, run against
+0.9.8 at `f83603e`).
+**State, 2026-10-31**: stages 1-4 are built on `tapered-gp`, not committed and
+in no release. The fold gate passes only at its minimum as first specified.
+The research project's follow-up (under stage 4, from its `report/geoml_note.pdf`)
+found better forms that have not been run on the node, and that contradict part
+of the design below; the statements it overturned are corrected where they
+stand. Open for the user: whether stage 5 is held, and whether stage 6's "no
+worse" allows a margin.
+Today a combination whose weights vary in space is a `Multiply` of a
+weights node and the values -- a product, not Gaussian, so a leaf like it
+trains on `training_samples` realizations, passes no inducing points on,
+and nothing can sit on it.
+- **The model**: for output m, `z_m = sum_j a_mj g_mj f_j`, with shared
+  basis GPs `f_j` (covariance `k_j`), an LMC matrix `a`, and an
+  *offset-normalized* weight `g_mj = (sqrt(kappa_j) xi_j + w_mj) / d_mj`
+  -- a random global intercept `xi_j` shared by the outputs of basis j, the
+  weight GP `w_mj` (mean `mu`, covariance `C`), `d_mj` making the weight's
+  second moment one everywhere. Its covariance is closed:
+  `sum_j a_mj a_m'j k_j T_j`, `T_j = (kappa_j + mu_mj mu_m'j + [m = m']
+  C_mj) / (d_mj d_m'j)` (the report's Proposition 7, checked against 1e6
+  Monte Carlo draws, PSD in 100 random configurations), and with `w = 0`
+  or `kappa -> infinity` it is exactly the LMC. Proposition 8 builds a
+  Gaussian process with that covariance from ordinary GPs, so the node is
+  a GP node: inducing points pass through, nodes stack on it, and no
+  Monte Carlo is needed. It matches the product model's first two moments
+  jointly, so its mean is the product model's best linear predictor; it
+  drops the product's heavy tails where the weights are uncertain
+  (excess kurtosis up to 6). Uncertain weights shrink the outputs'
+  cross-correlation toward `kappa / (kappa + 1)` instead of inventing it.
+  **Measured 2026-10-31**: the heavy tails are the prior's (excess kurtosis
+  median 3.3, up to 4.9); conditioned draws show almost none (median 0.01,
+  largest 0.17), so there is little to drop once there are data. The floor is
+  `E[k_s] (kappa + rho_w) / (kappa + 1)`, `rho_w` the taper's own far
+  correlation, so `kappa / (kappa + 1)` needs `rho_w = 0`. The two-moment proof
+  at a certain input holds.
+- **Measured in the report**, on Jura's seven metals (one split, three
+  seeds; the research's own exact models, so not yet under geoML's
+  likelihoods and warpings):
+  - **RMSE/sd** at J = 3, 5 and 7 bases: the offset taper 0.975, 0.966
+    and 0.960; the exact LMC 0.991, 0.992 and 0.989; geoML's
+    `Multiply` network 0.969 at J = 3 and 1.037 at J = 7 (56 GP nodes,
+    worse than kriging).
+  - **CRPS/sd** for the offset taper: 0.471, 0.462 and 0.460. At J = 7 it
+    is the best exact model on all three scores.
+  - **Against the LMC with the same bases**, both tapers win on squared
+    error and CRPS, the bootstrap intervals excluding zero.
+  - **Against seven independent GPs**, nothing wins decisively.
+  - **The unnormalized (linear) weight** has the highest objective and the
+    worst NLPD: it overfits the variance, which the normalization stops.
+  - **On the folded-vein benchmark**, a bank of four fixed orientations
+    selected by such weights, its range cap at 30 m, beat the stationary
+    model with 5 holes (IoU 0.842 against 0.816). The offset taper scored
+    0.849 and `GPWalk` 0.859. With 3 near-vertical holes only `GPWalk`
+    beat the stationary model, narrowly.
+- **What the report does not say.** With 3 near-vertical holes the offset
+  taper is clearly worse than a stationary model under geoML's indicator
+  (IoU 0.656, log score 0.458, 3.3 bodies, against 0.709, 0.270, 1), and
+  worse than the selection bank (0.685, 0.388, 2), which also keeps one body
+  with 5 holes. On the fold it works as a soft domain, anticorrelated across
+  the boundary, not as anisotropy: free bases grew into a trend in every run.
+  The selection taper stays the recorded alternative.
+- **Decided 2026-10-30** (a grilling session; these replace the options
+  listed here before):
+  - **The node**: `TaperedGP(parent, tapers, kernel=None, ...)`, a subclass
+    of `MultiStructureGP`, experimental. `tapers` is a list of nodes, one per
+    output, so `size = len(tapers)`; every taper has one column per basis, so
+    `J` is their common size, independent of the parent's. Each basis reads
+    the whole parent, with ranges per parent dimension (the measured form).
+    No per-basis rotation: a `Linear` wider than the hidden layer under it
+    gives orientation through the ranges, up to their ceiling. **Measured
+    2026-10-31, this reason is wrong**: the `Linear` gives reach, not
+    orientation (stage 4).
+  - **Outputs are independent** (the report's option A, one output at a
+    time). Each output has its own taper and so its own `K`, `M` Choleskys a
+    step where a `BasicGP` has one. It does not replace a `Multiply` network
+    with bases shared across outputs; that needs its own evidence, since on
+    Jura nothing beat independent GPs decisively.
+  - **`offset`**: one per basis, shared by the outputs, trainable, starting
+    at 1 within 1e-4 to 1e4. Large switches the taper off, leaving a
+    `MultiStructureGP`.
+  - **The taper's parents are independent of the bases**, by construction,
+    so no covariance between them is needed, and none between a taper's
+    columns. What a taper needs is each column's own `C(x, x')` at any two
+    point sets, through a new method `_pair_covariance(x1, x2)`, recursive:
+    exact for a GP on a certain input on any root (`k12 - k1 (K+D)^-1 k2`)
+    and the linear operations; approximate for a GP on an uncertain input
+    (`E[k(h1, h2)] - l1 (K+D)^-1 l2`, which drops the mean's spread between
+    locations; on a hand-set GP on a GP it correlates 0.94 with the model's own
+    realizations at nearby pairs, rms 0.030 on covariances of 0.09, Monte Carlo
+    0.011). **Its diagonal is its own, never the node's variance**, which may
+    read either side of it, so that `d` and `T` stay PSD with a unit diagonal
+    and no jump at coincident points (the first design put the variance there;
+    a test found it smaller at some locations, which could break positive
+    definiteness). Refused for `Multiply`, `Exponentiation`, `GaussianMixture` and
+    `GPWalk`, though the taper needs only `E[w w']`, so `Multiply` could come
+    later. Experts blend as `sum_e sqrt(pi_e(x) pi_e(x')) C_e(x, x')`: PSD, and
+    at a certain input its diagonal is the variance the blend reports. At an
+    uncertain input its correlation against draws reads RMS 0.053-0.059, Monte
+    Carlo 0.016 (2026-10-31).
+  - **Certain and uncertain inputs are both supported.** The taper is a fixed
+    `[n, m]` factor computed at the coordinates, whatever the input does, and
+    adds no second moment of its own: at a certain input the variance is
+    `1 - k (K+D)^-1 k^T` (the report's Proposition 8 and what it measured; the
+    Isserlis line once written here is dropped). At an uncertain input the
+    existing conditioned second moment takes `k_q = sum_j a_j^2 k_j(h_q, Z |
+    h_q) o T_j(x, Z)` and `K = sum_j a_j^2 E[k_j(Z, Z)] o T_j(Z, Z)`, always by
+    the 64-point quadrature, since the closed form's fixed `[m, m]` matrix
+    would need one per row. `MultiStructureGP` itself keeps its flag and its
+    bits. Expected about `J` times the quadrature's time, on networks where it
+    is already 83% of a step; measured about `2J` (stage 5).
+  - **Realizations are the full draw.** `g_mj,s = (sqrt(kappa_j) xi_js +
+    w_mj,s) / d_mj`, `z~_m,s = sum_j a_j g_mj,s f_mj,s` by random features, and
+    `z_m,s = z~_m,s + k K^-1 (K (alpha + R eta_s) - z~_m,s(Z))`. Exact in two
+    moments at a certain input, non-Gaussian where the weights are unknown
+    (the product's own tail). At an uncertain input, `k` is the draw's
+    conditioned kernel times `T`, rescaled to the reported variance as
+    `_pathwise_simulate` does. Seeds stay keyed by node name, so batch
+    invariance holds and the draws at `Z` can be cached. `Spherical` and
+    `Cubic` bases are refused, having no features, and so are tapers whose
+    realizations leave a gap (`MultiStructureGP`, `AdditiveGP`, `TaperedGP`).
+  - **The weights enter through the moments of `q(w)`**, as every
+    expected-kernel node's input does, so the bound is not comparable with
+    a `Multiply` network's. The report's tapered models reached much
+    higher objectives without better maps: choose on held-out data.
+- **Stages**, on a branch `tapered-gp` in its own worktree. Stages 1-4 do not
+  wait for the research project; stage 5 reads its derivation of the
+  uncertain-input moments:
+  1. `_pair_covariance` on the nodes above, with the Expert blend: against
+     draws of the posterior, PSD, the diagonal its own. (The reported variance
+     on the diagonal, as first written here, is indefinite: smallest eigenvalue
+     -0.11 to -0.047. `C(x, x)` sits RMS 0.07-0.08 from the reported variance,
+     which moves `T` by RMS 0.03; the effect on the fold is not measured.)
+  2. `TaperedGP` at a certain input and one Expert, refusing the rest with
+     messages in `_check_expected_kernel`. The report's Propositions 7 and 8
+     as unit tests (`verification/prop7_svc_taper.py`,
+     `prop8_gaussian_construction.py`): the covariance against draws of the
+     generative model, positive definiteness, and `kappa -> infinity` giving
+     `MultiStructureGP`. The catalogue's declaration comes here, since the
+     completeness test demands it: `parents` slots, the `len` size rule,
+     `gaussian` true, `trainable` (`weights`, `ranges_{i}`, `offset`), a
+     stand-in in `test_catalogue.py`, the refusals in `_conditioned_builds`.
+  3. The full draw at a certain input: the ensemble's two moments against
+     the node's.
+  4. **Gate, the fold at a certain input**, six seeds, basin hits counted:
+     the hierarchical indicator, waste a `BasicGP`, ore this node, against the
+     stationary model and `GPWalk` rerun on today's code. With 5 holes it must
+     beat stationary on IoU, Brier and log score on at least 5 of 6 seeds,
+     which also tests the departures from the report (no rotations,
+     compositional shares, range priors, geoML's variational family). 3 holes
+     is recorded without blocking, and the docstring says it. **Failing stops
+     the item, which moves to Settled with its numbers.**
+     **Measured 2026-10-31** (`docs/benchmarks/fold_regression/fold_tapered.py`
+     on `tapered-gp`): IoU, Brier, log score with 5 holes, stationary 0.790,
+     0.0458, 0.172. At x/2, the node directly on the coordinates **fails**, 0 of
+     6 (0.782, 0.0473, 0.174). With a `Linear(4, unit_norm=False)` as its parent,
+     then read as the design's replacement for rotations, it **passes at the
+     minimum**, 5 of 6 on all three together (0.864, 0.0316, 0.167); seed 3
+     stands at a bound 20 nats lower at 500 steps with IoU 0.759. The log score's
+     margin is small on two of the five (0.1709 and 0.1633 against 0.1715), and
+     `GPWalk` stays far ahead on it (0.101). A unit-norm `Linear` fails (0.767, 1
+     of 6); why was not looked into. With 3 holes the free-weight form loses on
+     all six (0.681, 0.0796, 0.448, 2.2 bodies, against 0.701, 0.0676, 0.306, 1),
+     at a higher bound. The `GPWalk` rows are the research project's at
+     `fcd2a02`, this branch's base, not rerun here. The node matches the research
+     prototype to the third decimal of the bound over 100 steps.
+     **Why the margin is thin, off the gate's maps**: the free-weight form's
+     good seeds halve the area wrong at p = 0.5 (3.2% of the section against
+     6.0%) but not the area confidently wrong, error above 0.9 (2.1% against
+     1.8%), with 2.9% of the section undecided against 16.7%. With 3 holes the
+     area wrong is the same (9.0% against 8.8%) and the area confidently wrong
+     nearly double (5.8% against 3.2%): the node cuts the vein at the gap between
+     holes and is sure of the cut.
+     **The research project's follow-up, 2026-10-31**
+     (`experiments/tg_fold.py`, its `report/geoml_note.pdf` and `main.pdf`), on
+     its prototype, 6 seeds unless stated, the same section, 500 steps. IoU,
+     Brier, log score, seeds beating stationary:
+     - **Long scale, no `Linear`** (the coordinates at x/20 instead of x/2):
+       0.884, 0.027, 0.148, 6 of 6, one body, 0.26 s/step. So the node on the
+       coordinates can beat stationary, and the sentence saying otherwise in its
+       docstring on `tapered-gp` (written from the x/2 run alone) is false and
+       has to go, with "needs a parent with directions of its own". All four
+       bases of the `Linear` form share one azimuth (145-149 degrees), main ranges
+       97-146 m by 23-26 m on a 16 by 20 m section, and the taper makes the
+       structure: ore-waste correlation at 4-8 m falls from 0.83 to -0.04 with
+       it. The x/20 run changes the start and the ceiling of the ranges together,
+       so it does not say which matters, nor whether that is why the unit-norm
+       `Linear`, which cannot shrink the coordinates, fails.
+     - **`Linear(4)` with the offset fixed at 1**: 0.889, 0.025, 0.124, 6 of 6,
+       seed 3's poor start gone, 0.23 s/step. Trained, the main basis's offset
+       falls to about 0.09. `parameters["offset"].fix()` does this on the node
+       with no new code. Offset fixed at 10 or 100, or started at 10: about 0.709,
+       3 bodies. A small fixed offset costs too (0.01: 0.815, and 0.566 with 3
+       holes). Per-column tapers also clear seed 3 (0.890, 0.025, 0.143, 6 of 6) at
+       twice the time. Fixed offset with long scale was not tried together.
+     - **With the taper off** (`Linear(4)`, offset fixed at 1e4; 3 seeds): 0.697,
+       0.073, 0.298, 3 bodies.
+     - **Steps**: at 2000, seed 1, stationary reaches 0.820, log 0.141 (3 holes
+       0.730, 0.290); `Linear(4)` 0.890, 0.117 (0.703, 0.472); offset fixed at 1
+       0.888, 0.099 (0.706, 0.452). Seed 3 recovers to 0.838 with one body, so its
+       poor start is partly slow convergence. One seed each, and `GPWalk` was not
+       rerun at 2000. The gate does not state a step count; it should.
+     - **3 holes**: no setting tried keeps stationary's scores along with the
+       5-hole gain. Best with the gain: per-column 0.699, log 0.449; offset fixed
+       at 1 0.685, 0.424. `GPWalk` alone wins here (0.733, 0.054, 0.239).
+     - **The bound does not pick the form**, at 5 holes: mean bound -66 for long
+       scale (log 0.148), -80 for the fixed offset (0.124), -81 for the `Linear`
+       with a trained offset (0.167), -93 for `GPWalk` (0.101), -104 for
+       stationary (0.172).
+     - **Time**, one job at a time, 12 threads, tracing excluded, 5 holes, in
+       s/step: stationary 0.089, `Linear(4)` 0.239, long scale 0.263, fixed offset
+       0.230, per-column 0.514, `GPWalk` 1.721.
+     **Still to do at this stage**: run long scale, the fixed offset, and both
+     together on the node itself, since only the two forms above were compared
+     with it. These forms were chosen among about thirty on this one section and
+     these seeds, and a seed only changes the start, so rerunning the same gate
+     cannot confirm them: state the step count and add a hole layout that no
+     form was chosen on. Then correct the docstring on `tapered-gp`, including
+     its "settle at a poorer fit". Whether long scale can become a default is
+     open: x/20 is a choice for this section's size.
+  5. Uncertain inputs: `_conditioned_sums` and the pathwise draw generalized
+     to several structures with the taper factor; the moments and the
+     ensemble's variance against Monte Carlo, the ensemble within 10% before
+     the rescale is relied on. **Gate, the fold** with GP, `Linear`, this
+     node, against stage 4 and `GPWalk`, with time per step and the prediction
+     cost. Failing keeps the node at certain inputs, refusing the rest.
+     **Measured 2026-10-31, on the research prototype, not built here, and the
+     experiment was cancelled partway** (9 by 11 inducing grid, 4 of the planned
+     six seeds; stationary 0.760, the design 0.853): GP, node 0.747, 1 of 4; GP,
+     `Linear(4)`, node 0.620, 0 of 4, 3.75 bodies. Offsets stay at 2.5-31, and in
+     the two runs diagnosed the correlation is unchanged by the taper to 0.01:
+     the taper is off and the hidden GP makes the domain. A stationary reader on
+     the same layers also scores only 0.70 and 0.63, so the deep network may be
+     unconverged at 500 steps; this says the gate would fail, not that the node
+     cannot work. Cost about `2J`: 5.2 and 11.5 s/step against 0.70 and 1.43 with
+     a stationary reader. **The condition "within 10% before the rescale" cannot
+     pass**: the unscaled ratio has median 1.65 (1.20-2.20), 1.77 at width 4, none
+     within 10%, because the moments are of the mixture at a fixed `K`, not of
+     the network; compare the ensemble with the network, or drop the condition.
+     The moment formula itself is right (variance to 1e-15), the clamp harmless
+     (3.5% of nodes, mean excess 0.0026). A wider `Linear` also meets the
+     independent nodes of the item "The conditioned quadrature takes a wide
+     `Linear`'s columns as independent". Both the research note and the reading
+     here recommend holding this stage until a use appears that a stationary reader or
+     `GPWalk` cannot serve; that reverses the decision that uncertain inputs must
+     be supported, so **it is the user's**, not settled.
+  6. **Gate, Jura** at J = 3, 5 and 7, independent outputs, geoML's warping,
+     against plain independent GPs by paired bootstrap on the validation set:
+     CRPS and NLPD no worse.
+     **Measured 2026-10-31 on the research prototype, six seeds, 500 steps: it
+     would fail on CRPS as written.** CRPS/sd against 0.462: J = 3 +0.0019
+     [+0.0006, +0.0033], J = 5 +0.0021 [-0.0000, +0.0042], J = 7 +0.0031 [+0.0004,
+     +0.0057]; NLPD indistinguishable; 0.28-0.45 s/step against 0.09. At most
+     0.7%, and the taper is not the cause: with it off the scores agree to 0.0002.
+     So the node brings nothing on Jura. **Open for the user**: whether "no worse"
+     allows a margin. Recommended: no, a margin chosen after the result proving
+     little; record it as no gain on Jura and describe the node as a soft
+     domain, for data that constrain the domain.
+  7. Experts: dense, then the slots path, after checking how `train_by_expert`
+     treats a taper on a second root. GeoScape trains by Expert wherever a Run
+     has Experts, so this is what lets it offer the node.
+  8. The skill, the changelog, a section in the manual if a gate earned one.
 
-| points | gap | Gram eigenvalues < 1e-9 | `|LWL^T - K| / |K|` | worst variance | worst covariance |
-|---|---|---|---|---|---|
-| 357 | 0.30 | 0 | 0.000 | 0.000 | 0.000 |
-| 357 | 0.15 | 10 | 0.012 | 0.18 | 0.033 |
-| 600 | 0.15 | 114 | 0.043 | 0.30 | 0.147 |
+**Low priority — the selection bank as a kernel: a gated mixture of
+anisotropic kernels** (from the Lab review, 2026-12-09; nothing built in
+the package). The covariance `k(x, x') = sum_i w_i(x) w_i(x') k_i(x, x')`,
+with deterministic weights (a softmax over a few trained fields) and each
+`k_i` a stationary kernel with its own range and orientation, is the
+covariance of `sum_i w_i(x) f_i(x)` for independent `f_i`. It is the
+selection taper above with the weights held certain, and it is positive
+definite by construction. It changes the covariance's local shape, where
+`GPWalk` and the transforms move the coordinates instead; and it gates the
+kernels inside one node, where `GaussianMixture` gates whole nodes'
+outputs. The Lab prototypes: `Lab\geoML\Covariance\mixing_weights.py`
+(2-D simulation, two anisotropic kernels), `covariance_weights_net.py`,
+`Scrap\kernel_neural_net.py` (`NonStationarySum`) and `NonStationary` in
+`Scrap\vgp_experimental_layers.py` (none records a result). Pursue it only
+as an arm of this item or of LVA as a transform (section 1, *[geostat]*),
+against the offset taper and `GPWalk` on the folded vein.
 
-The rescale to the moments' variance restores each marginal; the
-covariance between locations stays off by those amounts, the folded
-section's 357 points at 0.15 ranges sitting on the second row. **The fix
-is exact and known**: `G G^T = Phi Phi^T + 1e-9 I`, so `W = I - 1e-9 G^-1
-G^-T`, and drawing `G^-1 (Phi w + sqrt(1e-9) e)` with `m` normals `e` of
-the draw's own makes it standard to the bit (the residual's features take
-`m` zero columns beside them). It reaches `_shared_normals`, the coefficients
-in `_shared_prior_simulate`, `prior_parts` in the pathwise draw, the slots'
-padded masks (a padded point's `e` row zero) and every draw's shape, and
-changes every realization a reader draws -- hence M. The table is
-`docs/benchmarks/whitened_prior.py`, the gate for the fix. *Since 0.12.2
-(Better random features, done) the shared prior draw at a certain input and
-a walk's field no longer whiten*: `_shared_normals` is gone and this item
-is left to `prior_parts` in `_pathwise_simulate`, the draw of a GP reading
-an uncertain input, and there only where its inducing points are uncertain
-too (a GP reading a GP): where they are certain (a `GaussianInput`'s) the
-pathwise draw takes the direct update as well, so that a zero variance
-draws what a certain input draws. At uncertain inducing points the direct
-update was not applied, its pseudo-observations there (damped features, a
-stand-in `D`) never having been measured; it is the other candidate fix
-for this path.
+**L — *[geostat]* Locally varying anisotropy, as a transform.** Every
+transform is a globally constant ellipsoid, so the package cannot say that
+the structure turns. The literature does LVA with graph distances because
+kriging has nowhere else to put the orientation; that route is
+non-differentiable and its metric is not Euclidean, so the induced
+covariance is not positive definite in general. geoML has a better route it
+is not using: `StructuralField` already fits an orientation field, so an
+`AnisotropyField` transform reading local orientation from it is LVA
+end-to-end differentiable, trained by the same ELBO as everything else.
+Folded stratigraphy and vein swarms are where kriging visibly fails. Open:
+fit the field and freeze it, or train it jointly and risk orientation and
+range trading against each other unidentifiably. Measure the frozen version
+first — it is also the fallback.
+
+**L — Mixtures of GP nodes for multimodal distributions.** *Partly built:
+`latent.GaussianMixture` (0.8.0, experimental) and
+`likelihood.LikelihoodMixture` (0.8.6); what is left is under "Open"
+below.* Nothing can say
+"this field is drawn from one of K regimes": every composition stays
+unimodal-Gaussian in the latent, and multimodality can only come from the
+warping, which is a global marginal reshaping rather than a spatial
+selection. Two gating designs, and the second is the interesting one: a free
+spatial gate, or **the gate read from a modelled rock type**, which is the
+classic domain-then-grade workflow made joint and *soft*, so domain
+uncertainty finally propagates into the grade instead of being frozen by a
+hard contour. To settle first: the ELBO of a mixture latent, the simulation
+path (draw the gate per realization so realizations are single-regime and
+the multimodality lives across the ensemble), and the new kind of edge the
+second design needs — a gate reading another variable's latent couples two
+likelihood heads, which the network never does today. Gate: a deposit with
+genuinely regime-split grades, scored held-out against the hard-domained
+workflow; the soft gate must beat the hard cut to earn its complexity.
+
+*Started 2026-09-25 (0.8.0): the free gate is `latent.GaussianMixture`,
+internal in the catalogue.* Settled in design: a soft blend per realization,
+`y = Σ softmax(w)_k c_k`, no temperature and no hard mode; K weights; the
+moments from fixed Sobol points over the weights, taken independent of the
+components; a leaf that is not Gaussian trains its continuous likelihood on
+the realizations (`gaussian` on every node), a likelihood with no samples
+path moment-matching with a warning. Measured
+(`docs/benchmarks/gaussian_mixture_gates.py`, 1-D sinusoids):
+- *Split at a boundary*: passes, RMSE 0.161 / CRPS 0.043 against one GP's
+  0.192 / 0.078, switch at 4.79 against the boundary at 5 — but only with
+  components smoother than the jump. On the GP's own root one component
+  fits everything (share 1.00). A `BasicGP` has unit prior variance, so
+  the node carries its own `amplitude` on the weights (decided 2026-09-25;
+  through `Scale` instead, 0.153 / 0.046). It trains to its ceiling of
+  100: the switch wants to be a step. Drawn
+  (`docs/benchmarks/figures/gaussian_mixture_gate1.png`), the components
+  are not "the left regime and the right": one smooth curve follows the
+  data left of the boundary and again past 7.5, the other only bridges
+  [5, 7].
+- *Against the construction in use* (chapter 5's deep GP: the input and
+  an inner two-column GP concatenated under an outer GP, root range 2):
+  RMSE 0.151 / CRPS 0.049 with the default kernels, 0.162 / 0.052 with the
+  chapter's spherical outer kernel. It follows the jump as closely as the
+  mixture, a better RMSE than its 0.161, but overshoots it (1.3 against
+  1.0 just before, ringing after) inside a band too narrow to cover the
+  miss, so the mixture's CRPS (0.043) is the better. Neither is bimodal on
+  the crossing curves. The deep GP's bound was still oscillating at 1000
+  iterations (step spread 0.34 against the mixture's 0.002). So on this
+  gate the mixture's gain over the construction in use is calibration, not
+  accuracy — too thin to make the node public on its own.
+- *Curves crossing throughout*: fails. The mixture blends the two into
+  their mean, no realization near either; the expected log-likelihood
+  rewards agreeing with each sample, and the weights never learn to switch
+  sample by sample.
+- *The training draws are the same every iteration* (`seed=options.seed`
+  on every step): the Monte Carlo bound is a fixed-sample average, biased
+  rather than noisy (fixed by fresh training draws, the default since
+  0.9.3).
+
+Open: the real-deposit gate against hard domains (likely Jura) before the
+node is public; Monte Carlo paths for the categorical likelihoods, so a rock-type
+leaf that is not Gaussian can train on its realizations; and the gate read
+from a rock-type leaf, where the indicator rule (the largest latent) and
+the mixture's softmax read one latent through two different links.
+
+**L–XL — Low priority: a Matérn prior through a precision (GMRF/SPDE), for
+barriers and non-Euclidean domains** (from the Lab review, 2026-12-09;
+nothing built). The Matérn field as the solution of an SPDE on a grid or a
+mesh: a sparse precision built from a discrete Laplacian, read through its
+eigenpairs or by CG and Lanczos. The Lab prototype,
+`Lab\geoML\Variational GP\markov random fields mask.py` (draws only), maps
+the Lanczos eigenpairs of a masked grid Laplacian through the Matérn
+spectrum `(2 nu / kappa^2 + lambda)^(nu / 2)`. Its point is the mask: the
+correlation then **does not cross the excluded ground**. A grade field
+confined to its domain, or cut by a dyke or a fault, gets that behaviour
+from the geometry alone, with nothing fitted (the barrier model of Bakka
+et al., 2019). No kernel in geoML can say this.
+- **Non-Euclidean geometries, the sphere first.** On a sphere a Matérn of the
+  geodesic distance is positive definite only up to `nu = 1/2` (Gneiting,
+  2013), and the chordal distance cuts through the Earth. The SPDE on a
+  triangulated sphere gives a valid Matérn-like field for any smoothness
+  (Lindgren, Rue and Lindström, 2011). The same construction serves a
+  surface of any shape: a fold limb, a fault plane, a vein's own mesh.
+  References are cited from memory and still to be checked.
+- **What it takes.** A new model, not a node: the prior is a precision on a
+  mesh, so the inducing-point machinery, the experts and the pathwise
+  realizations do not apply as they are. The gridded port's Kronecker, CG
+  and Lanczos code (branch `gridded-gp`) is the nearest base for the grid
+  case. A mesh case needs a finite-element Laplacian.
+- **Before building.** A design note, and a dataset that needs it. Gate in 2-D:
+  a grade field with a barrier, against `ImplicitFaultBlocks` and a domain
+  split by hand.
+
+### Likelihoods and noise
+
+**Done — 0.12.3: A categorical's `uncertainty` on a support, as a share
+of the support's own prior** (found 2026-12-18 on GeoScape's Assen Block
+Set; `docs/support.md`, "A categorical's `uncertainty` falls with the
+block's size"; `docs/benchmarks/rock_uncertainty_distance.py`). Every
+categorical likelihood reported `sqrt(sum_k p_k var_k * entropy)`, with
+`var_k` read as the share of a prior of one that the data leave
+unexplained. On a support each sub-block's prior is the variance of its
+mean (D6): 0.992, 0.965, 0.903 and 0.758 for blocks of 2.5, 5, 10 and 20 m
+on Assen, so far from the data a 20 m block read 0.78 where a 2.5 m one
+read 0.89. Built: on a support the entropy is weighed by `s_k = var_k /
+(var_k + explained_k)` (`likelihood._unexplained`, the model passing
+`supported=True`), in all six categorical likelihoods; `variance` is
+stored as it is. The two forms the item weighed were settled by measuring
+Run 10 at points: there `var + explained` is one plus the spread of the
+mean over the uncertain input (median 1.004, up to 1.11 near the data),
+which is uncertainty, so at a point the share stays `var`; on a support
+`_supported` makes `var + explained` the diagonal of `k_pq` exactly, so the
+ratio *is* the prior handed over, with nothing to plumb. Gate:
+`test_support_uncertainty.py`, far ground reading one uncertainty on points
+and on blocks of 5 and 60 m within 0.01. On Assen, Run 10's Block Set predicted
+again: beyond 60 m every size reads 0.888-0.898 (0.776-0.892 before), and
+the all-size median rises to the last bin (0.888, 0.898, 0.898 at 60-80,
+80-160 m; it fell to 0.782 before), the entropy and the variance
+identical to the stored columns to the bit.
+*Measured and rejected, 2026-12-18*: dividing by a fixed ceiling per
+block size (the variance of the block's mean with no data, the four
+numbers above) instead of `var + explained`. On Assen it reads the same
+as the ratio -- block by block a median difference of 0.000, 98% within
+-0.012 to +0.008, at most 0.076 -- because the walk there is mild; but
+near the data the walk moves a support's own prior off the ceiling by
+about ±2%, and where it raises it the weight passes one: 128 of 600
+sampled 10 m blocks, 1 511 blocks in all, read an uncertainty above
+`sqrt(entropy)`, which the ratio cannot. A ceiling would also need its
+own computation (the kernel averaged over the support's point pairs, per
+category's GP, and with the walk left out), where the ratio uses two
+numbers the likelihood already receives.
+
+**S — A block's category probabilities are those of its sub-blocks' mean
+latent** (left open by the item above). The probabilities read the
+sub-block-mean moments too, so they are the probability of the mean latent
+rather than the expected share of the sub-block. Within 10 m of a sample
+the 20 m blocks' entropy is 0.42 against 0.52 at their sub-block centres,
+and far away the two agree (0.807 / 0.802). Measure whether a refined
+set's contacts or shares move before deciding it matters.
+
+**S — The nugget cost a few percent on a real model** (from stage 17 of
+`docs/support.md`, 10 December 2026; internal, the scores are not in the
+repository). Zn on one Macpass deposit, 80% of the holes trained, every
+arm scored on the same held-out raw samples: raw intervals at points and
+at their supports tie, composites to one length are behind both, and a
+nugget beside the supports, at either range tried (0.5 m, 2 m), costs 3 to
+10% of rmse and 5 to 7% of CRPS against the supports alone -- one split,
+whose models all score below the mean, so within reach of its own noise;
+only the 2 m arm's bias, twice the others', stands out. The nugget took
+most of the short-scale variance and left the error at a tenth of it,
+which is expected of assays. The pair of nugget draws training reads a
+support through was checked against the exact interval mean with the
+trained parameters and agrees to 1%. Worth a cross-validation over folds
+of holes, and a censored likelihood for the tenth of the assays at the
+detection limit, before saying more.
+
+**L — `LithologicalControl`: the logged rock type as an observation of the
+population** (requested 2026-10-31; proposed, nothing measured yet). Reading
+a rock type and a `LikelihoodMixture`'s shares off one latent node ties the
+*field*, and the effect is weak. Given the share columns `g`, the rock `c` and
+the population are independent:
+`log p(c | g) + log Σ_k π_k(g) exp(t_k)`, with `t_k` population k's expected
+log-density of the metals. The rock reaches a row's population only by moving
+`g`, and three things blunt that. A row's log-odds of population is
+`Δlog π + Δt`, and `Δt` likely dominates at an assayed row: in-sample agreement
+with `Code_Simple` above is 0.94 in every arm, including the one that never
+sees the rock. The mixture's own `amplitude` and `bias` let the shares' contact
+sit away from the rock's. And one field has several read-outs: a separate
+probit per column in training, `probability`, the largest column in a
+realization, a scaled softmax in the shares. With the rock on every logged
+interval, the rock's own call has recall 0.219 on Tom East and the shares
+0.555, off the same columns.
+
+This class ties the *label*: one likelihood over both variables, with a trained
+`P(c | k)`, populations by rock categories, and per row
+
+`log Σ_k π_k(g) · P(c | k) · exp(t_k)`
+
+`exp(t_k)` dropping out where a row has no assay and `P(c | k)` where it has
+no log. The rock then sits in the same sum as the metals, so it decides
+ambiguous rows' population directly, and through them each population's noise
+and warping. The rock's probability is `Σ_k E[π_k] P(c | k)` and its
+realizations come from the `population` store, so there is one contact.
+`amplitude` and `bias` stay and can no longer separate the two. An identity
+`P(c | k)` would be hard domains, forcing the rows where the log and the assay
+disagree (6% on Tom East) into the wrong population; trained, it absorbs them
+and reports how often they disagree. The number of populations need not match
+the number of categories.
+
+What it asks for:
+- **One likelihood reading two variables.** `_data_log_lik` gives each
+  likelihood its own variable and adds the results, and a sum inside a log does
+  not split that way. How a likelihood is named against two variables, and how
+  `predict` writes both, is the first design question; `update`,
+  `cross_validate`, `predict_measurements` and the catalogue all follow from it.
+- **Contact rows.** `is_boundary` needs a term; `log π_a + log π_b`, which
+  peaks at equal shares, is the natural candidate.
+- **The start.** `P(c | k)` starts from the clustering's overlap with the log,
+  or the population labels can switch.
+
+**Check before building**, on Tom East's tied arm: count the rows whose
+`responsibilities` change population with and without the rock. If almost none
+do, the assay decides the populations, and the class would change mainly the
+rock-only rows and the rock's contact, not the grades.
+
+**Gates**, against the tied and the metals-alone arms above, out of fold by
+hole: CRPS per metal; balanced accuracy of the rock on every logged interval;
+and the rock's probabilities against their own frequency, since the indicator
+they replace overstates its confidence (0.10.0: stated 0.821, right 0.680 on
+chapter 16). The rock type is barely predictable between holes on Tom East, so
+a large CRPS gain is not to be expected. The rock's scores in the tables above
+were taken before 0.10.0, when `predict` read a density; on chapters 6 and 16
+the fix moved under 1% of the grid's labels, and its effect on Tom East has not
+been measured.
+
+**S — Start a heavy-tailed noise under a log-like warping on the side
+with a finite mean** (requested 2026-10-15, after a GeoScape mixture that
+would not show its two populations; the warning it also asked for was
+built in 0.9.3, `_warn_log_tail`). `EpsilonInsensitive` trains its epsilon to
+zero and is a Laplace; pushed back through a log-like link (`Log`,
+`CenteredLogRatio`, `BoxCox` near zero) its exponential has a finite mean
+only where the noise rate exceeds the spread it is scaled by, the pole the
+Jura metals sat at (`2·sigma_log/c = 1` for the second moment, half that
+for the first). Measured on the Macpass assays (record 6ba2eb70, a
+`LikelihoodMixture` of two `EpsilonInsensitive` populations over
+`CenteredLogRatio(4) → PCA(4, 3)`, 120 epochs of `train_by_expert`): the
+waste population's clr spread is 1.86 on its first axis and the rate
+starts at 1, so its integrated ground value read 1.67 % Zn against a
+centre of 0.04 %, came down only as the rate climbed (2.6 by epoch 120),
+and the ground simulations reached the data's low-Pb mode at 0.011 against
+the data's 0.100. The same network with Gaussian populations: 0.040, the
+measurement draws at exactly the data's 0.100, the waste population's Zn
+0.20 % against 0.33 % -- at a bound 345 nats lower, as on Jura. What is
+left: `initialize` setting the noise rate from the spread the warping
+leaves (above `sigma` for a finite mean, `2·sigma` for a finite variance),
+so training never passes through the explosive region. It changes the
+starting point of every such model, so measure it on Jura and the Macpass
+record before making it the default.
+Initialization of the mixture itself was ruled out on the way: its
+clustering put population 0 at waste (0.04 % Zn) and population 1 at ore
+(8.8 % Zn), and they stayed apart throughout.
+
+**L — A likelihood subsystem** (raised 2026-10-01, deferred). Likelihoods
+composed as warpings are chained: a small protocol every component
+implements (the latent columns it reads, its log density in data space at
+quadrature nodes or realizations, its back-transform with the noise
+integrated out, a measurement draw, `initialize`) and combinators over it --
+the mixture above, today's `Mixture` as a configuration of it, and
+**physics-driven likelihoods** whose mean is a known function of several
+latent columns (a forward model), trained on realizations through the path
+non-Gaussian leaves use. To settle when taken up: the protocol, the naming
+of the family (`Mixture` against `LikelihoodMixture`), and a first forward
+model.
+
+**L–XL — Geophysics as observations: a support with any weights** (filed
+2026-12-18 from a feature survey; nothing built). A gravity or magnetic
+reading is a weighted integral of a property field (density,
+susceptibility) under a forward kernel that falls off with distance from
+the station. `set_support` already scores a row as a weighted average of
+the field over its points, which is the same thing with three differences:
+its weights must be non-negative and sum to one (it refuses otherwise), and
+a support is a sample's few dozen points, where a station sees the whole
+volume. Lifting those would train one density field on drillhole densities
+and gravity stations together, the stations constraining the ground
+between the holes.
+- **What it takes.** Weights of any sign and sum on a row; the covariance
+  between a reading and the inducing points, `∫ w(x) k(x, Z) dx`, by
+  quadrature on a mesh far coarser than the volume (the kernel is smooth at
+  a station's distance); a forward kernel per method (a prism's vertical
+  attraction first, closed form); the reading's own noise and a regional
+  trend (a `Bias` or `Linear` node). The reading is linear in the field only
+  before the warping: under a nonlinear warping it is a nonlinear
+  functional, which is the likelihood subsystem's "physics-driven
+  likelihoods" above, trained on realizations.
+- **To settle.** Memory, since a station's support is the volume: whether a
+  reading rides the inducing points alone (its covariance with `Z` and
+  nothing per point), and what experts mean when every expert sees every
+  station. And the data: a gravity survey with logged densities over the
+  same ground.
+- **Gate.** 2-D synthetic: a dense body, its gravity profile and three
+  holes; the joint model against the holes alone, scored on the body's
+  volume and position against the truth.
+- **Prior art** (abstracts read in a web survey, the papers to be read
+  before building): Reid et al., Bayesian joint inversions for the
+  exploration of earth resources (IJCAI 2013), gravity and drillholes on a
+  South Australian dataset; GeoBO (JOSS 2020, arXiv 2010.05386), GP kernels
+  jointly inverting magnetics and gravity into 3-D properties under
+  drillhole constraints.
+
+**M — Count likelihoods: Poisson and negative binomial, over a support**
+(filed 2026-12-18 from a feature survey; nothing built). No likelihood
+takes counts. The first use is fracture frequency: the count logged on an
+interval is a Poisson draw whose mean is the intensity integrated along it,
+and since 0.11.0 a support scores a row as the average of its points in
+data units -- the intensity `exp(f)` averaged over the interval, times its
+length, is the expected count. Grain counts (the grain items under
+"Compositions and censoring") are a second use; a log-Gaussian Cox process
+for point patterns (deposit occurrences, epicentres) is the same likelihood
+with the domain as one row's support.
+- **What it takes.** `Poisson` and `NegativeBinomial` on the samples path
+  (`_MONTE_CARLO`, the mean being nonlinear in the field over a support),
+  an exposure (the interval's length), `integrated_backward` reporting the
+  intensity, and `measurement_samples` drawing a count. A Cox process also
+  needs a quadrature grid over the domain as a support, which meets the
+  geophysics item's memory question.
+- **To settle.** Whether the exposure is a metadata column (`LENGTH`, which
+  every drillhole conversion carries) or the support's extent; what a
+  block's prediction reports (the intensity, or the block's expected
+  count). RQD is a share, not a count, and stays out.
+- **Gate.** Counts drawn from a known intensity along synthetic holes: the
+  intensity recovered between the holes, and coverage of held-out counts.
+- **Prior art** (abstracts only): Lloyd et al. (arXiv 1411.0254), variational
+  inference for GP-modulated Poisson processes on inducing points; John and
+  Hensman (arXiv 1804.01016), Cox processes with variational Fourier
+  features.
 
 **M — Categorical sharpness inversely proportional to class abundance**
 (requested 2026-11-14; nothing built or measured). `sharpness` is one
@@ -1927,59 +1920,226 @@ honest. Focal loss was considered and rejected: it is not a proper scoring
 rule, and the probabilities would stop meaning anything. Try `τ` at 0.5
 and 1.
 
-**L–XL — Low priority: a Matérn prior through a precision (GMRF/SPDE), for
-barriers and non-Euclidean domains** (from the Lab review, 2026-12-09;
-nothing built). The Matérn field as the solution of an SPDE on a grid or a
-mesh: a sparse precision built from a discrete Laplacian, read through its
-eigenpairs or by CG and Lanczos. The Lab prototype,
-`Lab\geoML\Variational GP\markov random fields mask.py` (draws only), maps
-the Lanczos eigenpairs of a masked grid Laplacian through the Matérn
-spectrum `(2 nu / kappa^2 + lambda)^(nu / 2)`. Its point is the mask: the
-correlation then **does not cross the excluded ground**. A grade field
-confined to its domain, or cut by a dyke or a fault, gets that behaviour
-from the geometry alone, with nothing fitted (the barrier model of Bakka
-et al., 2019). No kernel in geoML can say this.
-- **Non-Euclidean geometries, the sphere first.** On a sphere a Matérn of the
-  geodesic distance is positive definite only up to `nu = 1/2` (Gneiting,
-  2013), and the chordal distance cuts through the Earth. The SPDE on a
-  triangulated sphere gives a valid Matérn-like field for any smoothness
-  (Lindgren, Rue and Lindström, 2011). The same construction serves a
-  surface of any shape: a fold limb, a fault plane, a vein's own mesh.
-  References are cited from memory and still to be checked.
-- **What it takes.** A new model, not a node: the prior is a precision on a
-  mesh, so the inducing-point machinery, the experts and the pathwise
-  realizations do not apply as they are. The gridded port's Kronecker, CG
-  and Lanczos code (branch `gridded-gp`) is the nearest base for the grid
-  case. A mesh case needs a finite-element Laplacian.
-- **Before building.** A design note, and a dataset that needs it. Gate in 2-D:
-  a grade field with a barrier, against `ImplicitFaultBlocks` and a domain
-  split by hand.
+**M — Whether box rules predict better held out** (filed 2026-12-18 with
+the box-rule builder, 0.12.3). The builder now writes box rules: a category
+the graph needs twice takes two intervals, its share split between them by
+a trained softmax (`train_split`, the default), and under
+`shares="equal"` every category takes one in N far from the data.
+On Assen's Run 9 rock branch (six categories; rule `Limestone | Calcitic
+Hematite | Hematite | (BIF | Diabase | Calcitic Hematite | Shale)`, one
+repeat, two latents; one seed, 50 epochs of `train_by_expert`, the
+scratchpad scripts `run9_maps.py`/`run9_cv.py`) against the simplex maps:
 
-**M — Low priority: Fourier features as an inducing family, beyond 1-D
-through turning bands** (from the Lab review, 2026-12-09). Variational
-Fourier features (Hensman, Durrande and Solin, 2017) use the Fourier
-coefficients on a box as the inducing variables. `Kuu` is diagonal plus
-low rank for the Matérn 1/2 and 3/2, so no Cholesky is needed. In d
-dimensions the tensor-product basis grows as `(2F+1)^d`. The dark module
-`latent/fourier.py` already avoids that growth the turning-bands way:
-`VFFMatern0/1/2` project the input onto `uniform_directions` and put 1-D
-features on each projection. It is unadvertised, untested and imported by
-nothing. The settled result "the variational family is not why intervals
-tighten" concerns `q`, not the inducing basis, so this is untested rather
-than rejected. Lab prototypes: `Scrap\vgp_gridded_layer_mk12 fourier
-features.py` and `Covariance\variational fourier features.py`. First step:
-bring one `VFFMatern` node up to the current node protocol and measure it on
-Walker against `BasicGP` at equal cost. The edges of the box and the
-directions' coverage in 3-D are the known risks.
+| map | in-sample acc. / log | held-out acc. / log / Brier |
+|---|---|---|
+| trained simplex (Run 9's) | 0.763 / -0.615 | 0.493 / -1.435 / 0.676 |
+| fixed simplex, 1/6 each | 0.888 / -0.590 | 0.489 / -1.516 / 0.725 |
+| fixed simplex, data shares | 0.742 / -0.692 | 0.425 / -1.634 / 0.744 |
+| box rule, 1/6 each, equal split | 0.786 / -0.872 | 0.382 / -1.507 / 0.740 |
+| box rule, 1/6 each, trained split | 0.805 / -0.873 | 0.393 / -1.506 / 0.741 |
 
-**M — Low priority: amortized variational sites** (from the Lab review,
-2026-12-09). `alpha_white` and `delta` as a small network's function of the
-inducing coordinates, instead of free values per point
-(`Lab\geoML\Scrap\vgp_nnet.py`, `NetGP`; unmeasured). The parameters per
-expert would then no longer grow with its inducing points, which bears on
-the finding that many small experts cost more than a few large ones. It
-pulls against the conjugate trainer (section 2, item L), which removes `q`
-altogether. Consider it only if expert scaling reopens.
+Held out by hole (five folds over 13 holes, 807 samples pooled) no map
+predicts Limestone or Shale; the box rule all but never calls Calcitic
+Hematite (27.6% of the data; recall 0.00 equal, 0.04 trained), whose 1/6
+is cut into two bands, and calls Diabase at 31-40% against 11%. In-sample
+it finds BIF, Limestone and Shale (recall 0.92, 1.00, 0.96 trained) but
+Calcitic Hematite falls to 0.40-0.46. Training the split moved little.
+Open: whether the rule should repeat a rarer category where the graph
+allows (the builder repeats Calcitic Hematite whatever the proportions:
+no rule of one repeat and two latents avoids it); a share for a repeated
+category larger than one in N, its copies each taking one in N; more
+seeds and the full network with assays before any conclusion about the
+box rule held out, where 13 holes leave the rare categories in one or
+two folds; and whether the builder should prefer more latents among rules
+with as many repeats, where it takes the fewest: the research pilot fitted
+the star with two latents far better than with one (lpd -0.244 against
+-0.406; the note's step-5 smoke subsection), one section, one start. The
+event order (`category_map(order=)`) only breaks ties, so it cannot nest a
+vein whose contacts a line already meets (V-A-B-C is the line `C | B | A |
+V`, not `(A | V) | A | B | C`); an order that outranks the line would be a
+choice to make there too.
+
+### Compositions and censoring
+
+**M — The latent score of a compositional warping counts the direction
+the back-map discards.** `log_lik` scores the D-dimensional Gaussian at the
+warped row. For isotropic noise that splits into the density on the plane
+`1'v = 0` times a one-dimensional Gaussian along `1`, which the output never
+sees. For clr rows (`1'z = 0`) the extra factor rewards `1'f = 0` and adds
+one more `-0.5 log(2 pi sigma²)`; with `1'f` fitted to 0 the noise variance
+that maximizes it is `(D - 1)/D` of the variance on the plane (0.80 at
+D = 5). For `ScaledSimplex` the extra factor makes the redundant latent
+direction fit `sum(x/m)`, a quantity the back-map throws away. Not measured
+on a trained geoML model; the check is to score both warpings with the
+along-`1` component removed and compare fitted noise and CRPS.
+
+**M — A learnable, spatially variable `m(s)`.** Feasible in geoML (user,
+2026-11-13). What it changes: the compensation rule becomes local,
+`s_j = m_j(s)/(1 - m_i(s))`, and equals the log-ratio rule where
+`m(s) = x(s)`; `m(s)` acts as the composition's trend and `zeta` as a
+multiplicative residual, with noise on part *j* scaled by `m_j(s)`.
+`-sum(log m)` now enters the fit, which is right (the `-log D` above is
+the only constant missing). Under the current likelihood a part that is
+zero in a row contributes `log N(0; f_j, sigma²) - log m_j`, unbounded as
+`m_j -> 0` (+9.2 nats from `1e-4` to `1e-8`). Under the censored
+likelihood of the Box–Cox item the same row converges (−1.246), and the
+Fenchel–Young loss is finite at zeros too, so either removes the
+obstacle. Still open: `m(s)` and the GP's own mean both carry a trend, so
+one of them has to be held smooth or low-rank.
+
+**M — Other noise families and a further warping under the censored
+likelihood.** The censored likelihood only needs each part's latent
+density and distribution function. So Laplace or Student-t noise fit in,
+as does a monotone `ψ_k` applied to `w` (e.g. a sinh-arcsinh to normalise
+it). A positive part then contributes `f((ψ(w) - η)/σ) ψ'(w)/σ`, and a zero
+contributes `F((ψ(τ - 1/α) - η)/σ)`. The `τ` integral loses its closed form
+but stays one-dimensional. Its grid has to reach the noise family's 1e-10
+quantile: a ±12 s.d. grid lost 40% of a rare vertex probability under t4.
+`ψ` must be fitted inside this likelihood, not to the marginal of
+`forward(x)`, because there every zero sits at the atom `-1/α`. A non-linear
+`ψ` also breaks the exact shift invariance, so all `D` latent means become
+(weakly) identified. Checked against Monte Carlo for Laplace,
+Gauss + sinh-arcsinh and t4 + sinh-arcsinh (|z| < 2.1); the generic code
+matches the closed form to 9e-7.
+
+**Reference — Prior art for the censored likelihood, and the grain-count
+law as its α = 0 member** (2026-11-19): in `docs/censoring-and-em.md`,
+*Prior art and the grain-count law*. Cite it before any docstring or paper
+describes the likelihood as new.
+
+**M — `CensoredSimplex`'s measurement samples are zero far more often than
+the data** (found 2026-12-14 by E8, `docs/censoring-and-em.md`). On one
+deposit, the assays hold no exact zero. The realizations of the ground are
+zero in at most 1.4% of draws per oxide, but the measurement samples of
+`predict_measurements` are exactly zero 13-50% of the time, SiO2 included,
+which is never censored. The noise is added in the warped space, and the
+simplex's way back sets any part pushed under its threshold to zero. That
+zero mass is nearly all of the share predicted below a limit, 22-56% per
+fold against 1-23% observed, under every treatment of the limits, and it
+enters every oxide's CRPS.
+*To check first:* whether the likelihood prices the zeros it predicts --
+a row with no zero should score the probability that the noise makes none
+-- and why the trained noise is this wide. Then compare with a noise added
+before the way back, or one bounded so that a positive part stays
+positive. *Gate:* E8's held-out share below the limit and each oxide's
+CRPS, against the share of zeros in the measurement samples and in the
+data.
+
+**M — An assayed part measured with error, so a closed row's limits can
+hold** (filed 2026-12-14, from the contradicted rows of 0.12.0).
+`CensoredSimplex` takes every assayed part as exact, so the unseen parts of
+a closed row must share exactly what the others leave. A detection limit
+can rule that out -- a lone censored part is the number held itself, and
+parts below limits summing to no more than what is left cannot hold it --
+and since 0.12.0 such rows' censored parts are read as not assayed, with a
+warning to curate the data. The principled reading lets the assayed parts
+carry their own error, so the remainder is uncertain and every limit can
+be on its side. That changes the likelihood: the row's closure becomes a
+soft constraint, and the shift integral gains the assayed parts' error.
+*Gate:* on rows built to contradict their limits, the limits' information
+recovered against reading them as not assayed, and nothing moved on rows
+that do not.
+
+*Bridges to the grain-count law* (2026-11-14). These compare the items above
+with the research project "ToS-CoDA-nugget" (`report/main.tex`, Section 10
+there; Section 9 of `scaled_simplex_entmax.tex` here). Checks:
+`verification/bridge_tos.py` here and `verification/censored_latent.py` there.
+
+**M — Per-part latent noise from grains, and what the "assay" term
+holds.** By the delta method, the latent variance of part *k* equals the
+relative variance of its amount at every α. That is 1/n for n expected
+grains (Poisson check, within 3% at n = 5). At α = 0 the exact values are the
+trigamma, and the digamma minus `log n` for the mean shift: the grain
+report's log-ratio nugget and support bias. So the noise of the volume item
+above splits as
+`σ_k²(v) ≈ σ_assay² + 1/(a_k N_f(V)) + v_grain,k/(m_k v)`: assay error,
+heterogeneity between facies pieces (gamma shape `a_k`, averaged over the
+`N_f(V)` pieces a sample crosses), and grain sampling. The constant fitted
+as "assay error" may hold piece heterogeneity, which is *not* constant
+across supports. One σ per part is required, not optional: no single
+concentration fits all parts unless all grains are equal (grain report,
+Prop. 2). The sum is a delta-method approximation and is unconfirmed as a whole.
+
+**M — Where the censored Gaussian latent stops working: sampling zeros.**
+With the matrix pinning `τ`, a trace part is zero with probability
+`Φ(-1/(α cv_k))` under a censored Gaussian latent, and `e^-n` (or the
+negative binomial `(1 + n/a)^-a`) under the grain law. At n = 1: 0.37
+against 0.16 (α = 1) or 0.023 (α = 0.5). The tails differ in rate
+(`exp(-n/(2α²))` against `e^-n`), and with heterogeneity the censored model
+levels off at `Φ(-√a/α)` = 0.013 (α = 1) at any support. Below about five
+grains per sample, zeros are sampling zeros, and only the discrete grain
+law is right about them. `ScaledSimplex` and its Box–Cox family fit the
+matrix and the major parts. Also: the Box–Cox power that removes the skew of
+a gamma amount is 0.28–0.333 (n = 1 to 300), the Wilson–Hilferty cube root.
+On grain-dominated data a fitted α near 1/3 may reflect sampling noise
+rather than how the parts compensate each other; a separate `ψ` warping
+would separate the two.
+
+**M — Proposals shared with the grain report (unconfirmed).**
+- *Detection limits inside the censored likelihood:* with the rest of the
+  composition unassayed, an assay below detection is the two-missing-parts
+  case, with the hidden part bounded by `t_k`. An exact zero is `t_k → 0`.
+  It is the compositional form of the Tobit likelihood (Done). *Built for 0.12.0
+  on both routes; on one deposit it earned nothing held out (E8).*
+- *Blocks larger than the range:* one latent mean and one variance per
+  sample leave systematic error (here 0.008–0.015; the grain report's
+  25 m blocks lose 0.02–0.04 g/t to point averaging). Averaged point
+  marginals are overconfident. Joint posterior draws of the sub-block
+  latents, each pushed through the back-map and then averaged, could keep
+  both the shape and the uncertainty.
+- *`m(ℓ)` from facies:* `m(ℓ) = Σ_c u_c(ℓ) m_c`, with `u_c` from Gaussian
+  indicators (as in the grain report's inference). This gives the learnable
+  scale a few global parameters and settles the trend identifiability noted
+  in the `m(s)` item.
+
+### Refinement
+
+**M — Refinement cuts unsampled ground wherever the background sits on a
+cut-off** (found 2026-10-27, on a GeoScape Run; *the coherence rule for
+`divided` is built, the share bias is what is left*). GeoScape's Run 12 -- a
+`GPWalk` network, a `LikelihoodMixture` of two populations over Ag, Pb and
+Zn with `shares="latent"` beside a rock type, 32 experts -- refined a 20 m
+block set to three levels, every variable voting (`split_on` unset): the
+rock contact, and Ag at 100/200/300 ppm, Pb and Zn at 5/10/15 %. Pass 1
+cut 21405 of 22724 blocks, and the run was stopped seven hours in, its
+third prediction's first group about a million blocks at 68 ms a block.
+Read off the first prediction (`C:\Users\Public\segv\why94.py`):
+- **What marks the blocks.** 93% of them by any decision, 98% beyond 100 m
+  of a sample and 61% within 20 m. The rock contact marks 10.5% within
+  20 m and none past 50 m, Ag next to nothing; **Zn @ 10 marks 79% of the
+  blocks beyond 50 m, Zn @ 15 half of them, Pb @ 5 57%**. A block is
+  divided where its sub-blocks' prediction straddles a cut-off, and far
+  from the data the prediction sits on these three: Zn 11.2 % (5-95 %:
+  7.6-15.6), Pb 3.9 % (2.9-5.4), against 3.5 % and 1.6 % within 20 m.
+- **Why the background is high.** The populations are a barren one (Zn
+  0.03 %) and a mineralized one (Zn 12.5 % near the data). Near the data
+  the shares are the samples', 72 % barren; far from them they return to
+  the mixture's trained `bias`, **59 % mineralized**, and the mineralized
+  population's own mean rises with the latent variance (Zn 12.5 -> 19.2 %).
+  Not the mean alone: the realizations' median Zn is 8.4 % far and 0.8 %
+  near. The data's own median is 2.0 %, mean 4.6 %. Whether a bias that
+  calls unsampled ground mineralized is what the fit should say (drilling
+  aimed at ore, no declustering in the share's start, the bias weakly
+  identified where the shares' GP explains the data) is open.
+- **What to do**, in order of cost: GeoScape names `split_on` (the rock
+  type alone here, or the metals at the cut-offs that matter), which is
+  what `needs_splitting`'s docstring advises for a polymetallic deposit;
+  `refine(where=)` with `assign_from_data` keeps unsampled ground out of
+  the passes altogether (it is then not predicted either); in geoML, a
+  criterion that leaves a block whose cut-off the model cannot place --
+  the mean's contour through ground where the variance is the prior's
+  buys no surface, the argument 0.8.5 made against judging realizations
+  -- needs a measure of "cannot place" (the explained share of the
+  variance, the proportion's distance from a half) and a gate on a model
+  with a real contact. And the share bias above, as a question of its own.
+  **Built 2026-10-29 (0.9.12)** -- the criterion is the realizations'
+  coherence (`likelihood._coherence`, the share of the variation inside a
+  block they hold in common), at least max(0.2, a Beta noise floor):
+  Run 12's far blocks marked 0% at 25 and 200 realizations, every block
+  the old rule marked on four known fields still marked
+  (`docs/benchmarks/split_coherence.py`). The share bias stays open.
+
+---
 
 ## 2. Fitting and initialization
 
@@ -2090,9 +2250,38 @@ script trains, so it goes in the changelog, and the old settings should
 stay reachable: today `set_learning_rate` takes a rate only, so the
 outcome may also be an option for the decay and the optimizer.
 
+**M — Conditioning a trained model on new data without retraining it**
+(filed 2026-12-18 from a feature survey; nothing built). Grade control
+drills blast holes bench by bench, and each bench's assays should update
+the model for the benches below without a retrain. The pieces exist inside
+`cross_validate`: `_set_data` swaps rows in, the parameters are held,
+`_fresh_variational_state` and a short refit fit the variational state.
+What is missing is the public door and the realizations: a call that adds
+rows to a trained model, refits only what has to move, and updates a
+target's stored realizations -- by Matheron's update (`_update_parts`) where
+the likelihood is Gaussian, by predicting again elsewhere.
+- **To settle.** A warm refit or a fresh one (cross-validation measured the
+  warm start keeping a memory of the held-out rows; here no row is held
+  out, so warm may be right); new inducing points where the new data fall
+  outside the old ones' cover (a blast-hole pattern is far denser than the
+  exploration drilling); whether and when the parameters move again.
+- **Shared with** "Where to drill next" (section 3): both condition a
+  trained model on rows it has not seen, real assays here and assays read
+  off a realization there. Build the step once.
+- **Gate.** A synthetic 3-D deposit mined bench by bench: after each bench,
+  the updated model against one retrained from scratch on the same data --
+  scores on the next bench, and time.
+- **Prior art** (abstracts only): Wambeke and Benndorf (Math. Geosci. 2018),
+  ensemble Kalman filter reconciliation of grade control models; the
+  Tropicana pilot (TU Delft repository); Hamelijnck et al. (arXiv
+  2111.01732), spatio-temporal variational GPs filtering over spatial
+  inducing points.
+
 ---
 
 ## 3. Diagnostics and validation
+
+### Geostatistical tools
 
 **M — *[geostat]* Transition/adjacency counts for categoricals.** Shelved:
 return to it only after the truncated-plurigaussian item, since the two
@@ -2122,6 +2311,52 @@ solids turned into that column by the fraction each block sits inside.
 Read it after calibration: the ladder measured 0.86 coverage at nominal
 0.90 on Jura, and a relative error off overconfident intervals flatters the
 deposit by exactly that.
+
+**L — Where to drill next, by the value of the information** (filed
+2026-12-18 from a feature survey; nothing built). Nothing in the package
+says where the next hole should go, though what it needs is here: since
+0.12.2 a GP node at a certain input draws its realizations as functions,
+by Matheron's update on the inducing points' pseudo-observations
+(`_update_parts`), so a realization can in principle be conditioned on
+assays it has not seen without retraining. (A reader whose inducing points
+are uncertain keeps the whitened prior draw, and has no such update yet.)
+The pre-posterior loop, for one candidate hole: in realization s, read the
+hole's assays off realization s itself (with the
+measurement noise `predict_measurements` draws), update the realizations on
+them with the parameters held, and measure what the update changed in a
+quantity the user names -- the relative error of a production volume (the
+classification item's aggregates, just above), the tonnage over a cut-off,
+or how far a mesh-set shell moves. The expected reduction over the
+realizations is the hole's value; a batch is chosen greedily, each hole
+conditioned on those already chosen.
+- **Why it fits here.** The literature re-simulates every realization per
+  candidate; here an update is one solve per realization against the
+  inducing points, and the realizations already carry the field's
+  continuity (design rule 1).
+- **To settle.** Matheron's update on the latent (exact for a Gaussian
+  likelihood with the warping fixed; the conjugate trainer's closed form)
+  or a short refit of the variational state (any likelihood: the item
+  "Conditioning a trained model on new data" in section 2, the same step);
+  a categorical target, read through the likelihood's rule; candidate
+  holes as collar, dip, azimuth and length through `DrillholeData`'s
+  desurvey, so inclined holes come free; the cost per candidate, which
+  decides whether candidates can be a dense grid.
+- **Gate.** A synthetic deposit with a known truth, 2-D first: holes chosen
+  by the criterion against a regular infill of the same count, scored by
+  the error removed against the truth -- never against the model's own
+  expectation, which is what the criterion maximizes. Then Walker, thinned,
+  the exhaustive data as the truth.
+- **Prior art** (abstracts read in a web survey, the papers to be read
+  before building): Harding (University of Alberta MSc), value of
+  information for drillhole spacing; Dirkx and Dimitrakopoulos (Math.
+  Geosci. 2017), infill patterns as multi-armed bandits over conditional
+  simulations; a 2026 preprint on the value of drillhole information for
+  iron ore grades with GPs (arXiv 2605.23172); GeoBO (arXiv 2010.05386),
+  drill-core placement on a joint GP of geophysics and drillholes.
+- It gives the classification item a consumer: classifying and planning
+  read the same aggregate.
+
+### Cross-validation and scores
 
 **S–M — `noise_variance` off an eight-node quadrature for an exponential-
 tailed noise through a convex link** (measured 2026-09-10). The second
@@ -2309,6 +2544,83 @@ With them go the older candidates this item carried: importance-sampling
 leave-out on blocks, the EP-style cavity, and the closed-form leaf under a
 frozen interior (E2's verdict stands).
 
+*Ranked by difficulty, 2026-12-18* (a review of 0.12.2, master 4e057e9,
+against the spatial cross-validation research project, `report/cv_plan.pdf`
+there). The improvements still open, easiest first. The project's numbers are
+on one synthetic 2-D section (16 drill holes of 12 samples, leave-one-hole-out,
+error in reference posterior sd) and **were all measured on 0.8.0**. Since
+0.9.14 the leaf's moments are different and the objective of a deep network is
+no longer smooth, so none of them has been rerun on the current code.
+
+1. **S — A distance that can be differentiated twice.** `covariance_matrix`
+   takes a plain `sqrt` of the scaled squared distance
+   (`latent/network.py`, the expected-kernel branch), so every autodiff
+   Hessian is NaN at zero distance. A double-`where` square root gives the
+   same values and finite Hessians (the project's `bncv_prototype.py`
+   monkeypatches it). This is a prerequisite for 8 and 9.
+2. **S — Closed-form `Laplace` expectation**, the sub-item of *Experts as
+   blocks of one GP, conditioned in sequence*. The 64-node quadrature's
+   second derivative in the mean is zero between nodes, which stalls every
+   second-order method. That makes it a prerequisite for 9 too, beyond the
+   accuracy that item argues for.
+3. **S — Say whether each fold converged.** Report the final gradient norm or
+   the bound's last change per fold in the score table, and stop on it
+   ((5) above). The 200-iteration default was checked only on Walker V (E1).
+   Too few iterations read as pessimism, and today nothing in the table says
+   when that happened.
+4. **S — A `seed` argument.** `_fresh_variational_state` draws from the
+   package RNG, so two runs disagree unless `geoml.set_seed` is called between
+   them (the trap the design record names). Taking the seed in the driver
+   makes a run reproducible on its own.
+5. **S–M — Categorical and ordered scores**, the two items below.
+6. **M — Engineering speed-ups**: score a subset of the folds, hoist the
+   fixed root, and run all folds in one traced loop ((2), (8), (9) above).
+   Nothing measured. A subset of folds trades the score's variance for time.
+7. **M — An honest tier**: hyperparameters and warping refitted per fold
+   from a model factory the user passes, the reference E1 and E2 built by
+   hand (*What was deliberately not built* in `docs/cross-validation.md`).
+   The project measured what freezing costs against it: 0.14--0.32 nats of
+   optimism per drill hole for a VGP, against 0.2--1.8 for the error of
+   exact cross-validation itself.
+8. **M — The ridge solve for Gaussian leaves**, the shelved arm above:
+   within 0.2% of the converged refit with one expert, 2--4 s against
+   83--305 s. It covers Gaussian leaves on a single layer only.
+9. **M–L — One block-Newton step on the variational state**, which takes
+   8 to any likelihood: the likelihood's curvature in the mean becomes the
+   site weights ((4) above). The rock-type likelihood takes the second
+   derivative in the mean, not `-2 dl/dvar`. Measured by the project on a
+   single-layer VGP with hyperparameters fixed:
+   - Gaussian: one Gauss--Newton step, 0.038 sd and 0.09 nats per hole from
+     the converged refit at 0.009 s a fold; two steps, 0.002 sd.
+   - Student-t: one exact trust-region step, 0.013 sd at 0.23 s.
+   - Laplace, closed form: one exact trust-region step, 0.091 sd at 0.13 s.
+   - A converged refit cost 0.6--1.4 s a fold.
+
+   This is the one candidate so far that could meet the requirement above
+   for every likelihood on a single layer. Gate: rerun on the current code,
+   then Jura's held-out set (CRPS, coverage of a conformal cut from the
+   PITs) against a refit run to convergence.
+10. **L–XL — Deep networks: SR1 iterations from the downdated Gauss--Newton
+    matrix, with an exact Newton step for folds that fail a gradient test.**
+    On the project's contact field, with the correlated-uncertainty leaf, it
+    reproduced the refit to 0.001 sd at 5 s against 27 s. It works only
+    where the deep model is stable, and it needs a smooth objective first.
+    The project's `report/kq_closure.pdf` leaves that choice open:
+    - Hg, the node-free form with a Gaussian hinge. It is not a bound.
+    - Xe, the exact bound with a closed-form spread. It narrows the hidden
+      layer and overfits when trained to convergence.
+
+    One step or a few local steps did not work: they missed the refit by 5
+    to 13 sd. Neither did fixing the hidden layer, which reproduces the
+    in-sample score.
+
+**The scores are not a ranking for deep networks.** On the project's folded
+field both leave-one-hole-out and kNNDM folds ranked the deep GPs in the
+reverse of their scores on 200 new drill holes, off by up to 8 and 19 nats a
+hole. Both were accurate for the VGP. On the non-periodic contact field both
+ranked correctly. Whatever 9 and 10 make cheaper should say so where it
+reports.
+
 **S–M — Categorical scores in `cross_validate`** (suggested 2026-09-11).
 The driver's score table holds continuous variables only: a categorical
 one is predicted into the out-of-fold container like the rest and then
@@ -2334,6 +2646,8 @@ cumulative probabilities, which is to an ordered category what CRPS is to a
 grade. Both read the whole classification at once, and the author chose one
 column per category for the kappa (2026-09-11), so where an overall score
 lives in the table is the open question.
+
+### Reading a model
 
 **M — Latent variables as a model's input** (split 2026-09-28 from
 batched prediction from a latent node, `predict_node` since 0.8.5). A `LatentVariable` may enter a new model as a `GaussianInput`
@@ -2362,19 +2676,10 @@ drillhole planning.
 
 ## 4. Data, I/O and interchange
 
+### Meshes and surfaces
+
 **S — Surface I/O residue.** OBJ/PLY/STL both ways, the vendor formats, and
 any attribute travelling with the geometry. Nothing has demanded them yet.
-
-**S — `RotatedBlocks3D` has no geoh5 door.** Built 2026-09-11 as what
-`BlockSet3D.as_blocks3d` returns for a rotated set. A geoh5 BlockModel
-carries one rotation, about the vertical, so a `to_geoh5` would write a
-model turned in azimuth only, dip and rake refused as the octree writer
-refuses them, with its origin at the turned lattice corner --
-`write_grid_blocks` takes the corner from the centres' minimum, which is
-right only unturned. `Blocks3D.from_geoh5` could then return a rotated
-BlockModel as a `RotatedBlocks3D` rather than today's
-`RotatedBlockSet3D(max_levels=0)`; that changes a return type, which is
-why it waits for a user.
 
 **M — A categorical realization's bodies leave a gap where three meet.**
 Found building mesh sets on the Assen rocks (2026-09-11,
@@ -2396,6 +2701,19 @@ the sub-cell placement). The prediction's own bodies leave 0.053% and
 overlap by 0.008%, contoured on the likelihood's per-block fields one at a
 time; they would take the same cure.
 
+### Block models
+
+**S — `RotatedBlocks3D` has no geoh5 door.** Built 2026-09-11 as what
+`BlockSet3D.as_blocks3d` returns for a rotated set. A geoh5 BlockModel
+carries one rotation, about the vertical, so a `to_geoh5` would write a
+model turned in azimuth only, dip and rake refused as the octree writer
+refuses them, with its origin at the turned lattice corner --
+`write_grid_blocks` takes the corner from the centres' minimum, which is
+right only unturned. `Blocks3D.from_geoh5` could then return a rotated
+BlockModel as a `RotatedBlocks3D` rather than today's
+`RotatedBlockSet3D(max_levels=0)`; that changes a return type, which is
+why it waits for a user.
+
 **L — Import a `BlockSet3D` from CSV.** There is no way to read a block
 model somebody else made. The hard part is not parsing: `BlockSet3D` is a
 strict octree, and most vendor sub-blocked models satisfy none of its three
@@ -2414,6 +2732,8 @@ matches the always-full-plus-filters design. Import-time checks for overlaps
 demand it, phase two is a lattice-free `FreeBlocks3D` with per-block sizes
 as a real attribute — block-support prediction and tonnage still work,
 refinement and contour-cutting do not.
+
+### Containers
 
 **M — Save a container into the store it was opened from.** Refused since
 0.6.13, because `to_zarr` emptied the store before copying the arrays it
