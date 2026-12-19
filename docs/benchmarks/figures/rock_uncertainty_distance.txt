@@ -37,3 +37,12 @@ Stage 4: block route (median per size, beyond 60 m and all)
      5 m: far variance 0.958, variance + explained 0.970, share 0.986 (n far = 13)
     10 m: far variance 0.905, variance + explained 0.907, share 0.998 (n far = 58)
     20 m: far variance 0.758, variance + explained 0.758, share 1.000 (n far = 403)
+
+Stage 5: the Block Set predicted again, uncertainty, median per distance bin (m): 2.5 5 7.5 10 15 20 30 40 60 80 160
+  unc  all  0.213 0.255 0.316 0.382 0.479 0.597 0.733 0.830 0.888 0.898 0.898
+  unc  2.5  0.222 0.262 0.320 0.387 0.475 0.592 0.728 0.827 0.889 0.896   nan
+  unc  5    0.187 0.223 0.302 0.369 0.491 0.607 0.735 0.829 0.888 0.896   nan
+  unc  10     nan   nan   nan   nan 0.518 0.632 0.781 0.842 0.887 0.900   nan
+  unc  20     nan   nan   nan   nan   nan   nan   nan   nan 0.891 0.898 0.898
+  ent against the stored column: max |diff| 0.0e+00
+  var against the stored column: max |diff| 0.0e+00

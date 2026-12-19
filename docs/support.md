@@ -914,3 +914,20 @@ GeoScape's Run 12 on the same lattice, a `CategoricalGaussianIndicator`
 (the Block Set's live prediction), stores the same four ceilings in its
 columns: 0.993, 0.968, 0.913 and 0.768. The cause sits in the network,
 not in one likelihood.
+
+**Fixed on the likelihood side (0.12.3).** On a support every categorical
+likelihood now weighs the entropy by `var / (var + explained)`
+(`likelihood._unexplained`; the model passes `supported=True`), and at a
+point by `var` as before. The two forms the roadmap weighed were settled
+by measuring Run 10 at points: there `var + explained` is one plus the
+spread of the mean over the walk's uncertain input -- median 1.004, up to
+1.11 near the data -- and that spread is uncertainty, so dividing by it
+would understate a point; on a support `_supported` returns `diag(post)`
+and `diag(seen)`, whose sum is the diagonal of `k_pq`, the support point's
+prior, exactly. The Block Set predicted again with the fix (stage 5 of the
+benchmark): beyond 60 m every size reads 0.888-0.898, and the all-size
+median now rises to the farthest bin (0.888, 0.898, 0.898) where it fell
+to 0.782; the entropy and the latent variance are the stored columns to
+the bit. The gate is `test_support_uncertainty.py`.
+
+![The rock's uncertainty on the Block Set as stored and predicted again with the share of the support's own prior](benchmarks/figures/rock_uncertainty_repredicted.png)

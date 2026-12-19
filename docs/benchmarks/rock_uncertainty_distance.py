@@ -32,6 +32,12 @@ measurements separate the candidate causes:
 4. the rock leaf's moments on the block route for blocks of every size:
    the variance, the explained variance and their sum.
 
+and a fifth checks the fix:
+
+5. the Block Set predicted again by this geoML, whose categoricals weigh
+   the entropy on a support by the share of the support's own prior left
+   unexplained (roadmap item S).
+
 Usage: python rock_uncertainty_distance.py BLOCKS MODEL [WORK]
 
 `BLOCKS` is a copy of the Block Set's store and `MODEL` a copy of the run's
@@ -55,7 +61,10 @@ figures/rock_uncertainty_distance.txt):
 - at points the latent variance grows monotonically once a transect leaves
   the data; the expert weights flip from one expert to the other with no
   step in it; the entropy overshoots the far field's (0.80, the rule's
-  shares rather than 1/N) by up to 0.06 at mid-distance.
+  shares rather than 1/N) by up to 0.06 at mid-distance;
+- predicted again with the share of the support's own prior (stage 5),
+  every size reads 0.888-0.898 beyond 60 m, where the stored columns read
+  0.776-0.892, and the entropy and variance are unchanged to the bit.
 """
 import os
 import sys
@@ -217,6 +226,14 @@ def stage_block_route(model, blocks, first, per_size=600):
                 share=np.concatenate(share))
 
 
+def stage_repredicted(model, blocks_path, labels, tree):
+    """5: the Block Set predicted again by this geoML, into a read-only copy
+    (what a prediction writes is held in memory, the store untouched)."""
+    blocks = geoml.data.PointData.open(blocks_path, mode="r")
+    model.predict(blocks)
+    return stage_blocks(blocks, labels, tree)
+
+
 def figure_blocks(first):
     mid = 0.5 * (BINS[1:] + BINS[:-1])
     fig, axes = plt.subplots(2, 2, figsize=(11, 8), constrained_layout=True)
@@ -323,7 +340,33 @@ def figure_block_route(first, route):
     plt.close(fig)
 
 
-def report(first, same, tr, route):
+def figure_repredicted(first, again):
+    mid = 0.5 * (BINS[1:] + BINS[:-1])
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True,
+                             constrained_layout=True)
+    for ax, columns, title in [
+            (axes[0], first, "as stored (geoML 0.12.2)"),
+            (axes[1], again, "predicted again: the share of the\n"
+                             "support's own prior (roadmap item S)")]:
+        for s in SIZES:
+            q = binned(columns["unc"], columns["d"], columns["size"] == s)
+            ax.plot(mid, q[:, 1], "-o", ms=3, color=COLOURS[s],
+                    label="%g m blocks" % s)
+            ax.fill_between(mid, q[:, 0], q[:, 2], color=COLOURS[s],
+                            alpha=0.12)
+        ax.set_title(title)
+        ax.set_xlabel("distance from the block's centre to the nearest "
+                      "sample (m)")
+    axes[0].set_ylabel("uncertainty")
+    axes[0].legend(loc="lower right")
+    fig.suptitle("The rock's uncertainty on the Block Set, median and "
+                 "10-90% band per distance bin")
+    fig.savefig(os.path.join(FIGURES, "rock_uncertainty_repredicted.png"),
+                dpi=110)
+    plt.close(fig)
+
+
+def report(first, same, tr, route, again):
     mid = 0.5 * (BINS[1:] + BINS[:-1])
     say("Stage 1: stored Block Set, median per distance bin (m): %s"
         % " ".join("%g" % b for b in BINS[1:]))
@@ -371,6 +414,17 @@ def report(first, same, tr, route):
                 s, np.median(route["var"][f]),
                 np.median((route["var"] + route["explained"])[f]),
                 np.median(route["share"][f]), f.sum()))
+    say("\nStage 5: the Block Set predicted again, uncertainty, median "
+        "per distance bin (m): %s" % " ".join("%g" % b for b in BINS[1:]))
+    for s in [None] + SIZES:
+        mask = np.ones_like(again["d"], bool) if s is None \
+            else again["size"] == s
+        q = binned(again["unc"], again["d"], mask)[:, 1]
+        say("  unc  %-4s %s" % ("all" if s is None else "%g" % s,
+                                " ".join("%5.3f" % v for v in q)))
+    for key in ["ent", "var"]:
+        say("  %s against the stored column: max |diff| %.1e"
+            % (key, np.max(np.abs(again[key] - first[key]))))
     with open(os.path.join(FIGURES, "rock_uncertainty_distance.txt"),
               "w", encoding="utf8") as handle:
         handle.write("\n".join(LOG) + "\n")
@@ -390,12 +444,16 @@ def main(blocks_path, model_path, work):
                 lambda: stage_transects(model, labels, tree))
     route = cached(work, "block_route",
                    lambda: stage_block_route(model, blocks, first))
+    again = cached(work, "repredicted",
+                   lambda: stage_repredicted(model, blocks_path, labels,
+                                             tree))
     os.makedirs(FIGURES, exist_ok=True)
     figure_blocks(first)
     figure_same_ground(same)
     figure_transects(tr)
     figure_block_route(first, route)
-    report(first, same, tr, route)
+    figure_repredicted(first, again)
+    report(first, same, tr, route, again)
 
 
 if __name__ == "__main__":

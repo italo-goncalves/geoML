@@ -19,6 +19,29 @@ weight table with a free axis NumPy cannot infer. The width is stated
 now, and an empty prediction leaves the target as the plain path does.
 Predicting far from every expert was never at fault: the nearest expert
 takes the whole weight there and the prior comes back, a test now holds.
+* **A categorical's `uncertainty` no longer falls with the block's size.**
+Every categorical likelihood reports `sqrt(sum_k p_k s_k * entropy)`, with
+`s_k` the share of the latent's prior variance the data leave unexplained.
+At a point that prior is one and `s_k` is the latent variance, as before.
+On a support it is the variance of the sub-block's mean (`docs/support.md`,
+D6) -- below one, the lower the larger the block -- and the likelihood was
+reading the bare variance as the share, so far from the data a coarse block
+read less uncertain than a fine one, and the coarse blocks a refinement
+leaves in unsampled ground read lower than ground halfway out (Assen: 0.78
+for a 20 m block against 0.89 for a 2.5 m one). On a support the share is
+now `var / (var + explained)`, which the network splits the support point's
+prior into exactly; the model tells the likelihood its rows are support
+points (`supported=`). All six categorical likelihoods (`Bernoulli`,
+`BernoulliMaximumMargin`, `CategoricalGaussianIndicator`,
+`HierarchicalGaussianIndicator`, `OrderedGaussianIndicator`,
+`CategoryMapIndicator`); `variance` is stored as it was, and nothing at a
+point moves. Predicted again, the Assen Block Set reads 0.888-0.898 beyond
+60 m at every size, its entropy and variance unchanged to the bit. Block
+models need predicting again. Gate in `test_support_uncertainty.py`; the
+Assen measurement in `docs/benchmarks/rock_uncertainty_distance.py`.
+* `BernoulliMaximumMargin` predicts into a block model: it reduced every
+column over a block's sub-blocks but the explained variance, and the
+weights it divides by it raised a shape error on any support.
 
 ## version 0.12.2
 * **Neighbouring blocks are correlated in their realizations again.** Since

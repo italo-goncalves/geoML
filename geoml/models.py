@@ -2899,6 +2899,10 @@ class VGPNetwork(_GPModel):
                 extra = {} if jitter is None else {"jitter": jitter}
                 if smooth_sim is not None and own is not None:
                     extra = {"smooth": smooth_sim, "own": own}
+                # a support point's prior variance is its sub-block mean's,
+                # which a categorical's `uncertainty` is a share of
+                if support is not None:
+                    extra["supported"] = True
                 output.append(
                     lik.predict(
                         mu, var, sim, exp_var,
