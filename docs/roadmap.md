@@ -1687,6 +1687,18 @@ again: beyond 60 m every size reads 0.888-0.898 (0.776-0.892 before), and
 the all-size median rises to the last bin (0.888, 0.898, 0.898 at 60-80,
 80-160 m; it fell to 0.782 before), the entropy and the variance
 identical to the stored columns to the bit.
+*Measured and rejected, 2026-12-18*: dividing by a fixed ceiling per
+block size (the variance of the block's mean with no data, the four
+numbers above) instead of `var + explained`. On Assen it reads the same
+as the ratio -- block by block a median difference of 0.000, 98% within
+-0.012 to +0.008, at most 0.076 -- because the walk there is mild; but
+near the data the walk moves a support's own prior off the ceiling by
+about ±2%, and where it raises it the weight passes one: 128 of 600
+sampled 10 m blocks, 1 511 blocks in all, read an uncertainty above
+`sqrt(entropy)`, which the ratio cannot. A ceiling would also need its
+own computation (the kernel averaged over the support's point pairs, per
+category's GP, and with the walk left out), where the ratio uses two
+numbers the likelihood already receives.
 
 **S — A block's category probabilities are those of its sub-blocks' mean
 latent** (left open by the item above). The probabilities read the
