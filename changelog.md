@@ -1,3 +1,22 @@
+## version 0.12.4
+* **`HierarchicalGaussianIndicator` gives every location a category.**
+Where every draw was negative its rule put the ground in no category: an
+eighth of latent space at zero mean with three categories, the hole a
+priority mesh set left in its bodies. The first (lowest-priority) category
+now holds the ground where every later draw is negative, whatever its own
+draw, as `priority_map`'s chain does. The reported probabilities are the
+rule's own, `P(z_k > 0) * prod_{j > k} P(z_j < 0)` and the product alone
+for the first category, which add up to one and are the realizations'
+shares; before, a softmax over a product taking the categories as
+independent reported 0.957 for a category its realizations held 0.822 of
+the time. `MeshSet(rule="priority")` reads draws the same way. Training is
+unchanged, and so are a saved model's parameters, but its probabilities,
+entropy and contours change. The lowest category was chosen over the
+largest draw among the negative ones, which on simulated fields left an
+intrusion pockets cut off from its own body (0.7% of the map on average, up
+to 2.2%) and grew it by a quarter; a handicap per priority level, fixed or
+integrated over a prior, came between the two.
+
 ## version 0.12.3
 * **`ContactGraph.category_map()` builds box rules.** Where a contact graph
 cannot be met by a line of threshold branches, the builder used to write a

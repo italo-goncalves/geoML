@@ -962,8 +962,8 @@ def test_a_priority_map_takes_at_least_two_distinct_categories():
 def test_a_priority_map_realizes_the_hierarchical_rule():
     """With every node cut at zero, the chain puts each realization's ground
     where the hierarchical indicator does: a category wherever its draw is
-    positive and every higher one's negative, the lowest taking the rest --
-    which the hierarchical rule leaves to no category."""
+    positive and every higher one's negative, the lowest taking the rest,
+    whatever its own draw."""
     labels = ["A", "B", "C", "D"]
     lik = _initialized(gc.priority_map(labels), [1 / 8, 1 / 8, 1 / 4, 1 / 2])
     for number in range(3):
@@ -972,12 +972,12 @@ def test_a_priority_map_realizes_the_hierarchical_rule():
     draws = np.random.default_rng(20261218).normal(size=(100_000, 3, 1))
     chain = lik._category_draws(tf.constant(draws)).numpy()[:, :, 0]
     # the map's latents run root first, so its column j is the draw of the
-    # category j places below the highest; the lowest one's draw is set
-    # positive, which is what the chain does with the hierarchical gap
+    # category j places below the highest; the lowest one's own draw, which
+    # neither rule reads, is drawn at random
     upper = draws[:, ::-1, :]
+    lowest = np.random.default_rng(20261219).normal(size=upper[:, :1].shape)
     hierarchical = lk.HierarchicalGaussianIndicator(4)._category_draws(
-        tf.constant(np.concatenate([np.ones_like(upper[:, :1]), upper],
-                                   axis=1))).numpy()[:, :, 0]
+        tf.constant(np.concatenate([lowest, upper], axis=1))).numpy()[:, :, 0]
     np.testing.assert_array_equal(chain.argmax(axis=1),
                                   hierarchical.argmax(axis=1))
     assert (hierarchical.max(axis=1) > 0).all()

@@ -161,8 +161,8 @@ rejected: it ties every save to a builder no one may improve.
   youngest group comes last. On a complete graph the result is
   `priority_map(order)`, the chain `((A | B) | C) | D` that is
   `HierarchicalGaussianIndicator`'s rule with K - 1 latents (cut at zero,
-  the same ground wherever a later draw is positive, the first category
-  taking the ground that likelihood leaves to none). The order never buys
+  the same ground, the first category taking whatever no later one
+  claims). The order never buys
   a nesting at the price of a repeat: a vein V inside layer A of a stack
   A-B-C has the contacts of the line `C | B | A | V`, which the builder
   takes over `(A | V) | A | B | C` (a repeat and a second latent), the

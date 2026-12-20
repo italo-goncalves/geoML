@@ -296,7 +296,8 @@ def _category_fields(draws, rule):
     probabilities. `"priority"` lets a later category override an earlier
     one wherever its draw is positive, as the hierarchical likelihood does:
     a category holds the ground where its own draw is positive and every
-    later one's is negative.
+    later one's is negative, and the first category holds the ground where
+    every later draw is negative, whatever its own.
     """
     draws = _np.asarray(draws, dtype=float)
     if rule == "largest":
@@ -309,9 +310,10 @@ def _category_fields(draws, rule):
                                  best)
     fields = _np.empty_like(draws)
     later = _np.full(draws.shape[0], -_np.inf)
-    for k in range(draws.shape[1] - 1, -1, -1):
+    for k in range(draws.shape[1] - 1, 0, -1):
         fields[:, k] = _np.minimum(draws[:, k], -later)
         later = _np.maximum(later, draws[:, k])
+    fields[:, 0] = -later if draws.shape[1] > 1 else draws[:, 0]
     return fields
 
 

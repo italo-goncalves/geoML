@@ -3204,15 +3204,16 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     priority to the intruding rock, and depositions by giving a low priority to the deposited layer, making it
     conform to the geometry of the rocks below it.
 
-    The priority is defined by the order of the labels in the data object, from lowest to highest.
+    The priority is defined by the order of the labels in the data object, from lowest to highest. A category holds
+    a location where its own draw is positive and every later category's negative; the first category holds the
+    ground where every later draw is negative, whatever its own draw. The reported probabilities are this rule's,
+    the latents taken independent, so they add up to one and are the shares of the realizations each category
+    holds. Training scores each category's indicator separately.
 
-    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule normalized, through one latent fewer:
-    with its thresholds at zero it gives every category the ground this likelihood gives it wherever some later
-    category's draw is positive, and gives the first category the ground where every draw here is negative, which
-    this likelihood leaves to no category (a share 1/2^K of latent space at zero mean, K categories). Its
-    probabilities sum to one, where this likelihood scores each category's indicator separately. On the Thalanga
-    East section a chain of that kind, built from the complete contact graph, scored above this likelihood with
-    `bias=True` (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
+    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule through one latent fewer: with its
+    thresholds at zero it gives every category the ground this likelihood gives it. On the Thalanga East section a
+    chain of that kind, built from the complete contact graph, scored above this likelihood with `bias=True`
+    (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
     """
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
@@ -3323,14 +3324,30 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
         """As the base class's, by this likelihood's rule (`contour_rule`
         "priority"): a later category overrides an earlier one wherever its
         draw is positive, so a category holds the ground where its own draw
-        is positive and every later one's negative."""
+        is positive and every later one's negative, and the first category
+        holds the ground where every later draw is negative, whatever its
+        own."""
         draws = _tf.unstack(sims, axis=1)
         fields = [None] * len(draws)
         later = _tf.fill(_tf.shape(draws[0]), _tf.constant(_np.inf, sims.dtype))
-        for k in range(len(draws) - 1, -1, -1):
+        for k in range(len(draws) - 1, 0, -1):
             fields[k] = _tf.minimum(draws[k], later)
             later = _tf.minimum(later, -draws[k])
+        fields[0] = later if len(draws) > 1 else draws[0]
         return _tf.stack(fields, axis=1)
+
+    @staticmethod
+    def _priority_probabilities(negative, positive):
+        """(n, categories): the probability of each category under the
+        priority rule, from each latent's probability of falling below zero
+        (`negative`) and above it (`positive`), the latents taken
+        independent. A category but the first holds a location with
+        probability P(z_k > 0) * prod_{j > k} P(z_j < 0); the first takes
+        prod_{j > 0} P(z_j < 0). The terms add up to one."""
+        later = _tf.math.cumprod(negative, axis=1, exclusive=True,
+                                 reverse=True)
+        return _tf.concat([later[:, :1], positive[:, 1:] * later[:, 1:]],
+                          axis=1)
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
@@ -3369,29 +3386,12 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
         # log_prob_positive = dist.log_survival_function(self.tol)
         # log_prob_negative = dist.log_prob(- self.tol)
 
+        # the probabilities of the rule the realizations are read by, so the
+        # reported probability is the share of the realizations a category
+        # holds
         dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-        prob_neg = dist.cdf(0)
-        prob_pos = dist.survival_function(0)
-
-        prob_neg = _tf.unstack(prob_neg, axis=1)
-        prob_pos = _tf.unstack(prob_pos, axis=1)
-        for i in range(1, self.size):
-            for j in range(i):
-                prob_neg[j] = prob_neg[j] * prob_neg[i] + prob_pos[i]
-                prob_pos[j] = prob_pos[j] * prob_neg[i]
-        prob_neg = _tf.stack(prob_neg, axis=1)
-        prob_pos = _tf.stack(prob_pos, axis=1)
-        log_prob_negative = _tf.math.log(prob_neg + 1e-6)
-        log_prob_positive = _tf.math.log(prob_pos + 1e-6)
-
-        # probability of being class i AND not being the others -- the whole
-        # row of negative log-probabilities, with category i's own swapped
-        # for its positive one
-        log_prob_final = (
-            _tf.reduce_sum(log_prob_negative, axis=1, keepdims=True)
-            - log_prob_negative + log_prob_positive)
-
-        prob = _tf.nn.softmax(log_prob_final, axis=1)
+        prob = self._priority_probabilities(dist.cdf(0.0),
+                                            dist.survival_function(0.0))
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,

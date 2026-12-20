@@ -407,8 +407,8 @@ The papers and the code name the same things differently.
   `shares="data"` for the declustered proportions. Where the user knows
   which rocks are younger, pass `category_map(order=[oldest, ...,
   youngest])`; `contacts.priority_map(labels)` is
-  `HierarchicalGaussianIndicator`'s rule as a map, one latent fewer and
-  probabilities that sum to one. A hand-written simplex
+  `HierarchicalGaussianIndicator`'s rule as a map, through one latent
+  fewer. A hand-written simplex
   branch depends on its start (the record has the spread); compare models
   by held-out scores, not the bound, which carries a simplex branch's
   share anchor. A logged class read as a mass

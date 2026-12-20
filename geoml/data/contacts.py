@@ -610,11 +610,10 @@ def priority_map(labels) -> dict:
     -----
     `HierarchicalGaussianIndicator` reads one latent per category and puts
     a category where its own is positive and every later one's negative,
-    leaving no category where all are negative. With its thresholds at
-    zero the chain gives the same ground wherever any of the later
-    latents is positive and gives the rest to the first category; its
-    probabilities sum to one, which that likelihood's separate indicators
-    do not.
+    the first category taking the ground where every later one is
+    negative. With its thresholds at zero the chain gives the same ground
+    through one latent fewer, the first category's own draw being one that
+    likelihood never reads.
 
     Examples
     --------
