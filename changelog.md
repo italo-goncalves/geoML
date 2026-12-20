@@ -43,6 +43,34 @@ the forbidden contacts in the realizations
 rule costs about half again as much. `scoring="columns"` keeps the old
 training, and a model saved before opens with it; a category map saved
 before opens with `tol=None`, contacts read as halves.
+* **Every categorical likelihood stores its realizations as category
+fields.** A category's `simulations` held the latent draws for the two
+indicators, one latent copied to every layer for `OrderedGaussianIndicator`
+and the category's field for `CategoryMapIndicator`, so a mesh set had to
+be told each likelihood's rule, an ordered model could not be contoured at
+all (every layer tied everywhere), and a block was read two ways: the rule
+applied to its averaged latents by the indicators, which named the category
+most of its sub-blocks hold in nine blocks of ten, and the mean of its
+sub-blocks' fields by the map. Now every one stores each category's field
+under its own rule -- positive where the realization puts the category,
+zero along its contacts, a block's the mean of its points' fields --
+`indicator_mean` is that field's expectation (`field` in the catalogue,
+where `simulations` were called latents even for the map), and every
+likelihood declares `contour_rule="largest"`. The variable records it
+(`realizations: "fields"`), and a mesh set reads such a store by the
+largest field whatever `rule=` says; a store written before keeps its
+latents and its rule, and a prediction of some of its locations is refused
+rather than mixing the two. The latents themselves are
+`VGPNetwork.predict_node`'s.
+* **`OrderedGaussianIndicator`'s realizations agree with its
+probabilities.** It reads its latent with the spread widened by the number
+of levels, in training and in the probabilities, but drew the realizations
+at the plain spread: with three levels it reported (0.27, 0.17, 0.19, 0.37)
+where its realizations held (0.03, 0.30, 0.50, 0.16). The realizations are
+drawn at the probabilities' spread now, and its `variance` is that
+spread's. It also scores through the route every categorical likelihood
+shares, its intervals exact rather than drawn in by `tol` at each end, and
+its `tol` defaults to 1e-3 as theirs does; a model saved before keeps 1e-6.
 * **Every categorical likelihood reads a support.** A row standing for an
 interval or a block was refused by the indicators, whose per-column score
 is no probability a support's points could share; now that they score the

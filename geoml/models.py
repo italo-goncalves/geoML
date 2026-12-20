@@ -5646,6 +5646,18 @@ def _simulation_count(container, names, n_sim, keep):
     stored = {name: _stored_n_sim(container.variables[name])
               for name in names if name in container.variables}
     stored = {name: n for name, n in stored.items() if n is not None}
+    if keep:
+        for name in stored:
+            variable = container.variables[name]
+            # a store allocated and not yet predicted holds nothing to mix
+            if isinstance(variable, _data.RockTypeVariable) \
+                    and variable.realizations != "fields" \
+                    and not container.unpredicted(name).all():
+                raise ValueError(
+                    "%s holds the latent draws of a prediction made before "
+                    "0.12.4, and its realizations are category fields "
+                    "since; predicting some locations would mix the two, "
+                    "so predict every location again" % name)
     if n_sim is None:
         return next(iter(stored.values()), 20)
     if keep:

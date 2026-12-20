@@ -66,9 +66,13 @@ Usage:
         The four arms' maps side by side, as PNG files in RUN_DIR.
 
 Every arm is scored by the probabilities of the rule its realizations are
-read by (`rule_probabilities`), never by what the likelihood's `predict`
-reports: `CategoricalGaussianIndicator` reports a softmax over a product
-that is not its largest-draw rule's probability.
+read by. The runs of 2026-12-20 computed them here from the latent moments
+(`rule_probabilities`), `CategoricalGaussianIndicator` then reporting a
+softmax over a product that was not its largest-draw rule's probability;
+since geoML 0.12.4 every categorical likelihood reports its rule's own,
+stores its realizations as category fields (read by the largest field) and
+its `indicator_mean` as the fields' expectation, so a run now reads
+`probability` and `simulations` as they are stored.
 """
 import sys
 
@@ -380,13 +384,7 @@ def train_section(arm, iters, seed=20261204, start=7, clustered=False):
     target = geoml.data.Grid2D(start=[0.0, 0.0], n=[101, 51],
                                step=[2.0, 2.0])
     model.predict(target, n_sim=20)
-    rock = target.variables["rock"]
-    mean = np.stack([np.asarray(rock.components[x].indicator_mean.values,
-                                float) for x in labels], 1)
-    variance = np.stack([np.asarray(
-        rock.components[x].indicator_variance.values, float)
-        for x in labels], 1)
-    prob = rule_probabilities(arm, mean, variance)
+    prob = _stored_probabilities(target.variables["rock"], labels)
     truth = np.array([labels.index(x) for x in
                       grid.variables["rock"].measurements_a.to_numpy()])
     return {
@@ -465,13 +463,15 @@ def _moments(variable, labels):
     return mean, var, sims
 
 
+def _stored_probabilities(variable, labels):
+    return np.stack([np.asarray(variable.components[x].probability.values,
+                                float) for x in labels], 1)
+
+
 def _realized(arm, sims):
-    """(n_sim, n): each realization's category by the arm's rule (a map's
-    simulations are its category fields, read by the largest)."""
-    from geoml.data.meshsets import _category_fields
-    rule = "priority" if arm.startswith("priority") else "largest"
-    return np.stack([_category_fields(sims[:, :, r], rule).argmax(1)
-                     for r in range(sims.shape[2])])
+    """(n_sim, n): each realization's category, its largest field (every
+    categorical likelihood stores category fields since geoML 0.12.4)."""
+    return np.stack([sims[:, :, r].argmax(1) for r in range(sims.shape[2])])
 
 
 def _scores(prob, truth, labels, realized):
@@ -544,16 +544,11 @@ def run_job(job, iters, n_sim=50):
         model.train_full(max_iter=iters)
         model.predict(val, n_sim=n_sim)
         mean, var, sims = _moments(val.variables["Rock"], labels)
-    if job["arm"].startswith("map"):
-        target = grid if job["data"] == "section" else val
-        name = "rock" if job["data"] == "section" else "Rock"
-        prob = np.stack([np.asarray(target.variables[name].components[x]
-                                    .probability.values, float)
-                         for x in labels], 1)
-        out_map = geoml.data.describe_map(model.likelihoods[0].category_map)
-    else:
-        prob = rule_probabilities(job["arm"], mean, var)
-        out_map = None
+    target = grid if job["data"] == "section" else val
+    name = "rock" if job["data"] == "section" else "Rock"
+    prob = _stored_probabilities(target.variables[name], labels)
+    out_map = geoml.data.describe_map(model.likelihoods[0].category_map) \
+        if job["arm"].startswith("map") else None
     realized = _realized(job["arm"], sims)
     out = dict(job)
     out.update(_scores(prob, truth, labels, realized))
@@ -638,12 +633,8 @@ JURA_GRID = dict(start=[0.3, 0.3], end=[5.4, 6.0], n=[103, 115])
 
 
 def _probabilities(arm, variable, labels, mean, var):
-    """The arm's rule's probabilities: a map's own prediction, an
-    indicator's from its latent moments."""
-    if arm.startswith("map"):
-        return np.stack([np.asarray(variable.components[x].probability
-                                    .values, float) for x in labels], 1)
-    return rule_probabilities(arm, mean, var)
+    """The arm's rule's probabilities, as the likelihood reports them."""
+    return _stored_probabilities(variable, labels)
 
 
 def maps(run_dir, arm, iters, n_sim=20):

@@ -130,6 +130,15 @@ category override an earlier one wherever its draw is positive,
 claims is a gap. The Assen rocks were trained with the first. An ordered
 rock type is read off one implicit field and is refused.
 
+*Since 0.12.4* every categorical likelihood stores a realization as each
+category's field under its own rule -- positive where the realization puts
+the category, zero along its contacts, a block's the mean of its points'
+fields -- and the variable records it (`realizations: "fields"`). Such a
+store is read by the largest field whatever `rule` says, the rule having
+been applied when the fields were made, and an ordered rock type of fields
+is contoured like any other. A store written before keeps its latent draws
+and the reading above.
+
 ## What a set checks
 
 In principle the shells nest and the categories do not overlap. `check()`

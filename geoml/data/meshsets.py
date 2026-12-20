@@ -127,7 +127,10 @@ def _source(data, path, cutoffs, close):
         node = None
 
     if isinstance(node, RockTypeVariable):
-        if isinstance(node, OrderedRockType):
+        # a store of fields (every prediction since 0.12.4) holds a field
+        # per category even for ordered layers
+        if isinstance(node, OrderedRockType) \
+                and node.realizations != "fields":
             raise TypeError(
                 "%r is an ordered rock type, read off one implicit field "
                 "rather than a field per category; contour its implicit "
@@ -156,7 +159,8 @@ def _source(data, path, cutoffs, close):
                 "fields": fields, "field": None,
                 "stores": stores if all(s is not None for s in stores)
                 else None,
-                "side": "above", "name": str(node.name), "unit": None}
+                "side": "above", "name": str(node.name), "unit": None,
+                "realizations": node.realizations}
     if isinstance(node, _Category):
         raise TypeError(
             "%r is one category; name its variable, whose set holds a body "
@@ -1157,11 +1161,15 @@ class MeshSet(_abc.Mapping):
         set reports is measured on the meshes it holds.
     rule
         How a realization of a categorical variable decides which category
-        holds a location: `"largest"`, the category with the largest draw,
-        which is the rule of `likelihood.CategoricalGaussianIndicator`; or
-        `"priority"`, the latest category in the variable's order whose draw
-        is positive, which is the rule of
-        `likelihood.HierarchicalGaussianIndicator`.
+        holds a location, for a store written before 0.12.4, whose
+        realizations are latent draws: `"largest"`, the category with the
+        largest draw, which is the rule of
+        `likelihood.CategoricalGaussianIndicator`; or `"priority"`, the
+        latest category in the variable's order whose draw is positive,
+        which is the rule of `likelihood.HierarchicalGaussianIndicator`.
+        A prediction since stores each category's field under its
+        likelihood's own rule, and is read by the largest field whatever
+        this says.
     repair
         Whether to make every set consistent as it is made -- each shell
         cut to the one outside it, each category's body cut away from the
@@ -1270,7 +1278,7 @@ class MeshSet(_abc.Mapping):
                     rule, repair, paired=paired)
         if numbers:
             self._contour_realizations(
-                source, numbers, rule, repair,
+                source, numbers, self.rule or rule, repair,
                 None if workers is None else max(1, int(workers)), store,
                 cost=meter.growth())
         elif store is not None:
@@ -1292,6 +1300,11 @@ class MeshSet(_abc.Mapping):
         self.close = source["side"]
         self.supersample = int(supersample)
         self._simplify = None if simplify is None else float(simplify)
+        # category fields are read by the largest field whatever the rule:
+        # the likelihood's own rule was applied when they were made
+        if self.kind == "category" \
+                and source.get("realizations") == "fields":
+            rule = "largest"
         self.rule = rule if self.kind == "category" else None
         self.limits = dict(limits or {})
         self.excluded = dict(excluded or {})

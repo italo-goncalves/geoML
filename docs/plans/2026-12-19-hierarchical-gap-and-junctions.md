@@ -328,11 +328,85 @@ Every row the models allow to agree should agree; where one cannot, the class do
     categorical variable carry what the mass-fraction route gives.
     — verify: an interval table with a support trains and predicts through each class; a block's
     probability is its sub-blocks' mean.
-15. **The outputs:** what `mean`, `variance` and `simulations` hold differs (latents, a tiled
+15. **Done (2026-12-20), proposal A, your choice.** **The outputs:** what `mean`, `variance` and `simulations` hold differs (latents, a tiled
     latent, category fields). Measure what reads them (mesh sets, `_category_draws`, the figures,
     GeoScape's catalogue `_COLUMNS`) and bring you a proposal before changing any stored column --
     a change there moves saved stores.
     — verify: a written proposal with every reader listed; nothing changed without your choice.
+
+    **Measured (2026-12-20).** What each likelihood's `predict` writes under the three names,
+    and the scale the catalogue publishes for it (`_Category._COLUMNS`):
+
+    | output (column) | `CategoricalGaussianIndicator` | `HierarchicalGaussianIndicator` | `OrderedGaussianIndicator` | `CategoryMapIndicator` |
+    |---|---|---|---|---|
+    | `mean` (`indicator_mean`) | the category's latent mean, moved by its bias | the same | its one latent's mean plus `(L-1)/2`, the same number for every category | the expectation of the category's field (`_category_mean`, 64 Sobol points) |
+    | `variance` (`indicator_variance`) | the category's latent variance | the same | its one latent's variance, the same for every category, not scaled by `L²` as its probabilities are | the mean variance of the latents along the category's paths, held to [0, 1] |
+    | `simulations` | the category's latent draws, moved by its bias; on a block, their mean over the sub-blocks | the same | its one latent's draws plus `(L-1)/2`, the same for every category | the category's field (`_category_draws`); on a block, the mean of the sub-blocks' fields |
+    | scale in the catalogue | `latent` | `latent` | `latent` | `latent`, though it is a field |
+    | `contour_rule` | `largest` | `priority` | none declared | `largest` |
+
+    **Who reads them** (`graft grep`, every hit outside the tests):
+    - `data/meshsets.py`, `_realization_task`: every realization of a categorical mesh set is
+      `_category_fields(stored simulations, rule)`, the rule passed by the caller, since a store
+      does not record the likelihood.
+    - `data/blocks.py`, `as_blocks3d` (`_Grouping`): averages `simulations` index by index and
+      `indicator_mean`/`indicator_variance` by volume (`_BLOCK_MEANS`).
+    - The exports (`to_zarr`, `as_pyvista`, `to_geoh5`): carry them as columns, and GeoScape reads
+      their role and scale from the catalogue.
+    - The benchmarks `rock_uncertainty_distance.py`, `label_scored_indicators.py` and
+      `fold_regression/fold_quad_accuracy.py` read `indicator_mean`/`indicator_variance`.
+    - The figures read none of them (they read `probability`); `uncertainty` and `divided` are
+      computed inside `predict` from the moments and the draws, not from the stored columns.
+
+    **What the measurements found** (`step15_checks.py`, `ordered_check.py` in the session's
+    scratchpad):
+    1. **A mesh set cannot contour the ordered indicator.** Its stored realization is one latent
+       tiled over the categories, so under "largest" every category ties everywhere: on 1000
+       draws no field was positive anywhere. It declares no `contour_rule` either.
+    2. **The ordered indicator's probabilities are not its realizations' shares once it has two
+       levels or more** (a bug older than this plan). `predict` reads the latent with its
+       variance times `L²`, as `log_lik` trains it, and draws the realizations at the plain
+       variance. At mean 0.3 and variance 0.5: one level, reported (0.336, 0.664) and realized the
+       same; two levels, reported (0.286, 0.270, 0.444) against realized (0.129, 0.482, 0.390);
+       three, (0.270, 0.174, 0.186, 0.371) against (0.034, 0.303, 0.504, 0.160).
+    3. **The family reads a block two ways.** The indicators store a block's mean latent, so a
+       contour of a block realization applies the rule to averaged latents; the map stores the
+       mean of the sub-blocks' fields. For blocks of nine sub-blocks (latents spread 0.8 about the
+       block's), the rule read off the mean latents named the category most sub-blocks hold in
+       90% of blocks under "largest" and 91% under "priority".
+    4. **The catalogue calls the map's realizations latents.** They are fields, positive where the
+       category holds and zero on its contacts.
+
+    **Proposal A: one meaning for each output** (recommended).
+    - `simulations` is each category's field under the likelihood's own rule (`_category_draws`)
+      for every member, as the map's already is; on a block, the mean of its sub-blocks' fields.
+      Every mesh set then contours with one rule, the largest field, and `contour_rule` becomes
+      `"largest"` for every likelihood. The ordered indicator's realizations become contourable.
+    - `indicator_mean` is the expectation of that field, read off the moments as the map's
+      `_category_mean` reads it, moved to the base class. `indicator_variance` is the variance of
+      the latents that decide the category, as the map defines it: the category's own latent for
+      the indicators (unchanged), the one latent scaled as its probabilities read it for the
+      ordered one. The catalogue's scale for `simulations` and `indicator_mean` becomes a new
+      `field` scale.
+    - The ordered indicator's realizations are drawn at the variance its probabilities use
+      (finding 2), and it joins the shared scoring route: `_category_log_probabilities` (its
+      intervals), `_contact_log_probabilities` (the band about a threshold) and its implicit value
+      parsed into the category it holds and the other side of a contact.
+    - **What it moves:** a store written before keeps latents under `simulations`, so the variable
+      records which it holds (a node fact, `realizations: "fields"`, carried by Zarr) and
+      `MeshSet(rule=)` keeps its meaning for a store without it. GeoScape's Scripts that pass
+      `rule=` from `contour_rule` keep working, the rule then being "largest" for new stores. The
+      three benchmarks read `indicator_mean` as a latent; the latents stay reachable through
+      `VGPNetwork.predict_node`. Step 16's `proportion` is read off the same fields, realization
+      by realization.
+
+    **Proposal B: keep what each stores, and write the differences down.** Fix findings 1, 2 and 4
+    alone: the ordered indicator draws at its probabilities' variance and declares a contour rule
+    on its own fields (a mesh set given `rule="ordered"`), and the map's columns get the `field`
+    scale. The indicators keep latents, and the class docstrings say what each stores (design
+    rule 2: a difference the model forces is written down). Block contours keep reading two ways.
+
+    Nothing stored changes until you choose.
 16. **One categorical variable carries everything a category is asked for** (your addition,
     2026-12-20). Today a log read as categories gives the contour and the probabilities, and the
     same log read as mass fractions (`DrillholeData.as_point_data(classes=...)`, a

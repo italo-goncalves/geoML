@@ -531,3 +531,102 @@ def test_an_ordered_support_averages_its_points_probability():
         for j in range(m)] for i in range(n)])
     want = np.sum(np.log(np.sum(weights * np.exp(point), axis=1)))
     assert got == pytest.approx(want, rel=1e-10)
+
+
+# --------------------------------------------------------------------------- #
+# what a prediction stores (plan step 15, proposal A)
+# --------------------------------------------------------------------------- #
+def _four():
+    """Each categorical likelihood with three categories, and a fixed set of
+    latent moments it reads."""
+    return {
+        "largest": lk.CategoricalGaussianIndicator(3),
+        "priority": lk.HierarchicalGaussianIndicator(3),
+        "ordered": lk.OrderedGaussianIndicator(2),
+        "map": lk.CategoryMapIndicator(gc.priority_map(["A", "B", "C"])),
+    }
+
+
+def _predicted_at(likelihood, n_sim=20000, seed=31, n_splits=None, rows=4):
+    rng = np.random.default_rng(seed)
+    size = likelihood.size
+    mu = tf.constant(rng.normal(0.0, 0.6, (rows, size)))
+    var = tf.constant(rng.uniform(0.3, 0.9, (rows, size)))
+    sims = mu[:, :, None] + tf.sqrt(var)[:, :, None] * tf.constant(
+        rng.normal(size=(rows, size, n_sim)))
+    out = likelihood.predict(mu, var, sims, var * 0.5, n_splits=n_splits)
+    return {k: (v.numpy() if hasattr(v, "numpy") else v)
+            for k, v in out.items()}
+
+
+@pytest.mark.parametrize("name", ["largest", "priority", "ordered", "map"])
+def test_every_realization_is_a_field_its_probability_counts(name):
+    """The stored realizations are category fields: in each realization one
+    category's is positive -- the one the rule puts there -- and the share
+    of realizations each holds is the reported probability, for every
+    categorical likelihood. Before 0.12.4 the indicators stored latents and
+    the ordered indicator drew its realizations at a variance its
+    probabilities did not use."""
+    out = _predicted_at(_four()[name])
+    sims, prob = out["simulations"], out["probability"]
+    assert sims.shape[1] == 3
+    positive = (sims > 0).sum(axis=1)
+    assert np.mean(positive == 1) > 0.999
+    share = np.mean(sims.argmax(axis=1)[:, None, :]
+                    == np.arange(3)[None, :, None], axis=2)
+    se = np.sqrt(prob * (1 - prob) / sims.shape[2])
+    assert np.all(np.abs(share - prob) < 4.5 * se + 1e-9)
+
+
+@pytest.mark.parametrize("name", ["largest", "priority", "ordered", "map"])
+def test_the_mean_is_the_fields_expectation(name):
+    """`mean` is what the stored realizations average to, read off the
+    moments."""
+    out = _predicted_at(_four()[name], n_sim=40000)
+    sims = out["simulations"]
+    se = sims.std(axis=2) / np.sqrt(sims.shape[2])
+    # 64 fixed points carry an error of their own beside the draws'
+    assert np.all(np.abs(out["mean"] - sims.mean(axis=2)) < 6 * se + 0.03)
+
+
+@pytest.mark.parametrize("name", ["largest", "priority", "ordered", "map"])
+def test_a_blocks_realization_is_its_points_fields_averaged(name):
+    """On a support the stored realization is the mean of its points'
+    fields, never the rule read off averaged latents."""
+    likelihood = _four()[name]
+    points = _predicted_at(likelihood, n_sim=50, rows=6)
+    block = _predicted_at(likelihood, n_sim=50, rows=6, n_splits=2)
+    want = lk._aggregate(tf.constant(points["simulations"]), 2).numpy()
+    np.testing.assert_allclose(block["simulations"], want, atol=1e-12)
+
+
+def test_the_ordered_indicator_scores_through_the_shared_route():
+    """Its implicit values -- `k - 0.5` inside category `k`, `i` on the
+    contact between `i` and `i + 1` -- score the log of the category's
+    probability and the band about the threshold, as every categorical
+    likelihood does; its `tol` defaults to 1e-3 as theirs does, and a
+    model saved before keeps 1e-6."""
+    likelihood = lk.OrderedGaussianIndicator(2)
+    assert likelihood.tol == 1e-3
+    assert lk.OrderedGaussianIndicator._CHANGED_DEFAULTS["tol"] == 1e-6
+    mu = tf.constant([[0.2], [-0.4], [0.1], [0.3], [0.0]], tf.float64)
+    var = tf.constant([[0.5], [0.3], [0.8], [0.4], [0.6]], tf.float64)
+    y = np.array([[-0.5], [0.5], [1.5], [0.0], [1.0]])
+    got = float(likelihood.log_lik(mu, var, tf.constant(y),
+                                   tf.ones([5, 1], tf.float64)))
+    m = mu.numpy()[:, 0] + 0.5
+    s = np.sqrt(var.numpy()[:, 0] * 4 + 1e-6)
+    t = likelihood.get_thresholds().numpy()
+    edges = np.concatenate([[-np.inf], t, [np.inf]])
+
+    def interval(i, k):
+        return norm.cdf((edges[k + 1] - m[i]) / s[i]) \
+            - norm.cdf((edges[k] - m[i]) / s[i])
+
+    tol = 1e-3
+    want = np.log(interval(0, 0)) + np.log(interval(1, 1)) \
+        + np.log(interval(2, 2))
+    for row, i in ((3, 0), (4, 1)):
+        want += np.log(norm.cdf((t[i] + tol - m[row]) / s[row])
+                       - norm.cdf((t[i] - tol - m[row]) / s[row]))
+    assert got == pytest.approx(want, rel=1e-8)

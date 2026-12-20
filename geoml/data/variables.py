@@ -738,8 +738,9 @@ class _Variable(_TreeNode):
     # estimate), `uncertainty` or `weight`; the scale is `unit` (the
     # variable's own), `unit_squared`, `latent` (the model's standardized
     # space), `latent_squared`, `unit_interval` (0 to 1), `log_odds`,
-    # `classes` (codes into the labels), `flag`, `ordinal` or
-    # `dimensionless`.
+    # `classes` (codes into the labels), `flag`, `ordinal`, `dimensionless`
+    # or `field` (a category's field: positive where the category holds,
+    # zero on its contacts, in latent units).
     _COLUMNS: "dict[str, tuple[str, str]]" = {}
     # what a family's columns are keyed by: `cutoff`, `probability` or
     # `component`
@@ -2214,13 +2215,15 @@ class _Category(_Variable):
         "probability": ("value", "unit_interval"),
         # 1 where measured in the category, 0 where not, a half at a contact
         "indicator": ("measurement", "unit_interval"),
-        "indicator_mean": ("value", "latent"),
+        # the expectation of the category's field
+        "indicator_mean": ("value", "field"),
         "indicator_variance": ("uncertainty", "latent_squared"),
         # the category's log-odds against its best rival
         "indicator_predicted": ("value", "log_odds"),
         "proportions": ("value", "unit_interval"),
         "divided": ("value", "unit_interval"),
-        "simulations": ("value", "latent"),
+        # the category's field, positive where the realization puts it
+        "simulations": ("value", "field"),
     }
     _FAMILY_KEYS = {"proportions": "cutoff", "divided": "cutoff"}
     _BLOCK_MEANS = ("probability", "indicator_mean", "indicator_variance",
@@ -2302,6 +2305,13 @@ class RockTypeVariable(_Variable):
     # again off the averaged probabilities (`_coarsen_into`)
     _BLOCK_MEANS = ("entropy", "uncertainty")
     _LABEL_KIND = "categories"
+    # what the categories' `simulations` hold: "fields" -- each category's
+    # field under the likelihood's rule, positive where the realization
+    # puts it, every prediction since 0.12.4 -- or None, the latent draws a
+    # store written before holds, which a mesh set reads by the rule it is
+    # given
+    _NODE_ATTRS = ("realizations",)
+    realizations: "str | None" = None
 
     def __init__(self, name, coordinates, labels=None, measurements_a=None,
                  measurements_b=None):
@@ -2451,6 +2461,7 @@ class RockTypeVariable(_Variable):
         return new_obj
 
     def update(self, idx, **kwargs):
+        self.realizations = "fields"
         self.entropy.values[idx] = kwargs["entropy"].numpy()
         self.uncertainty.values[idx] = kwargs["uncertainty"].numpy()
 

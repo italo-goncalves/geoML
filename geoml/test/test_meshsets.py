@@ -1537,3 +1537,19 @@ def test_a_set_cut_by_another_set_resumes_with_its_pairing(paired):
     assert resumed._paired == cut._paired
     np.testing.assert_array_equal(resumed._measured()["volume"],
                                   cut._measured()["volume"])
+
+
+def test_a_store_of_fields_is_contoured_by_the_largest_field():
+    """A variable whose realizations are category fields (`realizations ==
+    "fields"`, every prediction since 0.12.4) is contoured by the largest
+    field whatever rule is passed, the likelihood's rule having been applied
+    when the fields were made; an ordered rock type of fields is contoured
+    like any other."""
+    blocks = _slabs()
+    rock = blocks.variables["Rock"]
+    rock.realizations = "fields"
+    assert MeshSet(blocks, "Rock", rule="priority", workers=1).rule \
+        == "largest"
+    blocks = _slabs()
+    assert MeshSet(blocks, "Rock", rule="priority", workers=1).rule \
+        == "priority"

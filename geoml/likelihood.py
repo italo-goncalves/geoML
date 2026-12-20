@@ -2987,6 +2987,35 @@ class _CategoricalLikelihood(_Likelihood):
         """`latent` moved by a trained bias, where the likelihood has one."""
         return latent
 
+    def _fields(self, mu, sims):
+        """Each category's field in every realization, `(rows, categories,
+        n_sim)`, from the latent draws `sims` as the model gives them: what
+        `simulations` stores, positive where the realization puts the
+        category and zero along its contacts (`_category_draws`, by the
+        likelihood's own rule). `mu` is the latent mean the draws are about,
+        which a likelihood reading its latent on another scale needs."""
+        return self._category_draws(self._shifted(sims))
+
+    def _expectation_nodes(self):
+        """The fixed standard normal points the expectation of the fields is
+        taken over, every latent at once: drawn once, so `mean` does not
+        move with the realizations a prediction asks for."""
+        if getattr(self, "_mean_nodes", None) is None:
+            self._mean_nodes = _scipy_ndtri(_np.clip(
+                _rnd.sobol_engine(self.size, 3000).random(64),
+                1e-12, 1 - 1e-12))
+        return self._mean_nodes
+
+    def _category_mean(self, mu, var):
+        """(n, categories): the expectation of each category's field under
+        the latent moments, read off `_expectation_nodes` -- the mean of
+        what `simulations` holds, read off the moments rather than the
+        realizations."""
+        nodes = _tf.constant(self._expectation_nodes().T, mu.dtype)
+        f = mu[:, :, None] + _tf.sqrt(var + 1e-12)[:, :, None] \
+            * nodes[None, :, :]
+        return _tf.reduce_mean(self._fields(mu, f), axis=2)
+
     def _category_log_probabilities(self, mu, var):
         """(n, categories): each category's log-probability under the
         rule the realizations are read by."""
@@ -3330,9 +3359,11 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu, sims = self._shifted(mu), self._shifted(sims)
-        # n_cat = _tf.shape(mu)[1]
-        # n_data = _tf.shape(mu)[0]
+        # the realizations are stored as category fields since 0.12.4, a
+        # block's the mean of its points' fields (plan 2026-12-19, step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        mu = self._shifted(mu)
 
         # the probabilities of the rule the realizations are read by, which
         # training scores too; normalized against the quadrature's rounding
@@ -3341,18 +3372,12 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        explained_var = _aggregate(explained_var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": mu,
-                  "variance": var,
-                  "probability": prob,
-                  "simulations": sims}
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(var, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -3534,59 +3559,24 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu, sims = self._shifted(mu), self._shifted(sims)
-        # n_data = _tf.shape(mu)[0]
-        # mu = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64),
-        #     mu
-        # ], axis=1)
-        # var = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64) * 1e-6,
-        #     var
-        # ], axis=1)
+        # the realizations are stored as category fields since 0.12.4, a
+        # block's the mean of its points' fields (plan 2026-12-19, step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        mu = self._shifted(mu)
 
-        # dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-        # prob_pos = dist.survival_function(self.tol)
-        #
-        # # interference over previous classes
-        # mu_int = [mu[:, 0, None]]
-        # var_int = [var[:, 0, None]]
-        # for i in range(1, self.size):
-        #     dist_int = _tfd.Normal(
-        #         _tf.concat(mu_int, axis=1),
-        #         _tf.sqrt(_tf.concat(var_int, axis=1) + 1e-6))
-        #     prob_pos_int = dist_int.survival_function(self.tol)
-        #     for j in range(i):
-        #         w = 1.0 - 2 * prob_pos[:, i, None] * prob_pos_int[:, j, None]
-        #         mu_int[j] = mu_int[j] * w
-        #         var_int[j] = var_int[j] * w ** 2
-        #     mu_int.append(mu[:, i, None])
-        #     var_int.append(var[:, i, None])
-        # mu_int = _tf.concat(mu_int, axis=1)
-        # var_int = _tf.concat(var_int, axis=1)
-        #
-        # dist = _tfd.Normal(mu_int, _tf.sqrt(var_int + 1e-6))
-        # log_prob_positive = dist.log_survival_function(self.tol)
-        # log_prob_negative = dist.log_prob(- self.tol)
-
-        # the probabilities of the rule the realizations are read by, so the
-        # reported probability is the share of the realizations a category
-        # holds
+        # the probabilities of the rule the realizations are read by, which
+        # training scores too, and which add up to one exactly
         prob = _tf.exp(self._category_log_probabilities(mu, var))
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": mu,
-                  "variance": var,
-                  "probability": prob,
-                  "simulations": sims}
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(var, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -3598,13 +3588,23 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
     By assuming conformable layers, it is possible to model multiple categories with a single latent variable. The
     thresholds that define the contacts are determined during training. It is useful to add a linear trend to the
     network's output.
+
+    The latent is read on its own scale: shifted by `(L - 1) / 2` and its spread widened `L` times for `L` levels,
+    and the realizations are drawn at that spread, so the reported probabilities are the shares of the realizations
+    each layer holds (before 0.12.4 they were drawn at the plain spread). Training scores the observed layer's
+    probability, and a contact as the probability that the latent lies within `tol` of the threshold between the
+    two layers, as every categorical likelihood does; a model saved before keeps `tol=1e-6`.
     """
+
+    # one default `tol` for the family since 0.12.4
+    _CHANGED_DEFAULTS = {"tol": 1e-6}
+
     # a row's score is a probability at each point, so a support reads it
     # as the weighted mean of its points' (plan 2026-12-19, step 14)
     _TAKES_SUPPORT = True
     _SUPPORT_MOMENTS = True
 
-    def __init__(self, levels: int, tol: float = 1e-6,
+    def __init__(self, levels: int, tol: float = 1e-3,
                  sharpness: int = 1):
         """
         Initializer for OrderedGaussianIndicator.
@@ -3639,118 +3639,73 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         ], axis=0)
         return thresholds
 
+    def _scaled(self, mu, var):
+        """The latent as the layers read it: its mean shifted by
+        `(L - 1) / 2` and its spread `L` times wider."""
+        return mu + (self.levels - 1) / 2, \
+            _tf.sqrt(var * self.levels ** 2 + 1e-6)
+
+    def _bounds(self):
+        return _tf.constant([0.0], _tf.float64) if self.levels == 1 \
+            else self.get_thresholds()[:self.levels]
+
+    def _category_log_probabilities(self, mu, var):
+        """Each layer's log-probability: the latent between the thresholds
+        either side of it."""
+        m, sd = self._scaled(mu, var)
+        m, sd = m[:, 0], sd[:, 0]
+        bounds = self._bounds()
+        columns = []
+        for k in range(self.levels + 1):
+            low = None if k == 0 else bounds[k - 1]
+            high = None if k == self.levels else bounds[k]
+            columns.append(_log_interval(m, sd, low, high))
+        return _tf.stack(columns, axis=1)
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        """The latent within `tol` of the threshold between the two layers;
+        two layers that do not meet share no threshold, and score half of
+        each side's log-probability."""
+        m, sd = self._scaled(mu, var)
+        m, sd = m[:, 0], sd[:, 0]
+        # a row that is no contact passes one layer twice, the last layer
+        # past the thresholds; its band is not read
+        t = _tf.gather(self._bounds(),
+                       _tf.minimum(_tf.minimum(a, b), self.levels - 1))
+        band = _log_interval(m, sd, t - self.tol, t + self.tol)
+        log_prob = self._category_log_probabilities(mu, var)
+        halves = 0.5 * (_pick(log_prob, a) + _pick(log_prob, b))
+        return _tf.where(_tf.abs(a - b) == 1, band, halves)
+
     def log_lik(self, mu, var, y, has_value,
                 samples=None, *args, support=None, **kwargs):
-        if support is not None:
-            # the moments are at every support point, support-major: each
-            # row's score is its points' probabilities averaged by weight
-            w = support.weights
-            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
-            y = _tf.repeat(y, m, axis=0)
-        mu = mu + (self.levels - 1) / 2
-        var = var * self.levels**2
+        # an implicit value is `k - 0.5` inside layer `k` and `i` on the
+        # contact between layers `i` and `i + 1`: read as the rows every
+        # categorical likelihood scores
+        y = y[:, 0]
+        contact = _tf.abs(y - _tf.round(y)) < 1e-9
+        first = _tf.cast(_tf.round(_tf.where(contact, y, y + 0.5)),
+                         _tf.int64)
+        first = _tf.clip_by_value(first, 0, self.levels)
+        second = _tf.clip_by_value(_tf.where(contact, first + 1, first),
+                                   0, self.levels)
+        rows = 0.5 * (_tf.one_hot(first, self.levels + 1, dtype=mu.dtype)
+                      + _tf.one_hot(second, self.levels + 1, dtype=mu.dtype))
+        has_value = _tf.tile(has_value, [1, self.levels + 1])
+        return self._label_log_lik(mu, var, rows, has_value, support)
 
-        dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-
-        log_density = _tf.zeros_like(mu)
-
-        if self.levels == 1:
-            prob_zero = _tf.math.log(
-                dist.cdf(self.tol) - dist.cdf(- self.tol) + 1e-6)
-            prob_neg = dist.log_cdf(- self.tol)
-            prob_pos = dist.log_survival_function(self.tol)
-
-            log_density = _tf.where(
-                _tf.less(y, - self.tol),
-                prob_neg,
-                _tf.where(
-                    _tf.greater(y, self.tol),
-                    prob_pos,
-                    prob_zero
-                )
-            )
-
-        else:
-            thresholds = self.get_thresholds()
-
-            for i in range(self.levels):
-                prob_zero = _tf.math.log(
-                    dist.cdf(thresholds[i] + self.tol)
-                    - dist.cdf(thresholds[i] - self.tol) + 1e-6)
-
-                if i == 0:
-                    prob_neg = dist.log_cdf(- self.tol)
-                    prob_pos = _tf.math.log(
-                        dist.survival_function(thresholds[i] + self.tol)
-                        - dist.survival_function(thresholds[i + 1] - self.tol)
-                        + 1e-6
-                    )
-                elif i == self.levels - 1:
-                    prob_neg = _tf.math.log(
-                        dist.cdf(thresholds[i] - self.tol)
-                        - dist.cdf(thresholds[i - 1] + self.tol)
-                        + 1e-6
-                    )
-                    prob_pos = dist.log_survival_function(
-                        thresholds[i] + self.tol)
-                else:
-                    prob_neg = _tf.math.log(
-                        dist.cdf(thresholds[i] - self.tol)
-                        - dist.cdf(thresholds[i - 1] + self.tol)
-                        + 1e-6
-                    )
-                    prob_pos = _tf.math.log(
-                        dist.survival_function(thresholds[i] + self.tol)
-                        - dist.survival_function(thresholds[i + 1] - self.tol)
-                        + 1e-6
-                    )
-
-                log_density = _tf.where(
-                    _tf.logical_and(
-                        _tf.less(y, i - self.tol),
-                        _tf.greater(y, i - 1 + self.tol)
-                    ),
-                    prob_neg,
-                    _tf.where(
-                        _tf.logical_and(
-                            _tf.greater(y, i + self.tol),
-                            _tf.less(y, i + 1 - self.tol)
-                        ),
-                        prob_pos,
-                        _tf.where(
-                            _tf.logical_and(
-                                _tf.greater(y, i - self.tol),
-                                _tf.less(y, i + self.tol)
-                            ),
-                            prob_zero,
-                            log_density
-                        )
-                    )
-                )
-
-        # log_density_2 = _tf.math.log(- _tf.math.expm1(log_density))
-        # log_density = log_density - log_density_2 #* 1e-2
-        if support is not None:
-            log_density = _tf.reduce_logsumexp(
-                _tf.reshape(log_density, [n, m])
-                + _tf.math.log(support.weights), axis=1, keepdims=True)
-
-        has_value = _tf.reduce_mean(has_value, axis=1, keepdims=True)
-
-        # weights = 2 - _tf.math.exp(log_density)
-        # weights = weights / _tf.reduce_sum(weights * has_value) \
-        #           * _tf.reduce_sum(has_value)
-
-        log_density = _tf.reduce_sum(log_density * has_value) # * weights)
-
-        return log_density * self.sharpness
+    def _fields(self, mu, sims):
+        """The layers' fields, the realizations read on the scale the
+        probabilities use."""
+        return self._category_draws(
+            mu[:, :, None] + (self.levels - 1) / 2
+            + self.levels * (sims - mu[:, :, None]))
 
     def _category_draws(self, sims):
         """Each category's field in every realization: the one latent draw
         against the thresholds either side of the category's interval --
         positive inside it, zero on its two boundaries."""
-        bounds = _tf.constant([0.0], sims.dtype) if self.levels == 1 \
-            else self.get_thresholds()[:self.levels]
+        bounds = _tf.cast(self._bounds(), sims.dtype)
         infinite = _tf.constant([_np.inf], sims.dtype)
         lower = _tf.concat([-infinite, bounds], axis=0)[None, :, None]
         upper = _tf.concat([bounds, infinite], axis=0)[None, :, None]
@@ -3758,43 +3713,25 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu = mu + (self.levels - 1) / 2
-        # var = var * self.levels ** 2
-        # explained_var = explained_var * self.levels ** 2
-        sims = sims + (self.levels - 1) / 2
-
-        dist = _tfd.Normal(mu, _tf.sqrt(var * self.levels ** 2 + 1e-6))
-
-        if self.levels == 1:
-            prob = [dist.cdf(0), dist.survival_function(0)]
-        else:
-            thresholds = self.get_thresholds()
-
-            prob = [dist.cdf(0)]
-            for i in range(self.levels - 1):
-                prob.append(dist.cdf(thresholds[i + 1])
-                            - dist.cdf(thresholds[i]))
-            prob.append(dist.survival_function(self.levels - 1))
-        prob = _tf.concat(prob, axis=1)
+        # the realizations are stored as the layers' fields since 0.12.4,
+        # drawn at the spread the probabilities read (plan 2026-12-19,
+        # step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        prob = _tf.exp(self._category_log_probabilities(mu, var))
+        prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-
-        # if self.levels > 1:
-        #     mu = mu - thresholds[None, :]
-        #     sims = sims - thresholds[None, :, None]
-
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": _tf.tile(mu, [1, self.levels + 1]),
-                  "variance": _tf.tile(var, [1, self.levels + 1]),
-                  "simulations": _tf.tile(sims, [1, self.levels + 1, 1]),
-                  "probability": prob}
+        # the one latent decides every layer, at the spread its
+        # probabilities read
+        variance = _tf.tile(var * self.levels ** 2, [1, self.levels + 1])
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(variance, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -4542,17 +4479,6 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
                           for terms in per_category], axis=1)
 
-    def _category_mean(self, mu, var):
-        """(n, categories): the expectation of each category's field
-        (`_category_draws`) under the latent moments, by the fixed Sobol
-        points `_mean_nodes` -- the mean of what `simulations` holds, as
-        the other categorical likelihoods' `mean` is the mean of theirs,
-        but read off the moments rather than the realizations."""
-        nodes = _tf.constant(self._mean_nodes.T, mu.dtype)    # [size, k]
-        f = mu[:, :, None] + _tf.sqrt(var + 1e-12)[:, :, None] \
-            * nodes[None, :, :]
-        return _tf.reduce_mean(self._category_draws(f), axis=2)
-
     def _category_variance(self, var):
         """(n, categories): each category's latent variance, the mean of
         the variances of the latents its leaves read along their paths.
@@ -5050,14 +4976,17 @@ Bernoulli._catalogue = dict(
     Bernoulli._catalogue,
     params={"shift": {"constraints": {"min": -5, "max": 5}}})
 # `contour_rule` is how a realization of the variable picks its category,
-# which is what `MeshSet(rule=)` must be told: the container does not
-# record the likelihood that fitted it
-for _likelihood, _rule in ((CategoricalGaussianIndicator, "largest"),
-                           (HierarchicalGaussianIndicator, "priority")):
+# which is what `MeshSet(rule=)` is told: since 0.12.4 every categorical
+# likelihood stores its realizations as category fields, its own rule
+# already applied, so the largest field reads them all (a store written
+# before holds latents, and was read by "priority" for the hierarchical
+# indicator)
+for _likelihood in (CategoricalGaussianIndicator,
+                    HierarchicalGaussianIndicator):
     _likelihood._catalogue = {
         "category": "likelihood",
         "size": {"rule": "from_variable", "property": "n_classes"},
-        "accepts": ["rock_type", "categorical"], "contour_rule": _rule,
+        "accepts": ["rock_type", "categorical"], "contour_rule": "largest",
         "params": {"n_components": _CLASSES,
                    "tol": {"constraints": {"exclusive_min": 0}},
                    "scoring": {"type": "enum", "constraints": {
@@ -5083,8 +5012,9 @@ CategoryMapIndicator._catalogue = {
                "tol": {"constraints": {"exclusive_min": 0}}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
-    "accepts": ["ordered_rock_type"],
-    "params": {"levels": {"constraints": {"min": 1}}}}
+    "accepts": ["ordered_rock_type"], "contour_rule": "largest",
+    "params": {"levels": {"constraints": {"min": 1}},
+               "tol": {"constraints": {"exclusive_min": 0}}}}
 # built by the model itself for directional data, never by hand
 GradientIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},

@@ -398,6 +398,11 @@ The papers and the code name the same things differently.
   as the share of the realizations each category holds. A model saved
   before trains each indicator column on its own (`scoring="columns"`);
   leave new models on the default.
+  A category's `simulations` are its field in each realization (positive
+  where the realization puts it, zero along its contacts) for every
+  categorical likelihood, so `MeshSet` reads them by the largest field
+  whatever `rule=` says; the latents are `predict_node`'s, never the
+  container's.
 - **A category map is a geological statement, not a fit.** Build the
   contact graph from the data (`ContactGraph.from_points(data, var,
   hole="HOLEID")` or `DrillholeData.contact_graph`), show the user its
