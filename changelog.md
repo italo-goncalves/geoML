@@ -120,6 +120,10 @@ either side (within 4e-9 of adaptive integration on 300 random rows; 64
 Gauss-Hermite nodes over a category's own draw missed by more than a
 hundredth where another category's spread was narrow). A saved model's
 parameters are unchanged; its probabilities, entropy and indicators move.
+* **`math.geometry.split_touching_edges` looks up each vertex's
+triangles** rather than scanning every triangle for each vertex it copies:
+14 s of 17 on the six bodies of one Assen realization, 1.3 s now, the
+output identical on twelve of them.
 
 ## version 0.12.3
 * **`ContactGraph.category_map()` builds box rules.** Where a contact graph
