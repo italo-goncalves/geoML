@@ -407,7 +407,7 @@ Every row the models allow to agree should agree; where one cannot, the class do
     rule 2: a difference the model forces is written down). Block contours keep reading two ways.
 
     Nothing stored changes until you choose.
-16. **One categorical variable carries everything a category is asked for** (your addition,
+16. **Done (2026-12-20).** **One categorical variable carries everything a category is asked for** (your addition,
     2026-12-20). Today a log read as categories gives the contour and the probabilities, and the
     same log read as mass fractions (`DrillholeData.as_point_data(classes=...)`, a
     `MassFractionVariable` the category map predicts into through its `_fractions` mode) gives
@@ -443,6 +443,16 @@ Every row the models allow to agree should agree; where one cannot, the class do
       - **One refinement rule, the contour's:** a block is cut where the category's contour runs
         through it (`divided` at zero on `indicator_predicted`, as today). The `dominance` rule
         retires with the mass-fraction route for categories.
+      - **The input (2026-12-20):** `as_point_data(classes=...)` writes a rock type holding the
+        shares from this release (`add_rock_type_variable(shares=)`, marked `fractional`);
+        `classes_as="mass_fraction"` keeps the old route, deprecated. A half-and-half row is a
+        contact's band only at a point; on a support it scores its shares.
+    - **Built (2026-12-20):** `proportion` and `dispersion` per category from `_resolve` for all
+      four likelihoods; `proportions` dropped (old stores load without it); the fractional rock
+      type; contacts at points only; the contact graph and the swath and proportions figures read
+      the shares. Left for later: the map's `_fractions` mode, `_shares` and `set_dominance` stay
+      for the deprecated route and old stores, to be removed with it; GeoScape's requirements note
+      on the new columns and default is still to write.
 
     — verify: on the section and on a block model, one categorical variable gives contours equal
     to today's, expected proportions equal to the mass-fraction route's, and per-realization

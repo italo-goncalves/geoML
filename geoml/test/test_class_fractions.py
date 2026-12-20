@@ -14,21 +14,26 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A logged class column read as mass fractions: one part per class, the
-contacts as rows holding half of each of their two classes, and the shares
-compositing keeps."""
+"""A logged class column read as each class's share of a row: one share
+per class, the contacts as rows holding half of each of their two classes,
+and the shares compositing keeps -- a rock type since 0.12.4, a mass
+fraction under `classes_as="mass_fraction"`."""
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from geoml.data.drillhole import DrillholeData
+from geoml.data.variables import MassFractionVariable, RockTypeVariable
 
 
 def _fractions(point, name="rock"):
-    """The variable's parts as stored, NaN where missing."""
+    """Each class's share of each row as stored, NaN where missing: a rock
+    type's indicators, or a mass fraction's parts."""
     variable = point.variables[name]
-    return np.stack([variable.components[label].measurements.values
+    column = "measurements" if isinstance(variable, MassFractionVariable) \
+        else "indicator"
+    return np.stack([getattr(variable.components[label], column).values
                      .to_numpy() for label in variable.labels],
                     axis=1).astype(float)
 
@@ -68,8 +73,11 @@ def test_a_log_gives_one_class_a_row_and_a_point_at_each_contact():
     assert set(np.unique(values[logged])) == {0.0, 1.0}
     # the rows run down the hole, the contact between its neighbours
     assert np.all(np.diff(depth) > 0)
-    # the class column became a mass fraction and nothing else
+    # the class column became a rock type holding its shares, and nothing
+    # else
     assert "Rock" not in point.variables
+    assert isinstance(variable, RockTypeVariable)
+    assert variable.fractional
 
 
 def test_a_contact_takes_its_length_half_from_each_neighbour():
@@ -221,3 +229,48 @@ def test_every_two_classes_in_a_composite_meet():
     # the first composite holds A, B and C: every pair of them meets,
     # A and C included -- a mixed row cannot say which touch
     assert graph.contacts == [("A", "B"), ("A", "C"), ("B", "C")]
+
+
+# --------------------------------------------------------------------------- #
+# the shares as a rock type (0.12.4) and the mass fraction kept on request
+# --------------------------------------------------------------------------- #
+def test_the_mass_fraction_route_is_kept_on_request_and_deprecated():
+    holes = _holes()
+    shares = _fractions(holes.as_point_data(classes={"rock": "Rock"}))
+    with pytest.warns(FutureWarning, match="mass_fraction"):
+        point = holes.as_point_data(classes={"rock": "Rock"},
+                                    classes_as="mass_fraction")
+    assert isinstance(point.variables["rock"], MassFractionVariable)
+    np.testing.assert_array_equal(_fractions(point), shares)
+    with pytest.raises(ValueError, match="classes_as"):
+        holes.as_point_data(classes={"rock": "Rock"}, classes_as="parts")
+
+
+def test_a_rock_type_holds_the_shares_it_is_given(tmp_path):
+    """`add_rock_type_variable(shares=)`: each category's indicator is its
+    share, the largest class is the measurement and a row of half of each
+    of two is a contact between them; the shares and the fact that they
+    are shares survive a store."""
+    import geoml
+    point = geoml.data.PointData(pd.DataFrame({"X": [0.0, 1.0, 2.0, 3.0],
+                                               "Y": [0.0] * 4}), ["X", "Y"])
+    shares = np.array([[1.0, 0.0, 0.0], [0.5, 0.5, 0.0],
+                       [0.2, 0.3, 0.5], [np.nan] * 3])
+    point.add_rock_type_variable("rock", ["A", "B", "C"], shares=shares)
+    rock = point.variables["rock"]
+    assert rock.fractional
+    np.testing.assert_array_equal(_fractions(point), shares)
+    y, has_value = rock.get_measurements()
+    np.testing.assert_allclose(y[:3], shares[:3])
+    assert list(has_value[:, 0]) == [1.0, 1.0, 1.0, 0.0]
+    assert list(rock.measurements_a.to_numpy()[:3]) == ["A", "A", "C"]
+    assert list(rock.measurements_b.to_numpy()[:3]) == ["A", "B", "C"]
+    assert list(rock.boundary.values.to_numpy()[:3]) == [False, True, False]
+    with pytest.raises(ValueError, match="shares"):
+        point.add_rock_type_variable("bad", ["A", "B"],
+                                     shares=np.array([[0.4, 0.4]]))
+
+    point.to_zarr(str(tmp_path / "p.zarr"))
+    back = geoml.data.PointData.open(str(tmp_path / "p.zarr"))
+    assert back.variables["rock"].fractional
+    np.testing.assert_array_equal(_fractions(back), shares)

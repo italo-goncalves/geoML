@@ -1258,7 +1258,8 @@ class _PointBased(_SpatialData):
             name, self, labels, measurements)
 
     def add_rock_type_variable(self, name, labels=None, measurements_a=None,
-                               measurements_b=None, ordered=False):
+                               measurements_b=None, ordered=False,
+                               shares=None):
         """
         Adds a rock type variable to this point set.
 
@@ -1280,13 +1281,29 @@ class _PointBased(_SpatialData):
         ordered : bool
             If `True`, the labels are considered to indicate sequential, conformable rock layers. Otherwise they
             are considered independent.
+        shares : array-like, optional
+            Instead of the measurements, each category's share of each location, `(n_data, len(labels))`,
+            rows adding up to one and a row with a missing share missing whole -- a composite's share of each
+            class, or a contact's half of each of two. A row's measurement is its largest category, and a row
+            of half of each of two is a contact between them. On a support the likelihood scores the shares
+            against the support's mean probabilities; a contact is read as one only at a point.
+
+        Raises
+        ------
+        ValueError
+            Where the shares do not fit the labels and the locations, or a row does not add up to one, or
+            `ordered` is asked for with shares.
         """
         if ordered:
+            if shares is not None:
+                raise ValueError("ordered layers are measured by their "
+                                 "position, not by shares")
             self.variables[name] = OrderedRockType(
                 name, self, labels, measurements_a, measurements_b)
         else:
             self.variables[name] = RockTypeVariable(
-                name, self, labels, measurements_a, measurements_b)
+                name, self, labels, measurements_a, measurements_b,
+                shares=shares)
 
     def add_binary_variable(
             self, name: str, labels: _types.Labels | None = None,

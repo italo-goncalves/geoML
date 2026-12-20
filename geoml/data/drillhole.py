@@ -2215,7 +2215,7 @@ class DrillholeData(_data._SpatialData):
     def as_point_data(self, tables=None, position=0.5, compositional=None,
                       vector=None, drop_missing=True, contacts=False,
                       mass_fraction=None, piece=None, classes=None,
-                      contact_length=0.0):
+                      contact_length=0.0, classes_as="categories"):
         """
         Converts the interval data to points at the centre of each interval.
 
@@ -2287,9 +2287,10 @@ class DrillholeData(_data._SpatialData):
             point at its centre. None, the default, leaves the points as
             points. A contact is always a point.
         classes : dict
-            Categorical columns to convert to mass-fraction variables, as
-            ``{name: column}``: one part per class, each row holding each
-            class's share of its interval. Read at its logged intervals a
+            Categorical columns to convert to rock-type variables holding
+            each class's share of each row, as ``{name: column}``
+            (`add_rock_type_variable(shares=)`): one share per class, each
+            row holding each class's share of its interval. Read at its logged intervals a
             column gives one class a row, and a contact row is added at
             every depth where it changes between touching logged intervals
             of a hole, holding half of each of its two classes and nothing
@@ -2307,11 +2308,27 @@ class DrillholeData(_data._SpatialData):
             point and a short interval holding half of each class are the
             same statement. A length needs `piece`, without which every row
             is a point.
+        classes_as : {"categories", "mass_fraction"}
+            What `classes` writes: a rock-type variable holding the shares,
+            which every categorical likelihood reads and predicts each
+            category's proportion of a block into (the default since
+            0.12.4), or a `MassFractionVariable` with one part per class,
+            as before -- deprecated, and to be removed.
 
         Returns
         -------
         point : geoml.data.PointData
         """
+        if classes_as not in ("categories", "mass_fraction"):
+            raise ValueError("classes_as is 'categories' or "
+                             "'mass_fraction', not %r" % (classes_as,))
+        if classes and classes_as == "mass_fraction":
+            _warnings.warn(
+                "classes_as='mass_fraction' is deprecated: a log's classes "
+                "are a rock-type variable holding their shares since 0.12.4, "
+                "which every categorical likelihood reads and which carries "
+                "each category's proportion of a block", FutureWarning,
+                stacklevel=2)
         tables = self._select_tables(tables)
         support = self._common_support(tables)
         classes = dict(classes or {})
@@ -2457,7 +2474,12 @@ class DrillholeData(_data._SpatialData):
                 name, columns, frame[columns].values.astype(float),
                 units=units, rest=rest, censoring=censoring(columns))
         for name, labels in class_labels.items():
-            point.add_mass_fraction_variable(name, labels, class_values[name])
+            if classes_as == "mass_fraction":
+                point.add_mass_fraction_variable(name, labels,
+                                                 class_values[name])
+            else:
+                point.add_rock_type_variable(name, labels,
+                                             shares=class_values[name])
 
         return point
 

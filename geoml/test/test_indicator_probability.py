@@ -630,3 +630,72 @@ def test_the_ordered_indicator_scores_through_the_shared_route():
         want += np.log(norm.cdf((t[i] + tol - m[row]) / s[row])
                        - norm.cdf((t[i] - tol - m[row]) / s[row]))
     assert got == pytest.approx(want, rel=1e-8)
+
+
+# --------------------------------------------------------------------------- #
+# a category's proportion of a support (plan step 16)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("name", ["largest", "priority", "ordered", "map"])
+def test_each_category_has_its_proportion_in_every_realization(name):
+    """At a point a realization's proportion is 1 for the category it puts
+    there and 0 for the rest; on a support it is the share of its points'
+    -- the mean of their one-hot categories, which are read off the same
+    draws as the fields, so neighbouring blocks share their correlation
+    (`test_neighbouring_blocks_are_correlated_as_the_field_is`); the
+    dispersion is the spread of the categories inside the support,
+    `p (1 - p)` averaged over the realizations, missing at a point as a
+    grade's is; and the expected proportion
+    is `probability`. The count of sub-blocks where a category is the most
+    probable, `proportions`, is gone."""
+    likelihood = _four()[name]
+    points = _predicted_at(likelihood, n_sim=4000, rows=6)
+    winner = points["simulations"].argmax(axis=1)
+    one_hot = (winner[:, None, :] == np.arange(3)[None, :, None]) * 1.0
+    np.testing.assert_array_equal(points["proportion"], one_hot)
+    # a location has no interior: missing, as a grade's is
+    assert np.all(np.isnan(points["dispersion"]))
+    assert "proportions" not in points
+
+    block = _predicted_at(likelihood, n_sim=4000, rows=6, n_splits=2)
+    share = lk._aggregate(tf.constant(one_hot), 2).numpy()
+    np.testing.assert_allclose(block["proportion"], share, atol=1e-12)
+    np.testing.assert_allclose(block["proportion"].sum(axis=1), 1.0)
+    np.testing.assert_allclose(block["dispersion"],
+                               np.mean(share * (1 - share), axis=2),
+                               atol=1e-12)
+    expected = block["proportion"].mean(axis=2)
+    se = np.sqrt(0.25 / block["proportion"].shape[2])
+    assert np.all(np.abs(expected - block["probability"]) < 4.5 * se)
+
+
+def test_a_half_and_half_row_is_a_contact_only_at_a_point():
+    """A row holding half of each of two categories on a support with
+    extent -- a composite split at its middle -- scores its shares of the
+    support's mean probabilities; only a row that is a point (every support
+    point in one place, with no extent) is read as a contact's band."""
+    from geoml.latent.inputs import _Support
+    likelihood = lk.CategoricalGaussianIndicator(3)
+    n, m = 1, 4
+    rng = np.random.default_rng(41)
+    mu = tf.constant(rng.normal(0.0, 1.0, (n * m, 3)))
+    var = tf.constant(rng.uniform(0.2, 0.8, (n * m, 3)))
+    y = tf.constant([[0.5, 0.5, 0.0]], tf.float64)
+    has = tf.ones([n, 3], tf.float64)
+    w = np.full((n, m), 1.0 / m)
+    spread = _Support(tf.constant(np.linspace(-1, 1, m)[None, :, None]
+                                  * np.ones((n, m, 2))),
+                      tf.constant(w), tf.constant(np.zeros((n, m))))
+    point = _Support(tf.constant(np.zeros((n, m, 2))), tf.constant(w),
+                     tf.constant(np.zeros((n, m))))
+
+    prob = np.exp(likelihood._category_log_probabilities(mu, var).numpy())
+    mean = prob.mean(axis=0)
+    got = float(likelihood.log_lik(mu, var, y, has, support=spread))
+    assert got == pytest.approx(0.5 * np.log(mean[0])
+                                + 0.5 * np.log(mean[1]), rel=1e-10)
+
+    band = np.exp(likelihood._contact_log_probabilities(
+        mu, var, tf.constant([0] * m, tf.int64),
+        tf.constant([1] * m, tf.int64)).numpy())
+    got = float(likelihood.log_lik(mu, var, y, has, support=point))
+    assert got == pytest.approx(np.log(band.mean()), rel=1e-10)

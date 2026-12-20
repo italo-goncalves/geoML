@@ -43,6 +43,33 @@ the forbidden contacts in the realizations
 rule costs about half again as much. `scoring="columns"` keeps the old
 training, and a model saved before opens with it; a category map saved
 before opens with `tol=None`, contacts read as halves.
+* **One categorical variable carries a category's volume.** A block's
+share of each category, realization by realization, was only to be had by
+reading the log a second time as a mass fraction
+(`as_point_data(classes=...)`) and modelling it with the category map in
+its fractions mode, beside the rock type that gave the contours. Every
+categorical likelihood now writes, per category, its **`proportion`** of
+each location in every realization -- 1 or 0 at a point, the share of the
+support's points on a block, read off the same draws as the fields so
+neighbouring blocks stay correlated -- whose mean is `probability`, and
+the spread of the categories inside a block (`dispersion`, `p (1 - p)`
+averaged over the realizations, missing at a point as a grade's is). The
+count of sub-blocks where a category was the most probable
+(`proportions[0]`) is gone; a store written before loads without it.
+Refinement keeps one rule for a category, its contact running through the
+block (`divided`).
+* **A log's classes are a rock type holding their shares.**
+`as_point_data(classes={name: column})` writes a rock-type variable whose
+indicators are each class's share of each row
+(`add_rock_type_variable(shares=)`, the variable marked `fractional`), so
+any categorical likelihood trains on intervals and composites, a contact
+graph reads it as it read the mass fraction, and the swath and proportions
+figures count a composite's classes by their shares.
+`classes_as="mass_fraction"` keeps the old variable, deprecated. A row
+holding half of each of two classes is read as a contact's band only at a
+point; on a support -- a composite split at its middle, a contact given a
+`contact_length` -- it scores its shares, which also corrects the category
+map, which read such rows as bands since the band was introduced.
 * **Every categorical likelihood stores its realizations as category
 fields.** A category's `simulations` held the latent draws for the two
 indicators, one latent copied to every layer for `OrderedGaussianIndicator`

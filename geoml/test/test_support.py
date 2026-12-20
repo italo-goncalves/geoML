@@ -1237,3 +1237,16 @@ def test_a_categorical_likelihood_trains_and_predicts_on_supports(make):
     # a support point is read through a ball of its sub-block's variance,
     # which smooths it a little against a bare point (as for a grade)
     assert np.max(np.abs(prob - mean)) < 5e-3
+
+    # each category's proportion of each block in every realization, the
+    # categories accounting for the whole block (plan step 16)
+    rock = blocks.variables["r"]
+    share = np.stack([np.asarray(rock.components[c].proportion[:, :])
+                      for c in labels], axis=1)
+    assert share.shape == (blocks.n_data, len(labels), 2)
+    assert np.allclose(share.sum(axis=1), 1.0, atol=1e-6)
+    spread = np.stack([np.asarray(rock.components[c].dispersion.values)
+                       for c in labels], axis=1)
+    assert np.all((spread >= 0) & (spread <= 0.25 + 1e-9))
+    assert not any(hasattr(rock.components[c], "proportions")
+                   for c in labels)

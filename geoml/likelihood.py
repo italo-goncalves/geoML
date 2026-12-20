@@ -3030,6 +3030,19 @@ class _CategoricalLikelihood(_Likelihood):
     def _label_log_lik(self, mu, var, y, has_value, support=None):
         mu = self._shifted(mu)
         first, second, contact = _label_rows(y)
+        if support is not None:
+            # a contact is a place: a row of half of each of two categories
+            # on a support with extent -- a composite split at its middle --
+            # is read by its shares (0.12.4)
+            w = support.weights
+            used = _tf.cast(w > 0.0, w.dtype)[:, :, None]
+            centre = _tf.reduce_sum(support.offsets * w[:, :, None], axis=1,
+                                    keepdims=True)
+            spread = _tf.reduce_max(
+                _tf.reduce_sum(_tf.abs(support.offsets - centre) * used,
+                               axis=2) + support.extents * used[:, :, 0],
+                axis=1)
+            contact = contact & (spread <= 0.0)
         log_prob = self._category_log_probabilities(mu, var)
         if support is None:
             band = self._contact_log_probabilities(mu, var, first, second)
@@ -3115,30 +3128,38 @@ class _CategoricalLikelihood(_Likelihood):
 
         `ind_skew` is a category's log-odds against its best rival, so it is
         positive where that category wins and zero exactly where two are tied.
-        The contact is its zero level set, which is what makes the share of a
-        block on either side of zero the same question a grade asks of a
-        cut-off -- and `proportions` the share of the block each category
-        holds, which is worth having in its own right on a domained model.
+        The contact is its zero level set, which is what makes a block cut by
+        it the same question a grade asks of a cut-off (`divided`).
+
+        Each category's **proportion** of a location is read off the
+        realizations' fields (`draws`, `(rows, categories, n_sim)`): 1 where a
+        realization puts the category and 0 where not at a point, the share
+        of the support's points on a support -- the same draws the fields
+        are, so neighbouring blocks share their correlation. Its mean over
+        the realizations is `probability`'s, and the `dispersion` is the
+        spread of the categories inside the support, `p (1 - p)` averaged
+        over the realizations -- missing at a point, as a grade's is.
         """
         entropy, uncertainty, ind_skew, weights = self.entropy_and_indicators(
             prob, var, explained_var)
 
-        # `_proportions` counts what is at or *below* the cut-off, and a
-        # category holds the ground where its skew is above zero. There is no
-        # realization axis here -- the probabilities are already expectations
-        # -- so the dummy one makes `_divided` degenerate to the same test:
-        # do this block's sub-blocks disagree about who holds it.
+        # there is no realization axis here -- the probabilities are already
+        # expectations -- so the dummy one makes `_divided` ask whether this
+        # block's sub-blocks disagree about who holds it
         skew = ind_skew[:, :, None]
-        share = 1.0 - _proportions(skew, [0.0], n_splits=n_splits)[:, :, 0]
         divided = _divided(skew, [0.0], n_splits=n_splits,
                            realizations=draws)[:, :, 0]
 
+        held = _tf.one_hot(_tf.argmax(draws, axis=1), _tf.shape(draws)[1],
+                           axis=1, dtype=prob.dtype)
         return {"entropy": _aggregate(entropy, n_splits),
                 "uncertainty": _aggregate(uncertainty, n_splits),
                 "indicators": _aggregate(ind_skew, n_splits),
                 "weights": _aggregate(weights, n_splits),
-                "proportions": share,
-                "divided": divided}
+                "divided": divided,
+                "proportion": _aggregate(held, n_splits),
+                "dispersion": _tf.reduce_mean(
+                    _dispersion(held, n_splits=n_splits), axis=2)}
 
 
 # the piecewise Gauss-Legendre rule the largest-draw probabilities are

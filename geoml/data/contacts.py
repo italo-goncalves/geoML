@@ -242,7 +242,9 @@ class ContactGraph:
             if "declustering" in data.metadata \
             else _np.ones(data.n_data)
         counts = _np.zeros((n_cat, n_cat), dtype=int)
-        if isinstance(var, _Fractions):
+        # a rock type of shares (a log read by `as_point_data(classes=...)`
+        # since 0.12.4) is read as the mass fraction it replaced
+        if isinstance(var, _Fractions) or getattr(var, "fractional", False):
             single, mass = _fraction_rows(var, counts)
             if "LENGTH" in data.metadata:
                 weights = weights * _np.asarray(data.get_metadata("LENGTH"),

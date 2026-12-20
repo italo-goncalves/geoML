@@ -338,10 +338,10 @@ in the catalogue.
   refuses a block model; a saved deep model or walk reads blocks once its
   options are switched to `propagation="joint"` and
   `expert_propagation="independent"` and it is trained a little under
-  them. A rock type read as a mass fraction has no cut-off: declare
-  `set_dominance(share)` on it and a block is split where the rock
-  dominating its sub-blocks changes inside it, ground no rock dominates
-  being left whole. `MeshSet` contours a column for the prediction and every
+  them. A categorical prediction on blocks holds each category's
+  `proportion` of each block in every realization (its mean is
+  `probability`) and the spread inside the block (`dispersion`), and a
+  block is split where a category's contact runs through it. `MeshSet` contours a column for the prediction and every
   realization at once, with volumes measured as it goes; a limit given as
   `(other_set, key)` cuts each realization by that set's body of the same
   realization. A set built with `store=` and stopped is finished with
@@ -423,12 +423,15 @@ The papers and the code name the same things differently.
   fewer. A hand-written simplex
   branch depends on its start (the record has the spread); compare models
   by held-out scores, not the bound, which carries a simplex branch's
-  share anchor. A logged class read as a mass
-  fraction (`as_point_data(classes={name: column})`, one part per class,
-  each contact a row of half of each of its two classes) goes into the
-  same map and the same graph builder, on its intervals' supports or as
-  points; predictions are then shares, which `set_dominance` refines on.
-  Offer no nugget for it: the log has placed every change of class. The
+  share anchor. A logged class read by
+  `as_point_data(classes={name: column})` is a rock type holding each
+  class's share of each row (a composite split between classes, each
+  contact a row of half of each of its two), for every categorical
+  likelihood and the graph builder alike, on its intervals' supports or
+  as points; a contact is read as one only at a point, and on a support a
+  row scores its shares. `classes_as="mass_fraction"` is the old route,
+  deprecated. Offer no nugget for it: the log has placed every change of
+  class. The
   guarantee is about points: a long interval may hold classes that never
   touch.
 - **`values()` for what you compute with, `get()` for what you draw.**
