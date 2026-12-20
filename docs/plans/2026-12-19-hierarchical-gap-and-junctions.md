@@ -2,7 +2,8 @@
 
 2026-12-19 · Status: Part A done (lowest category takes the gap); Part B measured, label scoring
 adopted for both indicators (2026-12-20); Part D (adopt, test on the category map, standardize the
-categorical family, one categorical variable for contours and volumes) open; Part C open
+categorical family, one categorical variable for contours and volumes) done; Part C measured, route
+chosen (nets, its touching edges split and pinches doubled), building it a later plan
 
 ## Context
 
@@ -203,6 +204,8 @@ the same changes on `CategoryMapIndicator`, and make the categorical likelihoods
 models allow** (Part D).
 
 ### Part C — measure contour routes at junctions
+
+**Measured (2026-12-20)**, recorded in the roadmap item with the numbers. **Your rule:** nets where its solids clean, tetrahedra otherwise, made fast; the manifold idea tried first. With the touching edges split on the lattice and each remaining pinch doubled at its midpoint, every synthetic and Assen body is a `Solid3D` with no gap or overlap, in 2.8 s a realization against 2.0 s today, so the route is nets; building it is a later plan.
 
 8. **Truth cases with known geometry** (`docs/benchmarks/junction_contours.py`):
    - three linear fields meeting along a line through a cell, which gives a triple junction;
