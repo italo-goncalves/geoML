@@ -3182,6 +3182,9 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
                              f"{scoring!r}")
         super().__init__(n_components)
         self.scoring = scoring
+        # a support's points have no labels of their own: only a score that
+        # is a probability can be averaged over them
+        self._TAKES_SUPPORT = self._SUPPORT_MOMENTS = scoring == "label"
         self.tol = _tf.constant(tol, _tf.float64)
         self.sharpness = _tf.constant(sharpness, _tf.float64)
         if bias:
@@ -3596,6 +3599,11 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
     thresholds that define the contacts are determined during training. It is useful to add a linear trend to the
     network's output.
     """
+    # a row's score is a probability at each point, so a support reads it
+    # as the weighted mean of its points' (plan 2026-12-19, step 14)
+    _TAKES_SUPPORT = True
+    _SUPPORT_MOMENTS = True
+
     def __init__(self, levels: int, tol: float = 1e-6,
                  sharpness: int = 1):
         """
@@ -3632,7 +3640,13 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         return thresholds
 
     def log_lik(self, mu, var, y, has_value,
-                samples=None, *args, **kwargs):
+                samples=None, *args, support=None, **kwargs):
+        if support is not None:
+            # the moments are at every support point, support-major: each
+            # row's score is its points' probabilities averaged by weight
+            w = support.weights
+            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
+            y = _tf.repeat(y, m, axis=0)
         mu = mu + (self.levels - 1) / 2
         var = var * self.levels**2
 
@@ -3716,6 +3730,10 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
 
         # log_density_2 = _tf.math.log(- _tf.math.expm1(log_density))
         # log_density = log_density - log_density_2 #* 1e-2
+        if support is not None:
+            log_density = _tf.reduce_logsumexp(
+                _tf.reshape(log_density, [n, m])
+                + _tf.math.log(support.weights), axis=1, keepdims=True)
 
         has_value = _tf.reduce_mean(has_value, axis=1, keepdims=True)
 

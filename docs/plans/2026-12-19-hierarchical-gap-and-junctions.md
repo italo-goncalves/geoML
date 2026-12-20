@@ -321,7 +321,7 @@ Every row the models allow to agree should agree; where one cannot, the class do
     `test_meshsets.py`,
     `test_model_persistence.py`, `test_catalogue.py` and `test_real_cases.py`'s categorical cases
     pass; Part B's benchmark, rerun through the package classes, reproduces the label arms' scores.
-14. **A support for every member:** with the label scored, a category's share of a support is
+14. **Done (2026-12-20).** **A support for every member:** with the label scored, a category's share of a support is
     linear in its points' probabilities, as the map reads it. Turn on `_SUPPORT_MOMENTS` for the
     indicators and the ordered one, and remove the refusal they no longer need
     (`VGPNetwork._check_support`). Mass fractions are not extended to them: step 16 makes the

@@ -204,6 +204,17 @@ exact for any node and is the roadmap's fallback.
 a volume is a mass fraction of the categories (the user's principle), which
 is a compositional variable, not an indicator. Recorded on the roadmap.
 
+*Revised in 0.12.4.* Once every categorical likelihood scored the observed
+category's probability under its own rule (plan
+`docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`, steps 12-14), a
+category's share of a support became linear in its points' probabilities,
+as `CategoryMapIndicator` already read it: a row of one category scores the
+log of its points' probabilities averaged by weight, a contact the log of
+its points' bands averaged, and `OrderedGaussianIndicator` its row score
+averaged the same way. So the indicators read a support too; one scoring
+each indicator column on its own (`scoring="columns"`, a model saved
+before 0.12.4) has no probability to average and is still refused.
+
 **D15 — The support is a fact of the container.** `PointData` holds an
 optional support beside its coordinates (in `ArrayStore`: saved to Zarr,
 subset with its rows, carried by `copy_to`), read through

@@ -43,6 +43,17 @@ the forbidden contacts in the realizations
 rule costs about half again as much. `scoring="columns"` keeps the old
 training, and a model saved before opens with it; a category map saved
 before opens with `tol=None`, contacts read as halves.
+* **Every categorical likelihood reads a support.** A row standing for an
+interval or a block was refused by the indicators, whose per-column score
+is no probability a support's points could share; now that they score the
+observed category's probability, a row scores the log of its points'
+probabilities averaged by their weights, and a contact the log of its
+points' bands averaged, as `CategoryMapIndicator` already did.
+`OrderedGaussianIndicator` averages its row score the same way. Trained on
+segments, each of the four predicts a block's probabilities within 0.005 of
+the mean of its sub-blocks' predicted as points. An indicator scoring each
+column on its own (`scoring="columns"`, a model saved before 0.12.4) still
+refuses a support.
 * **`CategoricalGaussianIndicator` reports its rule's probabilities.** A
 category holds a location where its draw is the largest, but the reported
 probability was a softmax over each category's positive column and the

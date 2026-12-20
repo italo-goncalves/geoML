@@ -450,3 +450,84 @@ def test_a_map_saved_before_the_band_reads_contacts_as_halves():
         tf.constant(m[None, :]), tf.constant(v[None, :])).numpy()[0]
     np.testing.assert_allclose(_contact(likelihood, m, v, a, b),
                                0.5 * (log_prob[a] + log_prob[b]), rtol=1e-10)
+
+
+# --------------------------------------------------------------------------- #
+# a support (plan step 14)
+# --------------------------------------------------------------------------- #
+def _support(n, m, seed):
+    from geoml.latent.inputs import _Support
+    weights = np.random.default_rng(seed).uniform(0.2, 1.0, (n, m))
+    weights /= weights.sum(axis=1, keepdims=True)
+    return weights, _Support(tf.constant(np.zeros((n, m, 2))),
+                             tf.constant(weights),
+                             tf.constant(np.zeros((n, m))))
+
+
+@pytest.mark.parametrize("cls", [lk.CategoricalGaussianIndicator,
+                                 lk.HierarchicalGaussianIndicator])
+def test_a_support_scores_its_points_probability_averaged(cls):
+    """A row of one category scores the log of the weighted mean of its
+    points' probabilities, a contact the log of the weighted mean of its
+    points' bands."""
+    n, m, k = 6, 4, 3
+    likelihood = cls(k)
+    assert likelihood._TAKES_SUPPORT and likelihood._SUPPORT_MOMENTS
+    rng = np.random.default_rng(21)
+    mu = rng.normal(0.0, 1.0, (n * m, k))
+    var = rng.uniform(0.2, 1.0, (n * m, k))
+    y = np.eye(k)[[0, 1, 2, 1, 0, 2]]
+    y[4] = [0.5, 0.0, 0.5]
+    has_value = np.ones((n, k))
+    has_value[2] = 0.0
+    weights, support = _support(n, m, 22)
+    got = float(likelihood.log_lik(tf.constant(mu), tf.constant(var),
+                                   tf.constant(y), tf.constant(has_value),
+                                   support=support))
+
+    point = np.exp(likelihood._category_log_probabilities(
+        tf.constant(mu), tf.constant(var)).numpy()).reshape(n, m, k)
+    mean = np.einsum("nm,nmk->nk", weights, point)
+    row = np.log(mean[np.arange(n), np.argmax(y, axis=1)])
+    band = np.exp(likelihood._contact_log_probabilities(
+        tf.constant(mu[4 * m:5 * m]), tf.constant(var[4 * m:5 * m]),
+        tf.constant([0] * m, tf.int64), tf.constant([2] * m, tf.int64)
+    ).numpy())
+    row[4] = np.log(np.sum(weights[4] * band))
+    assert got == pytest.approx(np.sum(row * has_value.mean(axis=1)),
+                                rel=1e-10)
+
+
+@pytest.mark.parametrize("cls", [lk.CategoricalGaussianIndicator,
+                                 lk.HierarchicalGaussianIndicator])
+def test_per_column_scoring_reads_no_support(cls):
+    """A support's points have no labels of their own, and the per-column
+    score is not a probability to average: under it the model refuses a
+    support, as before."""
+    likelihood = cls(3, scoring="columns")
+    assert not likelihood._TAKES_SUPPORT
+    assert not likelihood._SUPPORT_MOMENTS
+
+
+def test_an_ordered_support_averages_its_points_probability():
+    """The ordered indicator's row score, a probability at each point,
+    averaged over the support's points with their weights."""
+    n, m = 5, 3
+    likelihood = lk.OrderedGaussianIndicator(3)
+    assert likelihood._TAKES_SUPPORT and likelihood._SUPPORT_MOMENTS
+    rng = np.random.default_rng(23)
+    mu = rng.normal(0.0, 0.5, (n * m, 1))
+    var = rng.uniform(0.1, 0.5, (n * m, 1))
+    y = np.array([[0.0], [1.0], [2.0], [0.5], [1.5]])
+    has_value = np.ones((n, 1))
+    weights, support = _support(n, m, 24)
+    got = float(likelihood.log_lik(tf.constant(mu), tf.constant(var),
+                                   tf.constant(y), tf.constant(has_value),
+                                   support=support))
+    point = np.array([[float(likelihood.log_lik(
+        tf.constant(mu[i * m + j:i * m + j + 1]),
+        tf.constant(var[i * m + j:i * m + j + 1]),
+        tf.constant(y[i:i + 1]), tf.ones([1, 1], tf.float64)))
+        for j in range(m)] for i in range(n)])
+    want = np.sum(np.log(np.sum(weights * np.exp(point), axis=1)))
+    assert got == pytest.approx(want, rel=1e-10)
