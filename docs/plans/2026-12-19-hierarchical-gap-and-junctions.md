@@ -451,8 +451,8 @@ Every row the models allow to agree should agree; where one cannot, the class do
       four likelihoods; `proportions` dropped (old stores load without it); the fractional rock
       type; contacts at points only; the contact graph and the swath and proportions figures read
       the shares. Left for later: the map's `_fractions` mode, `_shares` and `set_dominance` stay
-      for the deprecated route and old stores, to be removed with it; GeoScape's requirements note
-      on the new columns and default is still to write.
+      for the deprecated route and old stores, to be removed with it; GeoScape's note is in the roadmap's
+      section 6, to be carried into GeoScape's requirements.
 
     — verify: on the section and on a block model, one categorical variable gives contours equal
     to today's, expected proportions equal to the mass-fraction route's, and per-realization
@@ -461,7 +461,7 @@ Every row the models allow to agree should agree; where one cannot, the class do
     category's volume read off the categorical variable equals the one read off the mass
     fractions; GeoScape's catalogue lists the new columns (`_COLUMNS`) and a requirements note says
     what moved.
-17. **Docs:** changelog, each class docstring (training score, contact reading, support), the
+17. **Done (2026-12-20).** **Docs:** changelog, each class docstring (training score, contact reading, support), the
     catalogue's arguments (`scoring`), `docs/category-maps.md`, the skill's paragraph.
     — verify: the docs build with `-W`; `test_skill.py` and `test_catalogue.py` pass.
 

@@ -3188,9 +3188,17 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
     Training scores the observed category's probability, and a contact as
     the probability that the two categories' draws are the two largest and
     within `sqrt(2) * tol` of each other -- the location within latent
-    distance `tol` of both regions (`scoring="label"`, the default since
-    0.12.4); `scoring="columns"` scores each category's indicator on its
-    own, as before.
+    distance `tol` of both regions (`scoring="label"`); `scoring="columns"`
+    scores each category's indicator on its own, and reads no support.
+
+    A row may stand for a support -- an interval, a block -- and then
+    scores the log of its support points' probabilities averaged by their
+    weights; a contact is read as one only where its row is a point. A
+    prediction stores each category's field in every realization
+    (`simulations`: positive where the realization puts the category, zero
+    along its contacts), its share of each location in every realization
+    (`proportion`, whose mean is `probability`) and the spread of the
+    categories inside a block (`dispersion`).
     """
 
     # a save made before label scoring scored each column on its own
@@ -3418,8 +3426,13 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     the latents taken independent, so they add up to one and are the shares of the realizations each category
     holds. Training scores the observed category's probability, and a contact as the probability that the later
     category's draw lies within `tol` of zero with the rule giving the ground to the two categories either side
-    (`scoring="label"`, the default since 0.12.4); `scoring="columns"` scores each category's indicator on its
-    own, as before.
+    (`scoring="label"`); `scoring="columns"` scores each category's indicator on its own, and reads no support.
+
+    A row may stand for a support -- an interval, a block -- and then scores the log of its support points'
+    probabilities averaged by their weights; a contact is read as one only where its row is a point. A prediction
+    stores each category's field in every realization (`simulations`: positive where the realization puts the
+    category, zero along its contacts), its share of each location in every realization (`proportion`, whose mean is
+    `probability`) and the spread of the categories inside a block (`dispersion`).
 
     `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule through one latent fewer: with its
     thresholds at zero it gives every category the ground this likelihood gives it. On the Thalanga East section a
@@ -3612,9 +3625,17 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
 
     The latent is read on its own scale: shifted by `(L - 1) / 2` and its spread widened `L` times for `L` levels,
     and the realizations are drawn at that spread, so the reported probabilities are the shares of the realizations
-    each layer holds (before 0.12.4 they were drawn at the plain spread). Training scores the observed layer's
-    probability, and a contact as the probability that the latent lies within `tol` of the threshold between the
-    two layers, as every categorical likelihood does; a model saved before keeps `tol=1e-6`.
+    each layer holds. Training scores the observed layer's probability, and a contact as the probability that the
+    latent lies within `tol` of the threshold between the two layers, as every categorical likelihood does.
+
+    A row may stand for a support -- an interval, a block -- and then
+    scores the log of its support points' probabilities averaged by their
+    weights; a contact is read as one only where its row is a point. A
+    prediction stores each layer's field in every realization
+    (`simulations`: positive where the realization puts the layer, zero
+    along its contacts), its share of each location in every realization
+    (`proportion`, whose mean is `probability`) and the spread of the
+    layers inside a block (`dispersion`).
     """
 
     # one default `tol` for the family since 0.12.4
@@ -3890,10 +3911,12 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
 
-    The variable may be a rock type or a `MassFractionVariable` whose parts
-    are the categories, as `DrillholeData.as_point_data(classes=...)`
-    builds it. A row of fractions scores ``sum_k y_k log p_k``, and one
-    class whole is a rock type's measurement. A contact -- half of each of
+    The variable is a rock type, which may hold each class's share of each
+    row as `DrillholeData.as_point_data(classes=...)` builds it, or a
+    `MassFractionVariable` whose parts are the categories (the route
+    `classes_as="mass_fraction"` keeps). A row of shares scores
+    ``sum_k y_k log p_k``, and one class whole is a rock type's
+    measurement. A contact -- half of each of
     two classes -- is scored as the probability that the location lies
     within latent distance `tol` of both categories' regions, as every
     categorical likelihood reads one: on a map of threshold branches,
@@ -3905,7 +3928,12 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     log-probability, and the model warns of the second when it is built.
     On a support -- an interval, a block -- ``p_k`` is the category's
     probability averaged over the support's points, which is the expected
-    share of the support in the category. The map's guarantee is about points: no realization
+    share of the support in the category, and a contact is read as one
+    only where its row is a point. A prediction into a rock type stores each
+    category's field in every realization (`simulations`), its share of each
+    location in every realization (`proportion`, whose mean is
+    `probability`) and the spread of the categories inside a block
+    (`dispersion`). The map's guarantee is about points: no realization
     puts in contact two categories the graph keeps apart, while a long
     support may hold categories that never touch.
 
@@ -3935,8 +3963,7 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         equally.
     tol : float or None
         The half width, in latent units, of the band a contact is read as.
-        None reads every contact as half of each side's log-probability, as
-        a map did before 0.12.4.
+        None reads every contact as half of each side's log-probability.
 
     Notes
     -----

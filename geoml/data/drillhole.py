@@ -2311,9 +2311,9 @@ class DrillholeData(_data._SpatialData):
         classes_as : {"categories", "mass_fraction"}
             What `classes` writes: a rock-type variable holding the shares,
             which every categorical likelihood reads and predicts each
-            category's proportion of a block into (the default since
-            0.12.4), or a `MassFractionVariable` with one part per class,
-            as before -- deprecated, and to be removed.
+            category's proportion of a block into, or a
+            `MassFractionVariable` with one part per class -- deprecated,
+            and to be removed.
 
         Returns
         -------

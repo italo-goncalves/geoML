@@ -2863,6 +2863,36 @@ RockAnalytica distributes -- the desktop helper (M7), a self-hosted tier,
 or a `geoscape-cli` that imports geoML. Version 1 and the cloud need
 neither, Scripts being text and portal services not distribution.
 
+**To flag to GeoScape: what 0.12.4 moves for a categorical variable**
+(plan `docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`). Not yet
+written into GeoScape's `docs/geoml-requirements.md`; every point below is
+in the catalogue or the changelog.
+- **What a category's columns hold.** `simulations` is each category's
+  field (positive where the realization puts it, zero along its contacts)
+  for every categorical likelihood, and `indicator_mean` that field's
+  expectation, both at the new catalogue scale `field`; the indicators'
+  `simulations` were latents. `indicator_variance` is unchanged but for
+  `OrderedGaussianIndicator`, now at its probabilities' spread. New per
+  category: `proportion`, a realization store (its share of each location
+  in each realization, its mean `probability`), and `dispersion`. Gone:
+  the `proportions` family (`proportions/0.0`), which an older store still
+  holds and no longer loads. The rock type records `realizations: "fields"`
+  and, for shares, `fractional: true` as node facts.
+- **Contours.** Every categorical likelihood declares
+  `contour_rule="largest"`; a mesh set of a store of fields uses it
+  whatever `rule=` is passed, and an ordered rock type of fields is no
+  longer refused. A prediction of some locations (`where=`) into a store
+  written before, holding latents, is refused.
+- **Training.** `scoring="label"|"columns"` on the two indicators (old
+  saves open with "columns"); `tol` on `CategoryMapIndicator` (old saves
+  None) and a default of 1e-3 on `OrderedGaussianIndicator` (old saves
+  1e-6). Every categorical likelihood reads a support.
+- **Drillholes.** `as_point_data(classes=...)` writes a rock type holding
+  each class's share of each row; `classes_as="mass_fraction"` keeps the
+  `MassFractionVariable`, deprecated with a `FutureWarning`. A Script that
+  reads the mass fraction's columns (`measurements`, `prediction`, the
+  `dominance` decisions) reads a rock type's now.
+
 ---
 
 **Tails that overshoot (Corta Atalaya, 2026-11-19).** Run 4's block

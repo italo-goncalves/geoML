@@ -584,6 +584,35 @@ scored half-and-half too, with a warning when the model is built, rather
 than at minus infinity. A map saved before 0.12.4 opens with `tol=None`,
 every contact read as half of each side, as it was trained.
 
+**Only at a point (0.12.4).** A row holding half of each of two classes
+is a contact only where it is a point. On a support -- a composite split
+at its middle, or a contact given a `contact_length` -- the boundary lies
+somewhere inside, and the band averaged over the support's points would
+ask the model to put it at one of them; such a row scores its shares,
+`0.5 log p_a + 0.5 log p_b` of the support's mean probabilities, as every
+row of shares does. The map read them as bands for the few days between
+the band and this rule.
+
+## One categorical variable (0.12.4)
+
+The mass-fraction route above stays as `classes_as="mass_fraction"`,
+deprecated. `as_point_data(classes=...)` now writes a rock type holding
+each class's share of each row (`add_rock_type_variable(shares=)`, marked
+`fractional`), which every categorical likelihood trains on -- the shares
+scored as above -- and the contact graph reads as it read the mass
+fraction. A prediction into it gives, per category, the field in every
+realization (`simulations`), the category's **proportion** of each
+location in every realization (`proportion`: the share of the support's
+points it holds, read off the same draws as the fields, so neighbouring
+blocks are correlated as the field is) and the spread of the categories
+inside a block (`dispersion`, `p (1 - p)` averaged over the realizations).
+The proportion's mean over the realizations is `probability`, which is
+what the mass fraction's prediction was. The map's fractions mode,
+`_shares` and `set_dominance` serve the deprecated route and the stores
+written by it, and go with it; a category's block is refined where its
+contact runs through it (`divided`). Plan:
+`docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`, steps 11-17.
+
 ## Left out
 
 - Trained thresholds under a Dirichlet prior (the research's runs with it
