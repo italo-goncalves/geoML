@@ -110,7 +110,20 @@ def test_a_support_scores_its_points_mean_probability(section):
     got = likelihood.log_lik(mu, var, y, has_value, support=support).numpy()
     point = np.exp(likelihood._category_log_probabilities(mu, var).numpy())
     mean = np.einsum("nm,nmk->nk", weights, point.reshape(n, m, -1))
-    want = np.sum(y * np.log(mean) * has_value.mean(axis=1)[:, None])
+    row = np.sum(np.where(y > 0, y * np.log(mean), 0.0), axis=1)
+    # a contact -- half of each of two classes -- is the weighted mean of
+    # its points' bands since 0.12.4
+    contact = (np.sum(y > 0, axis=1) == 2) & np.isclose(y.max(axis=1), 0.5)
+    first = np.argmax(y, axis=1)
+    second = np.argmax(np.where(np.arange(y.shape[1]) == first[:, None],
+                                -1.0, y), axis=1)
+    band = np.exp(likelihood._contact_log_probabilities(
+        tf.constant(mu), tf.constant(var),
+        tf.constant(np.repeat(first, m)), tf.constant(np.repeat(second, m))
+    ).numpy()).reshape(n, m)
+    row = np.where(contact, np.log(np.sum(weights * band, axis=1)), row)
+    assert contact.any()
+    want = np.sum(row * has_value.mean(axis=1))
     assert got == pytest.approx(want, rel=1e-12)
 
 

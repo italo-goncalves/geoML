@@ -9,13 +9,51 @@ rule's own, `P(z_k > 0) * prod_{j > k} P(z_j < 0)` and the product alone
 for the first category, which add up to one and are the realizations'
 shares; before, a softmax over a product taking the categories as
 independent reported 0.957 for a category its realizations held 0.822 of
-the time. `MeshSet(rule="priority")` reads draws the same way. Training is
-unchanged, and so are a saved model's parameters, but its probabilities,
-entropy and contours change. The lowest category was chosen over the
+the time. `MeshSet(rule="priority")` reads draws the same way. A saved model's
+parameters are unchanged, but its probabilities, entropy and contours
+change. The lowest category was chosen over the
 largest draw among the negative ones, which on simulated fields left an
 intrusion pockets cut off from its own body (0.7% of the map on average, up
 to 2.2%) and grew it by a quarter; a handicap per priority level, fixed or
 integrated over a prior, came between the two.
+* **The categorical likelihoods train on the observed category's
+probability, and read a contact as a band.** `CategoricalGaussianIndicator`
+and `HierarchicalGaussianIndicator` scored each category's indicator column
+on its own, which summed over the categories is not a probability (0.49 to
+0.97 of one, measured); they now score the log of the probability their
+rule gives the observed category, the same probability `predict` reports,
+as `CategoryMapIndicator` and `OrderedGaussianIndicator` already did. A
+contact -- a row holding half of each of two categories -- is scored as the
+probability that the location lies within latent distance `tol` of both
+categories' regions: the two largest draws within `sqrt(2) * tol` of each
+other, the later category's draw within `tol` of zero under the priority
+rule, and on a category map of threshold branches -- every map the builder
+writes -- the band about the threshold where the two categories' leaves
+part, times the probability of the paths, in closed form. A contact whose
+leaves part at a simplex branch, or that the map keeps apart, is still read
+as half of each side, the second with a warning when the model is built
+(`docs/category-maps.md`, "A contact read as a band"). Held out, on a
+synthetic section at five fields and on Jura's validation set, scoring the
+label halved the calibration error, raised the log score by 0.014 (largest
+draw) and 0.080 (priority) over the section's fields, and on Jura raised
+the accuracy from 0.61 to 0.67 and 0.60 to 0.63; reading a contact as half
+of each side instead scored a little better on the log score and doubled
+the forbidden contacts in the realizations
+(`docs/benchmarks/label_scored_indicators.py`). Training the largest-draw
+rule costs about half again as much. `scoring="columns"` keeps the old
+training, and a model saved before opens with it; a category map saved
+before opens with `tol=None`, contacts read as halves.
+* **`CategoricalGaussianIndicator` reports its rule's probabilities.** A
+category holds a location where its draw is the largest, but the reported
+probability was a softmax over each category's positive column and the
+others' negative ones, which is not that: at six random rows it stood 323
+standard errors from the shares the realizations held. It is now the
+probability of the largest draw, by a piecewise Gauss-Legendre rule with
+intervals at every category's mean and two and six standard deviations
+either side (within 4e-9 of adaptive integration on 300 random rows; 64
+Gauss-Hermite nodes over a category's own draw missed by more than a
+hundredth where another category's spread was narrow). A saved model's
+parameters are unchanged; its probabilities, entropy and indicators move.
 
 ## version 0.12.3
 * **`ContactGraph.category_map()` builds box rules.** Where a contact graph

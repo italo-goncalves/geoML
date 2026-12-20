@@ -515,7 +515,7 @@ def test_the_tails_stay_finite():
     assert np.all(np.isfinite(tape.gradient(total, m).numpy()))
 
 
-def test_the_data_term_is_the_cross_entropy():
+def test_the_data_term_is_the_cross_entropy_and_a_contact_its_band():
     lik = _initialized(THRESHOLD_MAPS["paw"], [0.29, 0.14, 0.35, 0.22])
     rng = np.random.default_rng(1)
     mu = rng.normal(size=(20, 2))
@@ -527,7 +527,13 @@ def test_the_data_term_is_the_cross_entropy():
     got = lik.log_lik(tf.constant(mu), tf.constant(var), tf.constant(y),
                       tf.constant(has_value)).numpy()
     log_p = np.log(_probabilities(lik, mu, var))
-    want = np.sum((y * log_p).sum(axis=1) * has_value.mean(axis=1))
+    row = (y * log_p).sum(axis=1)
+    # a contact is scored as a band about the boundary since 0.12.4
+    # (test_indicator_probability.py holds the band itself)
+    row[3] = lik._contact_log_probabilities(
+        tf.constant(mu[3:4]), tf.constant(var[3:4]),
+        tf.constant([0], tf.int64), tf.constant([1], tf.int64)).numpy()[0]
+    want = np.sum(row * has_value.mean(axis=1))
     assert got == pytest.approx(want, rel=1e-12)
 
 

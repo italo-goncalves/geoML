@@ -391,6 +391,13 @@ The papers and the code name the same things differently.
   ground away from the data. `bias=True` on a GP node trains a constant per
   expert and output, for a field whose level carries meaning. A model saved
   before keeps its trained bias.
+- **Every categorical likelihood trains on the probability it reports**
+  (0.12.4): the observed category's probability under the rule its
+  realizations follow, and a contact as a band of half width `tol` about
+  the two categories' boundary. Read a categorical model's `probability`
+  as the share of the realizations each category holds. A model saved
+  before trains each indicator column on its own (`scoring="columns"`);
+  leave new models on the default.
 - **A category map is a geological statement, not a fit.** Build the
   contact graph from the data (`ContactGraph.from_points(data, var,
   hole="HOLEID")` or `DrillholeData.contact_graph`), show the user its

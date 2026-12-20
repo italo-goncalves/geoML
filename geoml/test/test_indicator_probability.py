@@ -1,15 +1,25 @@
-"""What `CategoricalGaussianIndicator` reports as a category's probability.
+"""What the categorical likelihoods report as a category's probability, and
+what their training scores.
 
-A category holds a location where its own latent value is positive and every
-other category's is negative. Both are probabilities of a sign under the
-latent marginals, so a density has no place in the formula: before 0.10.0 the
-negative side was one, which left a `log(sd)` in the winner's score.
+Each reports the probability of the rule its realizations are read by, and
+training scores the observed category's log of that same probability; a
+contact -- half of each of two categories -- is scored as the probability
+that the location lies within latent distance `tol` of both categories'
+regions (plan 2026-12-19, Part D). Before 0.12.4 the indicators scored each
+category's column on its own, and the categorical one reported a softmax of
+a product that was not its rule's probability.
 """
+import itertools
+
 import numpy as np
 import pytest
 import tensorflow as tf
-from scipy.special import log_ndtr, softmax
+from scipy import integrate
+from scipy.special import log_ndtr
+from scipy.stats import norm
 
+import geoml
+import geoml.data.contacts as gc
 import geoml.likelihood as lk
 
 
@@ -19,21 +29,6 @@ def _predicted(mu, sd, **kwargs):
     sims = tf.zeros(mu.shape + [5], tf.float64)
     return lk.CategoricalGaussianIndicator(
         mu.shape[1], **kwargs).predict(mu, var, sims, var)
-
-
-def test_the_probability_is_of_a_sign_in_every_column():
-    """Each category's positive column and the others' negative ones, against
-    the same expression written with SciPy's normal CDF."""
-    mu = np.array([[1.0, -0.5, 0.2], [-1.0, -2.0, -0.1], [0.3, 0.4, -3.0]])
-    sd = np.array([[0.5, 1.0, 0.8], [0.3, 0.9, 1.0], [1.0, 0.2, 0.6]])
-    tol = 1e-3
-
-    negative = log_ndtr((-tol - mu) / sd)
-    positive = log_ndtr((mu - tol) / sd)
-    reference = softmax(negative.sum(axis=1, keepdims=True) - negative
-                        + positive, axis=1)
-
-    np.testing.assert_allclose(_predicted(mu, sd)["probability"], reference)
 
 
 def test_the_more_uncertain_category_gets_no_credit_for_it():
@@ -135,3 +130,323 @@ def test_a_mesh_sets_priority_rule_is_the_likelihoods():
     np.testing.assert_allclose(
         fields, lk.HierarchicalGaussianIndicator(4)._category_draws(
             tf.constant(draws[:, :, None])).numpy()[:, :, 0])
+
+
+# --------------------------------------------------------------------------- #
+# one route: training scores the label by the probability `predict` reports
+# --------------------------------------------------------------------------- #
+def _largest_reference(mu, sd):
+    """(n, k): P(z_k is the largest) for independent normal latents, by
+    adaptive quadrature over z_k, written apart from the package."""
+    n, k = mu.shape
+    out = np.zeros([n, k])
+    for i in range(n):
+        for c in range(k):
+            def density(t, i=i, c=c):
+                others = [norm.cdf((t - mu[i, j]) / sd[i, j])
+                          for j in range(k) if j != c]
+                return norm.pdf(t, mu[i, c], sd[i, c]) * np.prod(others)
+            out[i, c] = integrate.quad(density, -np.inf, np.inf,
+                                       epsabs=1e-12, epsrel=1e-10)[0]
+    return out
+
+
+def _categorical_rows(seed=20261220, n=10, k=4):
+    rng = np.random.default_rng(seed)
+    mu = rng.normal(0.0, 1.5, size=(n, k))
+    sd = rng.uniform(0.3, 1.5, size=(n, k))
+    return mu, sd
+
+
+def test_the_categorical_probabilities_are_the_rules_own():
+    """A category holds a location where its draw is the largest, the
+    latents independent: the reported probability is that rule's, by
+    quadrature against adaptive integration, and adds up to one."""
+    mu, sd = _categorical_rows()
+    prob = _predicted(mu, sd)["probability"].numpy()
+    np.testing.assert_allclose(prob.sum(axis=1), 1.0, atol=1e-10)
+    np.testing.assert_allclose(prob, _largest_reference(mu, sd), atol=1e-6)
+
+
+def test_the_categorical_probabilities_are_the_realizations_shares():
+    """The share of realizations a category holds by the largest-draw rule,
+    against the reported probability, within 4.5 standard errors."""
+    mu, sd = _categorical_rows(n=6)
+    n_sim = 40_000
+    rng = np.random.default_rng(1)
+    sims = mu[:, :, None] + sd[:, :, None] * rng.normal(
+        size=mu.shape + (n_sim,))
+    held = np.stack([(sims.argmax(axis=1) == c).mean(axis=1)
+                     for c in range(mu.shape[1])], axis=1)
+    prob = _predicted(mu, sd)["probability"].numpy()
+    se = np.sqrt(prob * (1 - prob) / n_sim) + 1e-12
+    assert np.max(np.abs(held - prob) / se) < 4.5
+
+
+def _three_categories():
+    contacts = gc
+    return [
+        lambda: lk.CategoricalGaussianIndicator(3),
+        lambda: lk.HierarchicalGaussianIndicator(3),
+        lambda: lk.CategoryMapIndicator(
+            contacts.priority_map(["A", "B", "C"])),
+    ]
+
+
+@pytest.mark.parametrize("build", _three_categories(),
+                         ids=["categorical", "hierarchical", "map"])
+def test_training_scores_the_label_by_the_reported_probability(build):
+    """A row holding one category scores the log of the probability the
+    likelihood reports for it there: training and prediction read one
+    rule, by one route."""
+    likelihood = build()
+    rng = np.random.default_rng(3)
+    n = 9
+    mu = tf.constant(rng.normal(0.0, 1.2, size=(n, likelihood.size)))
+    var = tf.constant(rng.uniform(0.1, 1.5, size=(n, likelihood.size)))
+    label = rng.integers(0, 3, size=n)
+    y = tf.constant(np.eye(3)[label])
+    has_value = tf.ones([n, 3], tf.float64)
+    sims = tf.zeros([n, likelihood.size, 3], tf.float64)
+    prob = likelihood.predict(mu, var, sims, var)["probability"].numpy()
+    for row in range(n):
+        got = float(likelihood.log_lik(mu[row:row + 1], var[row:row + 1],
+                                       y[row:row + 1],
+                                       has_value[row:row + 1]))
+        np.testing.assert_allclose(got, np.log(prob[row, label[row]]),
+                                   rtol=1e-6, atol=1e-6)
+
+
+def _columns_reference(hierarchical, mu, sd, y, tol=1e-3):
+    """The per-column score every indicator trained on before 0.12.4,
+    written out: each column's sign, through the old priority loop for the
+    hierarchical one."""
+    s = np.sqrt(sd ** 2 + 1e-6)
+    neg = norm.cdf((-tol - mu) / s)
+    pos = norm.sf((tol - mu) / s)
+    if hierarchical:
+        neg, pos = list(neg.T), list(pos.T)
+        for i in range(1, mu.shape[1]):
+            for j in range(i):
+                neg[j], pos[j] = neg[j] * neg[i] + pos[i], pos[j] * neg[i]
+        neg, pos = np.stack(neg, 1), np.stack(pos, 1)
+        return np.sum(np.where(y > 0.5, np.log(pos + 1e-6),
+                               np.log(neg + 1e-6)))
+    return np.sum(np.where(y > 0.5, np.log(pos), np.log(neg)))
+
+
+@pytest.mark.parametrize("cls", [lk.CategoricalGaussianIndicator,
+                                 lk.HierarchicalGaussianIndicator])
+def test_per_column_scoring_is_kept_on_request(cls):
+    """`scoring="columns"` scores each category's indicator on its own, as
+    every indicator did before 0.12.4."""
+    rng = np.random.default_rng(5)
+    mu = rng.normal(0.0, 1.0, size=(6, 3))
+    sd = rng.uniform(0.3, 1.2, size=(6, 3))
+    y = np.eye(3)[rng.integers(0, 3, size=6)]
+    got = float(cls(3, scoring="columns").log_lik(
+        tf.constant(mu), tf.constant(sd ** 2), tf.constant(y),
+        tf.ones([6, 3], tf.float64)))
+    reference = _columns_reference(
+        cls is lk.HierarchicalGaussianIndicator, mu, sd, y)
+    np.testing.assert_allclose(got, reference, rtol=1e-10)
+
+
+@pytest.mark.parametrize("cls", [lk.CategoricalGaussianIndicator,
+                                 lk.HierarchicalGaussianIndicator])
+def test_a_save_made_before_label_scoring_keeps_per_column(cls):
+    """A save that does not name `scoring` was made when the indicators
+    scored each column on its own, and opens that way; a new one scores the
+    label."""
+    assert cls(3).scoring == "label"
+    assert cls._CHANGED_DEFAULTS.get("scoring") == "columns"
+
+
+# --------------------------------------------------------------------------- #
+# a contact read as a band
+# --------------------------------------------------------------------------- #
+def _rows(seed, n, k):
+    rng = np.random.default_rng(seed)
+    return rng.normal(0.0, 1.2, size=(n, k)), rng.uniform(0.2, 1.3, (n, k))
+
+
+def _contact(likelihood, mu, var, a, b):
+    """One row's contact score, through `log_lik`: a row holding half of
+    `a` and half of `b`."""
+    y = np.zeros(len(likelihood.labels)
+                 if isinstance(likelihood, lk.CategoryMapIndicator)
+                 else likelihood.size)
+    y[a] = y[b] = 0.5
+    return float(likelihood.log_lik(
+        tf.constant(mu[None, :]), tf.constant(var[None, :]),
+        tf.constant(y[None, :]), tf.ones([1, len(y)], tf.float64)))
+
+
+def test_a_categorical_contact_is_the_band_between_the_two_largest():
+    """2 sqrt(2) tol times the density of a tie between the two on top, by
+    adaptive integration written apart."""
+    mu, sd = _rows(11, 6, 4)
+    tol = 1e-3
+    likelihood = lk.CategoricalGaussianIndicator(4, tol=tol)
+    for row in range(6):
+        for a, b in ((0, 1), (2, 3), (1, 3)):
+            m, s = mu[row], np.sqrt(sd[row] ** 2 + 1e-6)
+
+            def density(t):
+                rest = [norm.cdf((t - m[j]) / s[j]) for j in range(4)
+                        if j not in (a, b)]
+                return norm.pdf(t, m[a], s[a]) * norm.pdf(t, m[b], s[b]) \
+                    * np.prod(rest)
+            lo, hi = m.min() - 8 * s.max(), m.max() + 8 * s.max()
+            points = np.sort(np.concatenate([m - 2 * s, m, m + 2 * s]))
+            tie = integrate.quad(density, lo, hi, points=points,
+                                 epsabs=1e-14, epsrel=1e-10, limit=400)[0]
+            np.testing.assert_allclose(
+                _contact(likelihood, mu[row], sd[row] ** 2, a, b),
+                np.log(2 * np.sqrt(2) * tol * tie), rtol=1e-6)
+
+
+def test_a_hierarchical_contact_is_the_band_about_the_later_category():
+    """The later category within tol of zero, every category after it and
+    between the two negative, the earlier positive unless it is the
+    first."""
+    mu, sd = _rows(12, 5, 4)
+    tol = 1e-3
+    likelihood = lk.HierarchicalGaussianIndicator(4, tol=tol)
+    for row in range(5):
+        m, s = mu[row], np.sqrt(sd[row] ** 2 + 1e-6)
+        for a, b in itertools.combinations(range(4), 2):
+            early, late = a, b
+            p = norm.cdf((tol - m[late]) / s[late]) \
+                - norm.cdf((-tol - m[late]) / s[late])
+            for j in range(4):
+                if j > late or early < j < late:
+                    p *= norm.cdf(-m[j] / s[j])
+            if early > 0:
+                p *= norm.cdf(m[early] / s[early])
+            np.testing.assert_allclose(
+                _contact(likelihood, m, sd[row] ** 2, a, b), np.log(p),
+                rtol=1e-6)
+
+
+_REPEATED = {"kind": "threshold", "groups": [
+    "C", {"kind": "threshold", "groups": ["A", "B"]}, "D", "B"]}
+
+
+def _map_band_apart(likelihood, m, s, a, b, tol):
+    """The band between two categories of a threshold tree, written apart:
+    over every pair of their leaves that part at touching groups, the band
+    about the threshold where they part times every other interval either
+    path crosses."""
+    def interval(k, g):
+        t = np.concatenate([[-np.inf],
+                            likelihood._thresholds(k).numpy(), [np.inf]])
+        c = likelihood._branches[k]["start"]
+        return norm.cdf((t[g + 1] - m[c]) / s[c]) \
+            - norm.cdf((t[g] - m[c]) / s[c])
+
+    total = 0.0
+    for la, pa in likelihood._leaves:
+        for lb, pb in likelihood._leaves:
+            if (la, lb) != (a, b):
+                continue
+            i = next(i for i, (x, y) in enumerate(zip(pa, pb)) if x != y)
+            (k, ga), (_, gb) = pa[i], pb[i]
+            if abs(ga - gb) != 1:
+                continue
+            t = likelihood._thresholds(k).numpy()[min(ga, gb)]
+            c = likelihood._branches[k]["start"]
+            term = norm.cdf((t + tol - m[c]) / s[c]) \
+                - norm.cdf((t - tol - m[c]) / s[c])
+            for kk, g in pa[:i] + pa[i + 1:] + pb[i + 1:]:
+                term *= interval(kk, g)
+            total += term
+    return total
+
+
+def test_a_category_maps_contact_is_its_band_in_closed_form():
+    """On a threshold tree with a repeated category, the band against the
+    formula written apart -- and that formula, at a coarse tol, against
+    Monte Carlo of the definition: within tol of both regions."""
+    likelihood = lk.CategoryMapIndicator(_REPEATED)
+    labels = likelihood.labels
+    rng = np.random.default_rng(13)
+    m = rng.normal(0.0, 0.8, likelihood.size)
+    s = rng.uniform(0.5, 1.2, likelihood.size)
+    for a, b in gc.map_contacts(_REPEATED):
+        a, b = sorted((a, b))
+        got = _contact(likelihood, m, s ** 2, labels.index(a),
+                       labels.index(b))
+        np.testing.assert_allclose(
+            got, np.log(_map_band_apart(likelihood, m, np.sqrt(s ** 2 + 1e-12),
+                                        a, b, 1e-3)), rtol=1e-6)
+
+    tol, n = 0.05, 400_000
+    z = m + s * rng.normal(size=(n, likelihood.size))
+
+    def distance(label):
+        best = np.full(n, np.inf)
+        for lab, path in likelihood._leaves:
+            if lab != label:
+                continue
+            sq = np.zeros(n)
+            for k, g in path:
+                t = np.concatenate([[-np.inf],
+                                    likelihood._thresholds(k).numpy(),
+                                    [np.inf]])
+                v = z[:, likelihood._branches[k]["start"]]
+                sq += np.maximum(np.maximum(t[g] - v, v - t[g + 1]), 0) ** 2
+            best = np.minimum(best, np.sqrt(sq))
+        return best
+
+    checked = 0
+    for a, b in gc.map_contacts(_REPEATED):
+        a, b = sorted((a, b))
+        apart = _map_band_apart(likelihood, m, s, a, b, tol)
+        if apart * n < 2000:
+            continue   # too rare here for the draws to say
+        checked += 1
+        hit = np.mean((distance(a) < tol) & (distance(b) < tol))
+        # the definition also counts the corners beside a threshold, a
+        # share that shrinks with tol (docs/category-maps.md)
+        assert abs(hit / apart - 1) < 0.08
+    assert checked >= 3
+
+
+def test_a_contact_the_map_keeps_apart_is_half_of_each_side():
+    """C and D never touch in the map (groups 0 and 2 of its root): no band
+    joins them, so the contact scores half of each side's log-probability,
+    and binding the map to data that log one warns."""
+    likelihood = lk.CategoryMapIndicator(_REPEATED)
+    labels = likelihood.labels
+    m = np.array([0.3, -0.2])
+    v = np.array([0.5, 0.8])
+    a, d = labels.index("C"), labels.index("D")
+    log_prob = likelihood._category_log_probabilities(
+        tf.constant(m[None, :]), tf.constant(v[None, :])).numpy()[0]
+    np.testing.assert_allclose(_contact(likelihood, m, v, a, d),
+                               0.5 * (log_prob[a] + log_prob[d]), rtol=1e-10)
+
+    import pandas as pd
+    data = geoml.data.PointData(
+        pd.DataFrame({"X": [0.0, 1.0, 2.0], "Y": [0.0, 1.0, 2.0]}),
+        ["X", "Y"])
+    data.add_rock_type_variable("rock", labels=labels,
+                                measurements_a=np.array(["C", "B", "A"]),
+                                measurements_b=np.array(["D", "B", "A"]))
+    with pytest.warns(UserWarning, match="C-D"):
+        likelihood._bind(data.variables["rock"])
+
+
+def test_a_map_saved_before_the_band_reads_contacts_as_halves():
+    """`tol=None`, which a save made before 0.12.4 opens with, scores a
+    contact as half of each side."""
+    assert lk.CategoryMapIndicator._CHANGED_DEFAULTS["tol"] is None
+    likelihood = lk.CategoryMapIndicator(_REPEATED, tol=None)
+    labels = likelihood.labels
+    m, v = np.array([0.3, -0.2]), np.array([0.5, 0.8])
+    a, b = labels.index("A"), labels.index("B")
+    log_prob = likelihood._category_log_probabilities(
+        tf.constant(m[None, :]), tf.constant(v[None, :])).numpy()[0]
+    np.testing.assert_allclose(_contact(likelihood, m, v, a, b),
+                               0.5 * (log_prob[a] + log_prob[b]), rtol=1e-10)
