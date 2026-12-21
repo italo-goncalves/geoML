@@ -86,7 +86,9 @@ def test_a_prediction_is_written_as_the_winning_position():
                 mean=tf.zeros([N, 2], dtype=tf.float64),
                 variance=tf.ones([N, 2], dtype=tf.float64),
                 indicators=tf.zeros([N, 2], dtype=tf.float64),
-                simulations=tf.zeros([N, 2, 1], dtype=tf.float64))
+                simulations=tf.zeros([N, 2, 1], dtype=tf.float64),
+                proportion=tf.zeros([N, 2, 1], dtype=tf.float64),
+                dispersion=tf.zeros([N, 2], dtype=tf.float64))
 
     assert np.array_equal(np.asarray(rock.predicted.values),
                           [0, 1, 0, 1, 0, 1])
