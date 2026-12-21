@@ -248,14 +248,14 @@ figure.savefig("figures/17-maps.png", dpi=150, bbox_inches="tight")
 
 ![The two models' maps, the true vein dashed](figures/17-maps.png)
 
-The deep model is better on every score: accuracy 0.942 against 0.933,
-an IoU of 0.801 against 0.769, a Brier score of 0.047 against 0.069 and a
-log score of 0.182 against 0.253, and it draws the vein as one body where
-the stationary model draws two. The maps show where the difference lies.
-The stationary model reads the vein through one ellipse, which suits the
-limbs that dip one way and not the others: it breaks the lower limb short
-of its tip and leaves the tip, under the hinge, as a lobe of its own. The
-deep model carries the lower limb to its tip as one band.
+The deep model is better on every score: accuracy 0.956 against 0.933,
+an IoU of 0.841 against 0.768, a Brier score of 0.044 against 0.080 and a
+log score of 0.161 against 0.267. Both draw the vein as one body, and the
+maps show where the difference lies. The stationary model reads the vein
+through one ellipse, which suits the limbs that dip one way and not the
+others: it thins the lower limb to a neck short of its tip and swells the
+tip, under the hinge, into a lobe. The deep model carries the lower limb
+to its tip as one band.
 
 The uncertainty tells the same story from the other side. The stationary
 model's pale patches cover the ground between the holes on the lower
@@ -340,8 +340,8 @@ figure.savefig("figures/17-walk.png", dpi=150, bbox_inches="tight")
 
 ![What the walk does to the section](figures/17-walk.png)
 
-The walk is short: its reach trained to 0.14. On a section 3.1
-transformed units wide it moves a point by 0.23 of a unit at most and
+The walk is short: its reach trained to 0.15. On a section 3.1
+transformed units wide it moves a point by 0.22 of a unit at most and
 0.07 on average, and in the walked coordinates (the middle panel) the
 vein keeps its shape: the walk does not unfold the fold into a flat
 layer. What it does is change the spacing locally. The largest moves are
@@ -356,7 +356,7 @@ better; `predict_node` is what shows why.
 
 The walk's **reach**, `step * n_steps * amp`, is how far it can carry a
 point: the field's strength, in transformed units. Above, the amplitude
-trained and the bound chose a reach of 0.14. `GPWalk(reach=)` holds it
+trained and the bound chose a reach of 0.15. `GPWalk(reach=)` holds it
 instead, and a long reach does not unfold the vein either. A free field
 is allowed to converge: held at a full unit, the walk collapses whole
 stretches of the section into a few sinks, drags the holes in with them

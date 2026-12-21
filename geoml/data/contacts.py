@@ -242,7 +242,9 @@ class ContactGraph:
             if "declustering" in data.metadata \
             else _np.ones(data.n_data)
         counts = _np.zeros((n_cat, n_cat), dtype=int)
-        if isinstance(var, _Fractions):
+        # a rock type of shares (a log read by `as_point_data(classes=...)`
+        # since 0.12.4) is read as the mass fraction it replaced
+        if isinstance(var, _Fractions) or getattr(var, "fractional", False):
             single, mass = _fraction_rows(var, counts)
             if "LENGTH" in data.metadata:
                 weights = weights * _np.asarray(data.get_metadata("LENGTH"),
@@ -610,11 +612,10 @@ def priority_map(labels) -> dict:
     -----
     `HierarchicalGaussianIndicator` reads one latent per category and puts
     a category where its own is positive and every later one's negative,
-    leaving no category where all are negative. With its thresholds at
-    zero the chain gives the same ground wherever any of the later
-    latents is positive and gives the rest to the first category; its
-    probabilities sum to one, which that likelihood's separate indicators
-    do not.
+    the first category taking the ground where every later one is
+    negative. With its thresholds at zero the chain gives the same ground
+    through one latent fewer, the first category's own draw being one that
+    likelihood never reads.
 
     Examples
     --------

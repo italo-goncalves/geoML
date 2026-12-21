@@ -66,8 +66,13 @@ def test_a_support_weighs_the_entropy_by_its_own_prior(likelihood):
             np.asarray(out["uncertainty"]).ravel(),
             np.sqrt(expected_share * entropy), rtol=1e-6,
             err_msg=type(likelihood).__name__)
-        # the latent variance is reported as it is
-        np.testing.assert_allclose(np.asarray(out["variance"]), left)
+        # the latent variance is reported as the likelihood reads it: as it
+        # is, but for the ordered indicator, whose spread its probabilities
+        # widen by its number of levels (since 0.12.4)
+        scale = likelihood.levels ** 2 \
+            if isinstance(likelihood, lk.OrderedGaussianIndicator) else 1
+        np.testing.assert_allclose(np.asarray(out["variance"]),
+                                   left * scale)
 
 
 @pytest.mark.parametrize("likelihood", _likelihoods(),

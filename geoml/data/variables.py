@@ -738,8 +738,9 @@ class _Variable(_TreeNode):
     # estimate), `uncertainty` or `weight`; the scale is `unit` (the
     # variable's own), `unit_squared`, `latent` (the model's standardized
     # space), `latent_squared`, `unit_interval` (0 to 1), `log_odds`,
-    # `classes` (codes into the labels), `flag`, `ordinal` or
-    # `dimensionless`.
+    # `classes` (codes into the labels), `flag`, `ordinal`, `dimensionless`
+    # or `field` (a category's field: positive where the category holds,
+    # zero on its contacts, in latent units).
     _COLUMNS: "dict[str, tuple[str, str]]" = {}
     # what a family's columns are keyed by: `cutoff`, `probability` or
     # `component`
@@ -849,6 +850,10 @@ class _Variable(_TreeNode):
         for name, key in meta.get("stores", {}).items():
             setattr(self, name, _storage.ArrayStore.wrap_zarr(group[key]))
         for family, entries in meta.get("dicts", {}).items():
+            # a family dropped since the store was written: a category's
+            # `proportions` before 0.12.4
+            if family not in self._DICT_FAMILIES:
+                continue
             target = getattr(self, family)
             for info in entries:
                 attr = self._Attribute(self.coordinates)
@@ -2203,29 +2208,40 @@ class _Category(_Variable):
     indicator_mean: _Attribute
     indicator_variance: _Attribute
     indicator_predicted: _Attribute
-    proportions: "dict[float, _Attribute]"
+    dispersion: _Attribute
     divided: "dict[float, _Attribute]"
+    proportion: "_storage.ArrayStore | None"
 
     _ZARR_ATTRS = ("probability", "indicator", "indicator_mean",
-                   "indicator_variance", "indicator_predicted")
+                   "indicator_variance", "indicator_predicted", "dispersion")
     _ZARR_HAS_SIMS = True
-    _DICT_FAMILIES = ("proportions", "divided")
+    # each category's proportion of the location in every realization,
+    # beside its field (0.12.4)
+    _REALIZATION_STORES = ("simulations", "proportion")
+    _DICT_FAMILIES = ("divided",)
     _COLUMNS = {
         "probability": ("value", "unit_interval"),
         # 1 where measured in the category, 0 where not, a half at a contact
         "indicator": ("measurement", "unit_interval"),
-        "indicator_mean": ("value", "latent"),
+        # the expectation of the category's field
+        "indicator_mean": ("value", "field"),
         "indicator_variance": ("uncertainty", "latent_squared"),
         # the category's log-odds against its best rival
         "indicator_predicted": ("value", "log_odds"),
-        "proportions": ("value", "unit_interval"),
         "divided": ("value", "unit_interval"),
-        "simulations": ("value", "latent"),
+        # the category's share of the location in each realization, 0 or 1
+        # at a point; its mean over the realizations is `probability`
+        "proportion": ("value", "unit_interval"),
+        # the spread of the categories inside a support, p (1 - p) averaged
+        # over the realizations; missing at a point, which has no interior
+        "dispersion": ("uncertainty", "dimensionless"),
+        # the category's field, positive where the realization puts it
+        "simulations": ("value", "field"),
     }
-    _FAMILY_KEYS = {"proportions": "cutoff", "divided": "cutoff"}
+    _FAMILY_KEYS = {"divided": "cutoff"}
     _BLOCK_MEANS = ("probability", "indicator_mean", "indicator_variance",
                     "indicator_predicted")
-    _BLOCK_MEAN_FAMILIES = ("proportions",)
+    _BLOCK_MEAN_FAMILIES = ()
 
     def __init__(self, name, coordinates, indicator):
         super().__init__(name, coordinates)
@@ -2236,17 +2252,16 @@ class _Category(_Variable):
         self.indicator_mean = self._Attribute(coordinates)
         self.indicator_variance = self._Attribute(coordinates)
         self.indicator_predicted = self._Attribute(coordinates)
-        # How much of each block this category holds, and whether the block
-        # is cut in two by this category's boundary -- see
-        # `likelihood._divided`. The same dicts a grade keeps, keyed by the
+        self.dispersion = self._Attribute(coordinates)
+        # Whether the block is cut in two by this category's boundary -- see
+        # `likelihood._divided`. The same dict a grade keeps, keyed by the
         # one cut-off a category has: zero on `ind_skew`, its log-odds
         # against its best rival, which is not a number anyone declared but
-        # the level set the contact *is*. One shape for both kinds, so
-        # nothing downstream asks which it is holding. `proportions` is a
-        # different thing from `probability`, which is how sure the model is
-        # that the block as a whole belongs here.
-        self.proportions = _col.OrderedDict()
+        # the level set the contact *is*. The share of the block the
+        # category holds is `proportion`, realization by realization, and
+        # `probability` its expectation.
         self.divided = _col.OrderedDict()
+        self.proportion = None
         self.simulations = None
 
     def _share_label(self, cutoff):
@@ -2261,20 +2276,31 @@ class _Category(_Variable):
         self.indicator_variance.values[idx] = kwargs["variance"].numpy()
         self.probability.values[idx] = kwargs["probability"].numpy()
 
-        for family in ("proportions", "divided"):
-            if family in kwargs.keys():
-                target = getattr(self, family)
-                if 0.0 not in target:
-                    target[0.0] = self._Attribute(self.coordinates)
-                target[0.0].values[idx] = kwargs[family].numpy()
+        if "divided" in kwargs.keys():
+            if 0.0 not in self.divided:
+                self.divided[0.0] = self._Attribute(self.coordinates)
+            self.divided[0.0].values[idx] = kwargs["divided"].numpy()
+        self.dispersion.values[idx] = kwargs["dispersion"].numpy()
 
         self._sim_store()[idx, :] = kwargs["simulations"].numpy()
+        if self.proportion is None:
+            self.proportion = self._new_store(self._sim_store().shape[1])
+        self.proportion[idx, :] = kwargs["proportion"].numpy()
 
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
+    def _new_store(self, n_sim):
+        return _storage.ArrayStore.allocate(
             (self.coordinates.n_data, n_sim),
             dtype=_storage.realization_dtype(), fill_value=_np.nan,
             owner=self.coordinates)
+
+    def allocate_simulations(self, n_sim):
+        self.simulations = self._new_store(n_sim)
+        self.proportion = self._new_store(n_sim)
+
+    def _coarsen_realizations(self, new, grouping, valid):
+        super()._coarsen_realizations(new, grouping, valid)
+        if self.proportion is not None:
+            grouping.realizations(self.proportion, new.proportion, valid)
 
 class RockTypeVariable(_Variable):
     predicted: _Attribute
@@ -2302,9 +2328,26 @@ class RockTypeVariable(_Variable):
     # again off the averaged probabilities (`_coarsen_into`)
     _BLOCK_MEANS = ("entropy", "uncertainty")
     _LABEL_KIND = "categories"
+    # what the categories' `simulations` hold: "fields" -- each category's
+    # field under the likelihood's rule, positive where the realization
+    # puts it, every prediction since 0.12.4 -- or None, the latent draws a
+    # store written before holds, which a mesh set reads by the rule it is
+    # given
+    # and whether each category's indicator is its share of the row, read
+    # from a log by `as_point_data(classes=...)` or given as `shares=`,
+    # rather than a measurement at a point (0.12.4)
+    _NODE_ATTRS = ("realizations", "fractional")
+    realizations: "str | None" = None
+    fractional: "bool | None" = None
 
     def __init__(self, name, coordinates, labels=None, measurements_a=None,
-                 measurements_b=None):
+                 measurements_b=None, shares=None):
+        if shares is not None:
+            if labels is None:
+                raise ValueError("shares need the labels they are shares of")
+            shares = self._check_shares(shares, labels, coordinates.n_data)
+            measurements_a, measurements_b = self._from_shares(shares,
+                                                               labels)
         # Coerce to numpy arrays: with plain Python lists the element-wise
         # comparisons below (indicator building, boundary detection) would
         # silently collapse to scalars.
@@ -2329,7 +2372,9 @@ class RockTypeVariable(_Variable):
         n_data = coordinates.n_data
 
         avg_vals = None
-        if measurements_a is not None:
+        if shares is not None:
+            avg_vals = shares
+        elif measurements_a is not None:
             vals_a = _np.zeros([n_data, n_cat])
             vals_b = vals_a.copy()
             for i, label in enumerate(labels):
@@ -2373,6 +2418,44 @@ class RockTypeVariable(_Variable):
                 self._Attribute, coordinates, measurements_b, labels)
             self.boundary = self._Attribute(
                 coordinates, measurements_a != measurements_b, dtype=bool)
+        if shares is not None:
+            self.fractional = True
+
+    @staticmethod
+    def _check_shares(shares, labels, n_data):
+        shares = _np.array(shares, dtype=float)
+        if shares.shape != (n_data, len(labels)):
+            raise ValueError(
+                "shares hold one row a location and one column a label: "
+                "%s, for %d locations and %d labels"
+                % (shares.shape, n_data, len(labels)))
+        logged = _np.all(_np.isfinite(shares), axis=1)
+        if _np.any(shares[logged] < 0.0) or not _np.allclose(
+                shares[logged].sum(axis=1), 1.0, atol=1e-9):
+            raise ValueError(
+                "each row of shares is a share of every category, none "
+                "negative and adding up to one; a row with a missing "
+                "share is missing whole")
+        shares[~logged] = _np.nan
+        return shares
+
+    @staticmethod
+    def _from_shares(shares, labels):
+        """A row's measurements: its largest category, and the other of two
+        at a half each (a contact), else the largest again; None where the
+        row is missing."""
+        labels = _np.asarray(labels, dtype=object)
+        logged = _np.all(_np.isfinite(shares), axis=1)
+        filled = _np.where(logged[:, None], shares, 0.0)
+        order = _np.argsort(-filled, axis=1, kind="stable")
+        first, second = order[:, 0], order[:, 1] if shares.shape[1] > 1 \
+            else order[:, 0]
+        rows = _np.arange(len(shares))
+        halves = _np.isclose(filled[rows, first], 0.5) \
+            & _np.isclose(filled[rows, second], 0.5)
+        a = _np.where(logged, labels[first], None)
+        b = _np.where(logged & halves, labels[second], a)
+        return a, b
 
     def get_measurements(self):
         # not allowing partial missing data
@@ -2451,6 +2534,7 @@ class RockTypeVariable(_Variable):
         return new_obj
 
     def update(self, idx, **kwargs):
+        self.realizations = "fields"
         self.entropy.values[idx] = kwargs["entropy"].numpy()
         self.uncertainty.values[idx] = kwargs["uncertainty"].numpy()
 
@@ -2463,20 +2547,21 @@ class RockTypeVariable(_Variable):
         indicators = _tf.unstack(kwargs["indicators"], axis=1)
         probability = _tf.unstack(kwargs["probability"], axis=1)
         simulations = _tf.unstack(kwargs["simulations"], axis=1)
-        # the share of each block this category holds, one column per label
+        # each category's proportion of the location in every realization,
+        # and the spread of the categories inside a support
+        proportion = _tf.unstack(kwargs["proportion"], axis=1)
+        dispersion = _tf.unstack(kwargs["dispersion"], axis=1)
         blank = [None] * len(self.labels)
-        proportions = _tf.unstack(kwargs["proportions"], axis=1) \
-            if "proportions" in kwargs.keys() else blank
         divided = _tf.unstack(kwargs["divided"], axis=1) \
             if "divided" in kwargs.keys() else blank
 
-        for lb, m, v, i, p, s, share, cut in zip(
-                self.labels, mean, variance, indicators,
-                probability, simulations, proportions, divided):
+        for lb, m, v, i, p, s, share, spread, cut in zip(
+                self.labels, mean, variance, indicators, probability,
+                simulations, proportion, dispersion, divided):
             values = {"mean": m, "variance": v, "indicator": i,
-                      "probability": p, "simulations": s}
-            if share is not None:
-                values["proportions"] = share
+                      "probability": p, "simulations": s,
+                      "proportion": share, "dispersion": spread}
+            if cut is not None:
                 values["divided"] = cut
             self.components[lb].update(idx, **values)
 

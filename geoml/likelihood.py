@@ -2943,9 +2943,128 @@ def _unexplained(var, explained_var, supported):
     return var / _tf.maximum(var + explained_var, 1e-300)
 
 
+def _label_rows(y):
+    """(first, second, contact) for a row of indicators `y`, `(n, k)`: the
+    category a row holds, the other side of a contact (the first category
+    again where the row is no contact) and whether it is one -- exactly two
+    categories at a half each. A row holding several categories in other
+    shares is neither, and is scored by its shares."""
+    first = _tf.argmax(y, axis=1)
+    held = _tf.reduce_sum(_tf.cast(y > 0.0, y.dtype), axis=1)
+    contact = (held == 2.0) & (_tf.abs(_tf.reduce_max(y, axis=1) - 0.5)
+                               < 1e-9)
+    size = _tf.shape(y)[1]
+    others = _tf.where(_tf.equal(_tf.range(size, dtype=_tf.int64)[None, :],
+                                 first[:, None]),
+                       _tf.constant(-1.0, y.dtype), y)
+    second = _tf.where(contact, _tf.argmax(others, axis=1), first)
+    return first, second, contact
+
+
+def _pick(values, index):
+    """`(n,)`: each row's entry of `values`, `(n, k)`, at its own index."""
+    return _tf.gather(values, index, axis=1, batch_dims=1)
+
+
 class _CategoricalLikelihood(_Likelihood):
+    """What every categorical likelihood shares.
+
+    Training scores the observed category's probability under the rule the
+    realizations are read by (`_category_log_probabilities`), the same
+    probability `predict` reports. A contact -- a row holding half of each
+    of two categories -- is scored as the probability that the location
+    lies within latent distance `tol` of both categories' regions
+    (`_contact_log_probabilities`), and a row holding several categories in
+    other shares by its shares, `sum_k y_k log p_k`. On a support each of
+    these is read off the support points' probabilities, weighted, as a
+    category's share of the support is.
+    """
+
     def __init__(self, size):
         super().__init__(size)
+
+    def _shifted(self, latent):
+        """`latent` moved by a trained bias, where the likelihood has one."""
+        return latent
+
+    def _fields(self, mu, sims):
+        """Each category's field in every realization, `(rows, categories,
+        n_sim)`, from the latent draws `sims` as the model gives them: what
+        `simulations` stores, positive where the realization puts the
+        category and zero along its contacts (`_category_draws`, by the
+        likelihood's own rule). `mu` is the latent mean the draws are about,
+        which a likelihood reading its latent on another scale needs."""
+        return self._category_draws(self._shifted(sims))
+
+    def _expectation_nodes(self):
+        """The fixed standard normal points the expectation of the fields is
+        taken over, every latent at once: drawn once, so `mean` does not
+        move with the realizations a prediction asks for."""
+        if getattr(self, "_mean_nodes", None) is None:
+            self._mean_nodes = _scipy_ndtri(_np.clip(
+                _rnd.sobol_engine(self.size, 3000).random(64),
+                1e-12, 1 - 1e-12))
+        return self._mean_nodes
+
+    def _category_mean(self, mu, var):
+        """(n, categories): the expectation of each category's field under
+        the latent moments, read off `_expectation_nodes` -- the mean of
+        what `simulations` holds, read off the moments rather than the
+        realizations."""
+        nodes = _tf.constant(self._expectation_nodes().T, mu.dtype)
+        f = mu[:, :, None] + _tf.sqrt(var + 1e-12)[:, :, None] \
+            * nodes[None, :, :]
+        return _tf.reduce_mean(self._fields(mu, f), axis=2)
+
+    def _category_log_probabilities(self, mu, var):
+        """(n, categories): each category's log-probability under the
+        rule the realizations are read by."""
+        raise NotImplementedError
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        """(n,): the log-probability of lying within latent distance `tol`
+        of both the region of category `a` and that of `b`, each row's own
+        pair."""
+        raise NotImplementedError
+
+    def _label_log_lik(self, mu, var, y, has_value, support=None):
+        mu = self._shifted(mu)
+        first, second, contact = _label_rows(y)
+        if support is not None:
+            # a contact is a place: a row of half of each of two categories
+            # on a support with extent -- a composite split at its middle --
+            # is read by its shares (0.12.4)
+            w = support.weights
+            used = _tf.cast(w > 0.0, w.dtype)[:, :, None]
+            centre = _tf.reduce_sum(support.offsets * w[:, :, None], axis=1,
+                                    keepdims=True)
+            spread = _tf.reduce_max(
+                _tf.reduce_sum(_tf.abs(support.offsets - centre) * used,
+                               axis=2) + support.extents * used[:, :, 0],
+                axis=1)
+            contact = contact & (spread <= 0.0)
+        log_prob = self._category_log_probabilities(mu, var)
+        if support is None:
+            band = self._contact_log_probabilities(mu, var, first, second)
+        else:
+            # the moments are at every support point, support-major: a
+            # row's probabilities are its points' weighted mean
+            w = support.weights
+            n, m = _tf.shape(w)[0], _tf.shape(w)[1]
+            log_w = _tf.math.log(w)
+            band = self._contact_log_probabilities(
+                mu, var, _tf.repeat(first, m), _tf.repeat(second, m))
+            band = _tf.reduce_logsumexp(_tf.reshape(band, [n, m]) + log_w,
+                                        axis=1)
+            log_prob = _tf.reduce_logsumexp(
+                _tf.reshape(log_prob, [n, m, -1]) + log_w[:, :, None],
+                axis=1)
+        shares = _tf.reduce_sum(
+            y * _tf.where(y > 0.0, log_prob, _tf.zeros_like(log_prob)),
+            axis=1)
+        row = _tf.where(contact, band, shares)
+        has_value = _tf.reduce_mean(has_value, axis=1)
+        return _tf.reduce_sum(row * has_value) * self.sharpness
 
     @staticmethod
     def entropy_and_indicators(probabilities, var, explained_var):
@@ -3009,30 +3128,49 @@ class _CategoricalLikelihood(_Likelihood):
 
         `ind_skew` is a category's log-odds against its best rival, so it is
         positive where that category wins and zero exactly where two are tied.
-        The contact is its zero level set, which is what makes the share of a
-        block on either side of zero the same question a grade asks of a
-        cut-off -- and `proportions` the share of the block each category
-        holds, which is worth having in its own right on a domained model.
+        The contact is its zero level set, which is what makes a block cut by
+        it the same question a grade asks of a cut-off (`divided`).
+
+        Each category's **proportion** of a location is read off the
+        realizations' fields (`draws`, `(rows, categories, n_sim)`): 1 where a
+        realization puts the category and 0 where not at a point, the share
+        of the support's points on a support -- the same draws the fields
+        are, so neighbouring blocks share their correlation. Its mean over
+        the realizations is `probability`'s, and the `dispersion` is the
+        spread of the categories inside the support, `p (1 - p)` averaged
+        over the realizations -- missing at a point, as a grade's is.
         """
         entropy, uncertainty, ind_skew, weights = self.entropy_and_indicators(
             prob, var, explained_var)
 
-        # `_proportions` counts what is at or *below* the cut-off, and a
-        # category holds the ground where its skew is above zero. There is no
-        # realization axis here -- the probabilities are already expectations
-        # -- so the dummy one makes `_divided` degenerate to the same test:
-        # do this block's sub-blocks disagree about who holds it.
+        # there is no realization axis here -- the probabilities are already
+        # expectations -- so the dummy one makes `_divided` ask whether this
+        # block's sub-blocks disagree about who holds it
         skew = ind_skew[:, :, None]
-        share = 1.0 - _proportions(skew, [0.0], n_splits=n_splits)[:, :, 0]
         divided = _divided(skew, [0.0], n_splits=n_splits,
                            realizations=draws)[:, :, 0]
 
+        held = _tf.one_hot(_tf.argmax(draws, axis=1), _tf.shape(draws)[1],
+                           axis=1, dtype=prob.dtype)
         return {"entropy": _aggregate(entropy, n_splits),
                 "uncertainty": _aggregate(uncertainty, n_splits),
                 "indicators": _aggregate(ind_skew, n_splits),
                 "weights": _aggregate(weights, n_splits),
-                "proportions": share,
-                "divided": divided}
+                "divided": divided,
+                "proportion": _aggregate(held, n_splits),
+                "dispersion": _tf.reduce_mean(
+                    _dispersion(held, n_splits=n_splits), axis=2)}
+
+
+# the piecewise Gauss-Legendre rule the largest-draw probabilities are
+# integrated by: intervals between every category's mean plus these many
+# standard deviations, eight nodes in each. One set of nodes serves every
+# category of a row. Gauss-Hermite over a category's own draw misses the
+# step another category's narrow CDF makes (errors past 0.01 measured at 64
+# nodes); this rule stayed within 4e-9 of adaptive integration on 300
+# random rows of two to six categories, spreads down to 0.02 (2026-12-20)
+_LARGEST_BREAKS = (-6.0, -2.0, 0.0, 2.0, 6.0)
+_LARGEST_NODES, _LARGEST_WEIGHTS = _np.polynomial.legendre.leggauss(8)
 
 
 class CategoricalGaussianIndicator(_CategoricalLikelihood):
@@ -3043,9 +3181,32 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
     leading to maximum entropy far from the data points -- or, with a
     trained bias per category, to the proportions the bias settles on.
     Is capable of dealing with boundary data.
+
+    A category holds a location where its latent draw is the largest, the
+    latents taken independent. The reported probabilities are this rule's,
+    so they are the shares of the realizations each category holds.
+    Training scores the observed category's probability, and a contact as
+    the probability that the two categories' draws are the two largest and
+    within `sqrt(2) * tol` of each other -- the location within latent
+    distance `tol` of both regions (`scoring="label"`); `scoring="columns"`
+    scores each category's indicator on its own, and reads no support.
+
+    A row may stand for a support -- an interval, a block -- and then
+    scores the log of its support points' probabilities averaged by their
+    weights; a contact is read as one only where its row is a point. A
+    prediction stores each category's field in every realization
+    (`simulations`: positive where the realization puts the category, zero
+    along its contacts), its share of each location in every realization
+    (`proportion`, whose mean is `probability`) and the spread of the
+    categories inside a block (`dispersion`).
     """
+
+    # a save made before label scoring scored each column on its own
+    _CHANGED_DEFAULTS = {"scoring": "columns"}
+
     def __init__(self, n_components: int, tol: float = 1e-3,
-                 sharpness: int = 1, bias: bool = False):
+                 sharpness: int = 1, bias: bool = False,
+                 scoring: str = "label"):
         """
         Initializer for CategoricalGaussianIndicator.
 
@@ -3063,8 +3224,25 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
             constant, so that where the latent values return to zero, away
             from the data, the categories take the proportions the bias
             gives them rather than equal ones.
+        scoring : {"label", "columns"}
+            What training scores: the observed category's probability
+            under the likelihood's rule, a contact read as a band of half
+            width `tol` about the two categories' boundary; or each
+            category's indicator on its own.
+
+        Raises
+        ------
+        ValueError
+            Where `scoring` is neither.
         """
+        if scoring not in ("label", "columns"):
+            raise ValueError(f"scoring is 'label' or 'columns', got "
+                             f"{scoring!r}")
         super().__init__(n_components)
+        self.scoring = scoring
+        # a support's points have no labels of their own: only a score that
+        # is a probability can be averaged over them
+        self._TAKES_SUPPORT = self._SUPPORT_MOMENTS = scoring == "label"
         self.tol = _tf.constant(tol, _tf.float64)
         self.sharpness = _tf.constant(sharpness, _tf.float64)
         if bias:
@@ -3086,7 +3264,58 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
         return latent + bias
 
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
-                **kwargs):
+                support=None, **kwargs):
+        if self.scoring == "columns":
+            return self._columns_log_lik(mu, var, y, has_value)
+        return self._label_log_lik(mu, var, y, has_value, support)
+
+    def _largest_terms(self, mu, var):
+        """The quadrature behind the largest-draw rule: the nodes' log
+        weights `(n, q)` and every category's log CDF and log density at
+        them, `(n, categories, q)`."""
+        sd = _tf.sqrt(var + 1e-6)
+        n = _tf.shape(mu)[0]
+        breaks = _tf.constant(_LARGEST_BREAKS, mu.dtype)
+        b = _tf.sort(_tf.reshape(
+            mu[:, :, None] + sd[:, :, None] * breaks[None, None, :],
+            [n, -1]), axis=1)
+        half = 0.5 * (b[:, 1:] - b[:, :-1])
+        middle = 0.5 * (b[:, 1:] + b[:, :-1])
+        t = middle[:, :, None] + half[:, :, None] \
+            * _tf.constant(_LARGEST_NODES, mu.dtype)[None, None, :]
+        # two categories at one mean and spread make an empty interval
+        log_w = _tf.math.log(_tf.maximum(half, 1e-300))[:, :, None] \
+            + _tf.constant(_np.log(_LARGEST_WEIGHTS), mu.dtype)[None, None, :]
+        t, log_w = _tf.reshape(t, [n, -1]), _tf.reshape(log_w, [n, -1])
+        z = (t[:, None, :] - mu[:, :, None]) / sd[:, :, None]
+        normal = _tfd.Normal(_tf.constant(0.0, mu.dtype),
+                             _tf.constant(1.0, mu.dtype))
+        log_pdf = normal.log_prob(z) - _tf.math.log(sd)[:, :, None]
+        return log_w, normal.log_cdf(z), log_pdf
+
+    def _category_log_probabilities(self, mu, var):
+        """log P(category k holds the largest draw) = log of the integral
+        of phi_k(t) prod_{j != k} Phi_j(t), by the piecewise rule."""
+        log_w, log_cdf, log_pdf = self._largest_terms(mu, var)
+        every = _tf.reduce_sum(log_cdf, axis=1, keepdims=True)
+        return _tf.reduce_logsumexp(
+            log_w[:, None, :] + every + log_pdf - log_cdf, axis=2)
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        """The two draws the two largest and within `sqrt(2) * tol` of each
+        other: 2 sqrt(2) tol times the integral of phi_a(t) phi_b(t)
+        prod_{j != a, b} Phi_j(t), to first order in `tol`."""
+        log_w, log_cdf, log_pdf = self._largest_terms(mu, var)
+        every = _tf.reduce_sum(log_cdf, axis=1)
+        own = log_pdf - log_cdf
+
+        def at(k):
+            return _tf.gather(own, k, axis=1, batch_dims=1)
+
+        return _tf.math.log(2.0 * _np.sqrt(2.0) * self.tol) \
+            + _tf.reduce_logsumexp(log_w + every + at(a) + at(b), axis=1)
+
+    def _columns_log_lik(self, mu, var, y, has_value):
         y = 2 * y - 1
         mu = self._shifted(mu)
 
@@ -3159,38 +3388,25 @@ class CategoricalGaussianIndicator(_CategoricalLikelihood):
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu, sims = self._shifted(mu), self._shifted(sims)
-        # n_cat = _tf.shape(mu)[1]
-        # n_data = _tf.shape(mu)[0]
+        # the realizations are stored as category fields since 0.12.4, a
+        # block's the mean of its points' fields (plan 2026-12-19, step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        mu = self._shifted(mu)
 
-        dist = _tfd.Normal(mu, _tf.sqrt(var))
-        log_prob_positive = dist.log_survival_function(self.tol)
-        log_prob_negative = dist.log_cdf(- self.tol)
-
-        # probability of being class i AND not being the others -- the whole
-        # row of negative log-probabilities, with category i's own swapped
-        # for its positive one
-        log_prob_final = (
-            _tf.reduce_sum(log_prob_negative, axis=1, keepdims=True)
-            - log_prob_negative + log_prob_positive)
-
-        # prob = _tf.nn.softmax(log_prob_positive, axis=1)
-        prob = _tf.nn.softmax(log_prob_final, axis=1)
+        # the probabilities of the rule the realizations are read by, which
+        # training scores too; normalized against the quadrature's rounding
+        prob = _tf.exp(self._category_log_probabilities(mu, var))
+        prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        explained_var = _aggregate(explained_var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": mu,
-                  "variance": var,
-                  "probability": prob,
-                  "simulations": sims}
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(var, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -3204,19 +3420,59 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
     priority to the intruding rock, and depositions by giving a low priority to the deposited layer, making it
     conform to the geometry of the rocks below it.
 
-    The priority is defined by the order of the labels in the data object, from lowest to highest.
+    The priority is defined by the order of the labels in the data object, from lowest to highest. A category holds
+    a location where its own draw is positive and every later category's negative; the first category holds the
+    ground where every later draw is negative, whatever its own draw. The reported probabilities are this rule's,
+    the latents taken independent, so they add up to one and are the shares of the realizations each category
+    holds. Training scores the observed category's probability, and a contact as the probability that the later
+    category's draw lies within `tol` of zero with the rule giving the ground to the two categories either side
+    (`scoring="label"`); `scoring="columns"` scores each category's indicator on its own, and reads no support.
 
-    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule normalized, through one latent fewer:
-    with its thresholds at zero it gives every category the ground this likelihood gives it wherever some later
-    category's draw is positive, and gives the first category the ground where every draw here is negative, which
-    this likelihood leaves to no category (a share 1/2^K of latent space at zero mean, K categories). Its
-    probabilities sum to one, where this likelihood scores each category's indicator separately. On the Thalanga
-    East section a chain of that kind, built from the complete contact graph, scored above this likelihood with
-    `bias=True` (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
+    A row may stand for a support -- an interval, a block -- and then scores the log of its support points'
+    probabilities averaged by their weights; a contact is read as one only where its row is a point. A prediction
+    stores each category's field in every realization (`simulations`: positive where the realization puts the
+    category, zero along its contacts), its share of each location in every realization (`proportion`, whose mean is
+    `probability`) and the spread of the categories inside a block (`dispersion`).
+
+    `CategoryMapIndicator(contacts.priority_map(labels))` is the same rule through one latent fewer: with its
+    thresholds at zero it gives every category the ground this likelihood gives it. On the Thalanga East section a
+    chain of that kind, built from the complete contact graph, scored above this likelihood with `bias=True`
+    (`docs/category-maps.md`, "Stage 5: Thalanga East"; one start, one fold assignment).
     """
 
-    def log_lik(self, mu, var, y, has_value, samples=None, *args,
-                **kwargs):
+    def _signs(self, mu, var):
+        sd = _tf.sqrt(var + 1e-6)
+        normal = _tfd.Normal(_tf.constant(0.0, mu.dtype),
+                             _tf.constant(1.0, mu.dtype))
+        return normal.log_cdf(-mu / sd), normal.log_cdf(mu / sd), sd
+
+    def _category_log_probabilities(self, mu, var):
+        """A category but the first: log P(z_k > 0) + sum_{j > k} log
+        P(z_j < 0); the first: sum_{j > 0} log P(z_j < 0). They add up to
+        one."""
+        log_neg, log_pos, _ = self._signs(mu, var)
+        later = _tf.math.cumsum(log_neg, axis=1, exclusive=True,
+                                reverse=True)
+        return _tf.concat([later[:, :1], log_pos[:, 1:] + later[:, 1:]],
+                          axis=1)
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        """The later category's draw within `tol` of zero, every draw after
+        it and between the two negative, and the earlier one's positive
+        unless it is the first."""
+        log_neg, log_pos, sd = self._signs(mu, var)
+        late, early = _tf.maximum(a, b), _tf.minimum(a, b)
+        index = _tf.range(_tf.shape(mu)[1], dtype=late.dtype)[None, :]
+        negative = (index > late[:, None]) | (
+            (index > early[:, None]) & (index < late[:, None]))
+        near = _log_interval(_pick(mu, late), _pick(sd, late), -self.tol,
+                             self.tol)
+        own = _tf.where(early > 0, _pick(log_pos, early),
+                        _tf.zeros_like(near))
+        return near + own + _tf.reduce_sum(
+            _tf.where(negative, log_neg, _tf.zeros_like(log_neg)), axis=1)
+
+    def _columns_log_lik(self, mu, var, y, has_value):
         y = 2 * y - 1
         mu = self._shifted(mu)
 
@@ -3323,89 +3579,38 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
         """As the base class's, by this likelihood's rule (`contour_rule`
         "priority"): a later category overrides an earlier one wherever its
         draw is positive, so a category holds the ground where its own draw
-        is positive and every later one's negative."""
+        is positive and every later one's negative, and the first category
+        holds the ground where every later draw is negative, whatever its
+        own."""
         draws = _tf.unstack(sims, axis=1)
         fields = [None] * len(draws)
         later = _tf.fill(_tf.shape(draws[0]), _tf.constant(_np.inf, sims.dtype))
-        for k in range(len(draws) - 1, -1, -1):
+        for k in range(len(draws) - 1, 0, -1):
             fields[k] = _tf.minimum(draws[k], later)
             later = _tf.minimum(later, -draws[k])
+        fields[0] = later if len(draws) > 1 else draws[0]
         return _tf.stack(fields, axis=1)
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu, sims = self._shifted(mu), self._shifted(sims)
-        # n_data = _tf.shape(mu)[0]
-        # mu = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64),
-        #     mu
-        # ], axis=1)
-        # var = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64) * 1e-6,
-        #     var
-        # ], axis=1)
+        # the realizations are stored as category fields since 0.12.4, a
+        # block's the mean of its points' fields (plan 2026-12-19, step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        mu = self._shifted(mu)
 
-        # dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-        # prob_pos = dist.survival_function(self.tol)
-        #
-        # # interference over previous classes
-        # mu_int = [mu[:, 0, None]]
-        # var_int = [var[:, 0, None]]
-        # for i in range(1, self.size):
-        #     dist_int = _tfd.Normal(
-        #         _tf.concat(mu_int, axis=1),
-        #         _tf.sqrt(_tf.concat(var_int, axis=1) + 1e-6))
-        #     prob_pos_int = dist_int.survival_function(self.tol)
-        #     for j in range(i):
-        #         w = 1.0 - 2 * prob_pos[:, i, None] * prob_pos_int[:, j, None]
-        #         mu_int[j] = mu_int[j] * w
-        #         var_int[j] = var_int[j] * w ** 2
-        #     mu_int.append(mu[:, i, None])
-        #     var_int.append(var[:, i, None])
-        # mu_int = _tf.concat(mu_int, axis=1)
-        # var_int = _tf.concat(var_int, axis=1)
-        #
-        # dist = _tfd.Normal(mu_int, _tf.sqrt(var_int + 1e-6))
-        # log_prob_positive = dist.log_survival_function(self.tol)
-        # log_prob_negative = dist.log_prob(- self.tol)
-
-        dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-        prob_neg = dist.cdf(0)
-        prob_pos = dist.survival_function(0)
-
-        prob_neg = _tf.unstack(prob_neg, axis=1)
-        prob_pos = _tf.unstack(prob_pos, axis=1)
-        for i in range(1, self.size):
-            for j in range(i):
-                prob_neg[j] = prob_neg[j] * prob_neg[i] + prob_pos[i]
-                prob_pos[j] = prob_pos[j] * prob_neg[i]
-        prob_neg = _tf.stack(prob_neg, axis=1)
-        prob_pos = _tf.stack(prob_pos, axis=1)
-        log_prob_negative = _tf.math.log(prob_neg + 1e-6)
-        log_prob_positive = _tf.math.log(prob_pos + 1e-6)
-
-        # probability of being class i AND not being the others -- the whole
-        # row of negative log-probabilities, with category i's own swapped
-        # for its positive one
-        log_prob_final = (
-            _tf.reduce_sum(log_prob_negative, axis=1, keepdims=True)
-            - log_prob_negative + log_prob_positive)
-
-        prob = _tf.nn.softmax(log_prob_final, axis=1)
+        # the probabilities of the rule the realizations are read by, which
+        # training scores too, and which add up to one exactly
+        prob = _tf.exp(self._category_log_probabilities(mu, var))
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": mu,
-                  "variance": var,
-                  "probability": prob,
-                  "simulations": sims}
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(var, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -3417,8 +3622,31 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
     By assuming conformable layers, it is possible to model multiple categories with a single latent variable. The
     thresholds that define the contacts are determined during training. It is useful to add a linear trend to the
     network's output.
+
+    The latent is read on its own scale: shifted by `(L - 1) / 2` and its spread widened `L` times for `L` levels,
+    and the realizations are drawn at that spread, so the reported probabilities are the shares of the realizations
+    each layer holds. Training scores the observed layer's probability, and a contact as the probability that the
+    latent lies within `tol` of the threshold between the two layers, as every categorical likelihood does.
+
+    A row may stand for a support -- an interval, a block -- and then
+    scores the log of its support points' probabilities averaged by their
+    weights; a contact is read as one only where its row is a point. A
+    prediction stores each layer's field in every realization
+    (`simulations`: positive where the realization puts the layer, zero
+    along its contacts), its share of each location in every realization
+    (`proportion`, whose mean is `probability`) and the spread of the
+    layers inside a block (`dispersion`).
     """
-    def __init__(self, levels: int, tol: float = 1e-6,
+
+    # one default `tol` for the family since 0.12.4
+    _CHANGED_DEFAULTS = {"tol": 1e-6}
+
+    # a row's score is a probability at each point, so a support reads it
+    # as the weighted mean of its points' (plan 2026-12-19, step 14)
+    _TAKES_SUPPORT = True
+    _SUPPORT_MOMENTS = True
+
+    def __init__(self, levels: int, tol: float = 1e-3,
                  sharpness: int = 1):
         """
         Initializer for OrderedGaussianIndicator.
@@ -3453,108 +3681,73 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
         ], axis=0)
         return thresholds
 
+    def _scaled(self, mu, var):
+        """The latent as the layers read it: its mean shifted by
+        `(L - 1) / 2` and its spread `L` times wider."""
+        return mu + (self.levels - 1) / 2, \
+            _tf.sqrt(var * self.levels ** 2 + 1e-6)
+
+    def _bounds(self):
+        return _tf.constant([0.0], _tf.float64) if self.levels == 1 \
+            else self.get_thresholds()[:self.levels]
+
+    def _category_log_probabilities(self, mu, var):
+        """Each layer's log-probability: the latent between the thresholds
+        either side of it."""
+        m, sd = self._scaled(mu, var)
+        m, sd = m[:, 0], sd[:, 0]
+        bounds = self._bounds()
+        columns = []
+        for k in range(self.levels + 1):
+            low = None if k == 0 else bounds[k - 1]
+            high = None if k == self.levels else bounds[k]
+            columns.append(_log_interval(m, sd, low, high))
+        return _tf.stack(columns, axis=1)
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        """The latent within `tol` of the threshold between the two layers;
+        two layers that do not meet share no threshold, and score half of
+        each side's log-probability."""
+        m, sd = self._scaled(mu, var)
+        m, sd = m[:, 0], sd[:, 0]
+        # a row that is no contact passes one layer twice, the last layer
+        # past the thresholds; its band is not read
+        t = _tf.gather(self._bounds(),
+                       _tf.minimum(_tf.minimum(a, b), self.levels - 1))
+        band = _log_interval(m, sd, t - self.tol, t + self.tol)
+        log_prob = self._category_log_probabilities(mu, var)
+        halves = 0.5 * (_pick(log_prob, a) + _pick(log_prob, b))
+        return _tf.where(_tf.abs(a - b) == 1, band, halves)
+
     def log_lik(self, mu, var, y, has_value,
-                samples=None, *args, **kwargs):
-        mu = mu + (self.levels - 1) / 2
-        var = var * self.levels**2
+                samples=None, *args, support=None, **kwargs):
+        # an implicit value is `k - 0.5` inside layer `k` and `i` on the
+        # contact between layers `i` and `i + 1`: read as the rows every
+        # categorical likelihood scores
+        y = y[:, 0]
+        contact = _tf.abs(y - _tf.round(y)) < 1e-9
+        first = _tf.cast(_tf.round(_tf.where(contact, y, y + 0.5)),
+                         _tf.int64)
+        first = _tf.clip_by_value(first, 0, self.levels)
+        second = _tf.clip_by_value(_tf.where(contact, first + 1, first),
+                                   0, self.levels)
+        rows = 0.5 * (_tf.one_hot(first, self.levels + 1, dtype=mu.dtype)
+                      + _tf.one_hot(second, self.levels + 1, dtype=mu.dtype))
+        has_value = _tf.tile(has_value, [1, self.levels + 1])
+        return self._label_log_lik(mu, var, rows, has_value, support)
 
-        dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-
-        log_density = _tf.zeros_like(mu)
-
-        if self.levels == 1:
-            prob_zero = _tf.math.log(
-                dist.cdf(self.tol) - dist.cdf(- self.tol) + 1e-6)
-            prob_neg = dist.log_cdf(- self.tol)
-            prob_pos = dist.log_survival_function(self.tol)
-
-            log_density = _tf.where(
-                _tf.less(y, - self.tol),
-                prob_neg,
-                _tf.where(
-                    _tf.greater(y, self.tol),
-                    prob_pos,
-                    prob_zero
-                )
-            )
-
-        else:
-            thresholds = self.get_thresholds()
-
-            for i in range(self.levels):
-                prob_zero = _tf.math.log(
-                    dist.cdf(thresholds[i] + self.tol)
-                    - dist.cdf(thresholds[i] - self.tol) + 1e-6)
-
-                if i == 0:
-                    prob_neg = dist.log_cdf(- self.tol)
-                    prob_pos = _tf.math.log(
-                        dist.survival_function(thresholds[i] + self.tol)
-                        - dist.survival_function(thresholds[i + 1] - self.tol)
-                        + 1e-6
-                    )
-                elif i == self.levels - 1:
-                    prob_neg = _tf.math.log(
-                        dist.cdf(thresholds[i] - self.tol)
-                        - dist.cdf(thresholds[i - 1] + self.tol)
-                        + 1e-6
-                    )
-                    prob_pos = dist.log_survival_function(
-                        thresholds[i] + self.tol)
-                else:
-                    prob_neg = _tf.math.log(
-                        dist.cdf(thresholds[i] - self.tol)
-                        - dist.cdf(thresholds[i - 1] + self.tol)
-                        + 1e-6
-                    )
-                    prob_pos = _tf.math.log(
-                        dist.survival_function(thresholds[i] + self.tol)
-                        - dist.survival_function(thresholds[i + 1] - self.tol)
-                        + 1e-6
-                    )
-
-                log_density = _tf.where(
-                    _tf.logical_and(
-                        _tf.less(y, i - self.tol),
-                        _tf.greater(y, i - 1 + self.tol)
-                    ),
-                    prob_neg,
-                    _tf.where(
-                        _tf.logical_and(
-                            _tf.greater(y, i + self.tol),
-                            _tf.less(y, i + 1 - self.tol)
-                        ),
-                        prob_pos,
-                        _tf.where(
-                            _tf.logical_and(
-                                _tf.greater(y, i - self.tol),
-                                _tf.less(y, i + self.tol)
-                            ),
-                            prob_zero,
-                            log_density
-                        )
-                    )
-                )
-
-        # log_density_2 = _tf.math.log(- _tf.math.expm1(log_density))
-        # log_density = log_density - log_density_2 #* 1e-2
-
-        has_value = _tf.reduce_mean(has_value, axis=1, keepdims=True)
-
-        # weights = 2 - _tf.math.exp(log_density)
-        # weights = weights / _tf.reduce_sum(weights * has_value) \
-        #           * _tf.reduce_sum(has_value)
-
-        log_density = _tf.reduce_sum(log_density * has_value) # * weights)
-
-        return log_density * self.sharpness
+    def _fields(self, mu, sims):
+        """The layers' fields, the realizations read on the scale the
+        probabilities use."""
+        return self._category_draws(
+            mu[:, :, None] + (self.levels - 1) / 2
+            + self.levels * (sims - mu[:, :, None]))
 
     def _category_draws(self, sims):
         """Each category's field in every realization: the one latent draw
         against the thresholds either side of the category's interval --
         positive inside it, zero on its two boundaries."""
-        bounds = _tf.constant([0.0], sims.dtype) if self.levels == 1 \
-            else self.get_thresholds()[:self.levels]
+        bounds = _tf.cast(self._bounds(), sims.dtype)
         infinite = _tf.constant([_np.inf], sims.dtype)
         lower = _tf.concat([-infinite, bounds], axis=0)[None, :, None]
         upper = _tf.concat([bounds, infinite], axis=0)[None, :, None]
@@ -3562,43 +3755,25 @@ class OrderedGaussianIndicator(_CategoricalLikelihood):
 
     def predict(self, mu, var, sims, explained_var, n_splits=None, *args,
                 supported=False, **kwargs):
-        mu = mu + (self.levels - 1) / 2
-        # var = var * self.levels ** 2
-        # explained_var = explained_var * self.levels ** 2
-        sims = sims + (self.levels - 1) / 2
-
-        dist = _tfd.Normal(mu, _tf.sqrt(var * self.levels ** 2 + 1e-6))
-
-        if self.levels == 1:
-            prob = [dist.cdf(0), dist.survival_function(0)]
-        else:
-            thresholds = self.get_thresholds()
-
-            prob = [dist.cdf(0)]
-            for i in range(self.levels - 1):
-                prob.append(dist.cdf(thresholds[i + 1])
-                            - dist.cdf(thresholds[i]))
-            prob.append(dist.survival_function(self.levels - 1))
-        prob = _tf.concat(prob, axis=1)
+        # the realizations are stored as the layers' fields since 0.12.4,
+        # drawn at the spread the probabilities read (plan 2026-12-19,
+        # step 15)
+        draws = self._fields(mu, sims)
+        mean = self._category_mean(mu, var)
+        prob = _tf.exp(self._category_log_probabilities(mu, var))
+        prob = prob / _tf.reduce_sum(prob, axis=1, keepdims=True)
 
         indicators = self._resolve(
             prob, _unexplained(var, explained_var, supported), explained_var,
-            n_splits, self._category_draws(sims))
+            n_splits, draws)
 
-        prob = _aggregate(prob, n_splits)
-
-        # if self.levels > 1:
-        #     mu = mu - thresholds[None, :]
-        #     sims = sims - thresholds[None, :, None]
-
-        mu = _aggregate(mu, n_splits)
-        var = _aggregate(var, n_splits)
-        sims = _aggregate(sims, n_splits)
-
-        output = {"mean": _tf.tile(mu, [1, self.levels + 1]),
-                  "variance": _tf.tile(var, [1, self.levels + 1]),
-                  "simulations": _tf.tile(sims, [1, self.levels + 1, 1]),
-                  "probability": prob}
+        # the one latent decides every layer, at the spread its
+        # probabilities read
+        variance = _tf.tile(var * self.levels ** 2, [1, self.levels + 1])
+        output = {"mean": _aggregate(mean, n_splits),
+                  "variance": _aggregate(variance, n_splits),
+                  "probability": _aggregate(prob, n_splits),
+                  "simulations": _aggregate(draws, n_splits)}
         output.update(indicators)
         return output
 
@@ -3736,14 +3911,29 @@ class CategoryMapIndicator(_CategoricalLikelihood):
     A category's probability is the product of its groups' probabilities
     along its path through the map, summed over its repetitions.
 
-    The variable may be a rock type or a `MassFractionVariable` whose parts
-    are the categories, as `DrillholeData.as_point_data(classes=...)`
-    builds it. A row of fractions scores ``sum_k y_k log p_k``: one class
-    whole is a rock type's measurement, and a contact holding half of each
-    of its two classes is a rock type's contact. On a support -- an
-    interval, a block -- ``p_k`` is the category's probability averaged
-    over the support's points, which is the expected share of the support
-    in the category. The map's guarantee is about points: no realization
+    The variable is a rock type, which may hold each class's share of each
+    row as `DrillholeData.as_point_data(classes=...)` builds it, or a
+    `MassFractionVariable` whose parts are the categories (the route
+    `classes_as="mass_fraction"` keeps). A row of shares scores
+    ``sum_k y_k log p_k``, and one class whole is a rock type's
+    measurement. A contact -- half of each of
+    two classes -- is scored as the probability that the location lies
+    within latent distance `tol` of both categories' regions, as every
+    categorical likelihood reads one: on a map of threshold branches,
+    which every map the builder writes is, that probability is exact (over
+    the pairs of the two categories' leaves that part at touching groups,
+    the band about the threshold where they part times the probability of
+    the paths); where two categories part at a simplex branch, or the map
+    does not let them touch, the contact is scored as half of each side's
+    log-probability, and the model warns of the second when it is built.
+    On a support -- an interval, a block -- ``p_k`` is the category's
+    probability averaged over the support's points, which is the expected
+    share of the support in the category, and a contact is read as one
+    only where its row is a point. A prediction into a rock type stores each
+    category's field in every realization (`simulations`), its share of each
+    location in every realization (`proportion`, whose mean is
+    `probability`) and the spread of the categories inside a block
+    (`dispersion`). The map's guarantee is about points: no realization
     puts in contact two categories the graph keeps apart, while a long
     support may hold categories that never touch.
 
@@ -3771,6 +3961,9 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         rather than equally. The category's total stays its share whatever
         the weights; repetitions under a simplex branch are always shared
         equally.
+    tol : float or None
+        The half width, in latent units, of the band a contact is read as.
+        None reads every contact as half of each side's log-probability.
 
     Notes
     -----
@@ -3799,13 +3992,17 @@ class CategoryMapIndicator(_CategoricalLikelihood):
 
     # equal shares by default since 0.12.3; a save made before then set the
     # thresholds from the data's proportions
-    _CHANGED_DEFAULTS = {"shares": "data", "train_split": False}
+    # and a contact read as a band since 0.12.4
+    _CHANGED_DEFAULTS = {"shares": "data", "train_split": False,
+                         "tol": None}
 
     def __init__(self, category_map: dict, sharpness: int = 1,
                  anchor_strength: float = 1000.0, n_draws: int = 64,
                  n_far: int = 4096, shares: str = "equal",
-                 train_split: bool = True):
+                 train_split: bool = True, tol: "float | None" = 1e-3):
         import geoml.data.contacts as _contacts
+
+        self.tol = None if tol is None else float(tol)
 
         if shares not in ("equal", "data"):
             raise ValueError(f"shares is 'equal' or 'data', got {shares!r}")
@@ -3958,10 +4155,32 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         labels = [str(label) for label in variable.labels]
         _contacts.check_map(self.category_map, labels)
         self.labels = labels
+        if self.tol is not None:
+            self._warn_contacts_apart(variable)
         # a mass fraction takes its prediction as shares (`predict`)
         import geoml.data.variables as _variables
         self._fractions = isinstance(variable,
                                      _variables.MassFractionVariable)
+
+    def _warn_contacts_apart(self, variable):
+        """Says which contacts the data log between categories the map keeps
+        apart: they have no band, and are scored as half of each side."""
+        if not hasattr(variable, "get_measurements"):
+            return
+        y, has_value = (_np.asarray(v, float)
+                        for v in variable.get_measurements()[:2])
+        y = y[_np.all(has_value > 0, axis=1)]
+        halves = _np.isclose(y, 0.5) & (_np.sum(y > 0, axis=1) == 2)[:, None]
+        logged = {tuple(sorted(self.labels[k] for k in _np.nonzero(row)[0]))
+                  for row in halves if row.sum() == 2}
+        apart = sorted(logged & set(map(tuple, map(sorted, self._apart()))))
+        if apart:
+            _warnings.warn(
+                "the data log contacts the category map keeps apart (%s): "
+                "they are scored as half of each side's log-probability, as "
+                "no band joins the two regions; build the map from a contact "
+                "graph that holds them to read them as contacts"
+                % ", ".join("%s-%s" % pair for pair in apart))
 
     def latent_labels(self) -> "list[str]":
         """One name per latent column: its branch, and the latent's number
@@ -4169,8 +4388,83 @@ class CategoryMapIndicator(_CategoricalLikelihood):
             else _tf.reduce_logsumexp(_tf.stack(terms, axis=1), axis=1)
             for terms in per_category], axis=1)
 
+    def _band_terms(self, a, b):
+        """How the band between categories `a` and `b` is made, or None
+        where it is read as half of each side: one term per pair of their
+        leaves that part at touching groups of a threshold branch -- the
+        branch, the threshold between the two groups, and every (branch,
+        group) the two paths cross besides. None where no pair of leaves
+        touches (the map keeps the two apart) or a pair parts at a simplex
+        branch, whose band has no closed form."""
+        import itertools as _itertools
+
+        terms = []
+        leaves_a = [path for label, path in self._leaves if label == a]
+        leaves_b = [path for label, path in self._leaves if label == b]
+        for pa, pb in _itertools.product(leaves_a, leaves_b):
+            i = next(i for i, (x, y) in enumerate(zip(pa, pb)) if x != y)
+            (branch, ga), (_, gb) = pa[i], pb[i]
+            info = self._branches[branch]
+            if info["kind"] == "simplex":
+                if info["adjacency"][ga, gb]:
+                    return None
+                continue
+            if abs(ga - gb) != 1:
+                continue
+            terms.append((branch, min(ga, gb), pa[:i] + pa[i + 1:]
+                          + pb[i + 1:]))
+        return terms or None
+
+    def _apart(self):
+        """The pairs of categories the map does not let touch."""
+        out = []
+        for i, a in enumerate(self.labels):
+            for b in self.labels[i + 1:]:
+                pairs = [(pa, pb) for la, pa in self._leaves if la == a
+                         for lb, pb in self._leaves if lb == b]
+                touch = False
+                for pa, pb in pairs:
+                    k = next(k for k, (x, y) in enumerate(zip(pa, pb))
+                             if x != y)
+                    (branch, ga), (_, gb) = pa[k], pb[k]
+                    info = self._branches[branch]
+                    touch |= bool(info["adjacency"][ga, gb]) \
+                        if info["kind"] == "simplex" else abs(ga - gb) == 1
+                if not touch:
+                    out.append((a, b))
+        return out
+
+    def _contact_log_probabilities(self, mu, var, a, b):
+        log_prob = self._category_log_probabilities(mu, var)
+        factors = [self._branch_log_probabilities(number, mu, var)
+                   for number in range(len(self._branches))]
+        size = len(self.labels)
+        table = []
+        for i, first in enumerate(self.labels):
+            for j, second in enumerate(self.labels):
+                terms = None if i == j else self._band_terms(first, second)
+                if terms is None:
+                    table.append(0.5 * (log_prob[:, i] + log_prob[:, j]))
+                    continue
+                out = []
+                for branch, edge, path in terms:
+                    column = self._branches[branch]["start"]
+                    t = self._thresholds(branch)[edge]
+                    band = _log_interval(mu[:, column],
+                                         _tf.sqrt(var[:, column] + 1e-12),
+                                         t - self.tol, t + self.tol)
+                    out.append(_tf.add_n(
+                        [band] + [factors[k][:, g] for k, g in path]))
+                table.append(out[0] if len(out) == 1 else
+                             _tf.reduce_logsumexp(_tf.stack(out, axis=1),
+                                                  axis=1))
+        table = _tf.stack(table, axis=1)
+        return _pick(table, a * size + b)
+
     def log_lik(self, mu, var, y, has_value, samples=None, *args,
                 support=None, **kwargs):
+        if self.tol is not None:
+            return self._label_log_lik(mu, var, y, has_value, support)
         log_prob = self._category_log_probabilities(mu, var)
         if support is not None:
             # the moments are at every support point, support-major: each
@@ -4232,17 +4526,6 @@ class CategoryMapIndicator(_CategoricalLikelihood):
             per_category[index[label]].append(leaf)
         return _tf.stack([_tf.reduce_max(_tf.stack(terms, axis=0), axis=0)
                           for terms in per_category], axis=1)
-
-    def _category_mean(self, mu, var):
-        """(n, categories): the expectation of each category's field
-        (`_category_draws`) under the latent moments, by the fixed Sobol
-        points `_mean_nodes` -- the mean of what `simulations` holds, as
-        the other categorical likelihoods' `mean` is the mean of theirs,
-        but read off the moments rather than the realizations."""
-        nodes = _tf.constant(self._mean_nodes.T, mu.dtype)    # [size, k]
-        f = mu[:, :, None] + _tf.sqrt(var + 1e-12)[:, :, None] \
-            * nodes[None, :, :]
-        return _tf.reduce_mean(self._category_draws(f), axis=2)
 
     def _category_variance(self, var):
         """(n, categories): each category's latent variance, the mean of
@@ -4741,15 +5024,21 @@ Bernoulli._catalogue = dict(
     Bernoulli._catalogue,
     params={"shift": {"constraints": {"min": -5, "max": 5}}})
 # `contour_rule` is how a realization of the variable picks its category,
-# which is what `MeshSet(rule=)` must be told: the container does not
-# record the likelihood that fitted it
-for _likelihood, _rule in ((CategoricalGaussianIndicator, "largest"),
-                           (HierarchicalGaussianIndicator, "priority")):
+# which is what `MeshSet(rule=)` is told: since 0.12.4 every categorical
+# likelihood stores its realizations as category fields, its own rule
+# already applied, so the largest field reads them all (a store written
+# before holds latents, and was read by "priority" for the hierarchical
+# indicator)
+for _likelihood in (CategoricalGaussianIndicator,
+                    HierarchicalGaussianIndicator):
     _likelihood._catalogue = {
         "category": "likelihood",
         "size": {"rule": "from_variable", "property": "n_classes"},
-        "accepts": ["rock_type", "categorical"], "contour_rule": _rule,
-        "params": {"n_components": _CLASSES}}
+        "accepts": ["rock_type", "categorical"], "contour_rule": "largest",
+        "params": {"n_components": _CLASSES,
+                   "tol": {"constraints": {"exclusive_min": 0}},
+                   "scoring": {"type": "enum", "constraints": {
+                       "choices": ["label", "columns"]}}}}
 # experimental until its training gates pass (docs/category-maps.md); a
 # realization takes the category whose leaf margin is largest, so the mesh
 # sets' "largest" rule reads it
@@ -4767,11 +5056,13 @@ CategoryMapIndicator._catalogue = {
                "n_far": {"type": "int", "constraints": {"min": 1}},
                "shares": {"type": "enum",
                           "constraints": {"choices": ["equal", "data"]}},
-               "train_split": {"type": "bool"}}}
+               "train_split": {"type": "bool"},
+               "tol": {"constraints": {"exclusive_min": 0}}}}
 OrderedGaussianIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},
-    "accepts": ["ordered_rock_type"],
-    "params": {"levels": {"constraints": {"min": 1}}}}
+    "accepts": ["ordered_rock_type"], "contour_rule": "largest",
+    "params": {"levels": {"constraints": {"min": 1}},
+               "tol": {"constraints": {"exclusive_min": 0}}}}
 # built by the model itself for directional data, never by hand
 GradientIndicator._catalogue = {
     "category": "likelihood", "size": {"rule": "const", "value": 1},

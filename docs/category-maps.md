@@ -161,8 +161,8 @@ rejected: it ties every save to a builder no one may improve.
   youngest group comes last. On a complete graph the result is
   `priority_map(order)`, the chain `((A | B) | C) | D` that is
   `HierarchicalGaussianIndicator`'s rule with K - 1 latents (cut at zero,
-  the same ground wherever a later draw is positive, the first category
-  taking the ground that likelihood leaves to none). The order never buys
+  the same ground, the first category taking whatever no later one
+  claims). The order never buys
   a nesting at the price of a repeat: a vein V inside layer A of a stack
   A-B-C has the contacts of the line `C | B | A | V`, which the builder
   takes over `(A | V) | A | B | C` (a repeat and a second latent), the
@@ -499,6 +499,119 @@ side, and the samples alone place it nearly as well. The contact rows are
 kept -- they cost nothing and are the log's own statement -- and what they
 are worth is untested where samples are sparse against the contacts, or
 the holes are not logged end to end.
+
+## A contact read as a band (research, 2026-12-20)
+
+The categorical likelihoods are to read a contact the same way (plan
+`docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`, Part D, step 11):
+as the probability that the location lies within latent distance `tol` of
+both categories' regions. On the synthetic section that reading -- a *band*
+-- gave the two Gaussian indicators about half the forbidden contacts and,
+for the largest-draw rule, a third of the calibration error that reading a
+contact as half of each side's log-probability gave them, which is how this
+likelihood reads one today. The question was how this likelihood can read it
+as a band. `docs/benchmarks/map_contact_band.py` holds every number below.
+
+**A map of threshold branches has the band in closed form**, and every map
+the builder writes is one (box rules since 0.12.3). Each branch reads a
+latent of its own, so the latents are independent and a category's region is
+a union of boxes, one per leaf. Two leaves of a and b part at one branch, in
+groups g_a and g_b; the regions meet there only if the groups touch (|g_a -
+g_b| = 1), along the threshold t between them. The band is then the product
+of
+
+- the shared prefix's probability (every branch both paths cross before they
+  part),
+- the band about t on the parting branch's latent,
+  Phi((t + tol - m)/s) - Phi((t - tol - m)/s), and
+- each leaf's remaining path, its intervals below the parting branch,
+
+summed over every pair of leaves of a and b (a repeated category has
+several). Against Monte Carlo of the geometric definition (within `tol` of
+both regions, by the distance to each leaf's box) on six maps -- the section's
+`A | B | (C | D)`, a priority chain of four and four random five-category
+graphs, two with a repeated category -- the formula agrees to 4-9 standard
+errors at tol 0.02 with 2 million draws, the Monte Carlo always the larger:
+the geometric definition also counts the corners beside a threshold, where a
+point lies within `tol` of a box it is outside of on another latent. That
+share shrinks with `tol` (pooled over each map's contacts and rows: the
+priority chain +3.1% at 0.04, +1.9% at 0.02, +0.7% at 0.01; the section's map
++1.7%, +1.2%, +0.2%), so the formula is exact in the limit, and by that trend
+about a tenth of a percent off at the default 0.001. Its cost is one difference of normal CDFs
+per pair of touching leaves, beside the interval probabilities the
+likelihood computes already. The same formula is the ordered indicator's
+contact (|z - t| < tol) and the priority rule's (the later category's latent
+within `tol` of zero), so the three agree; the largest-draw rule's band in
+the same terms is |z_a - z_b| < sqrt(2) tol (the distance to the plane z_a =
+z_b), where the benchmark that chose the band used 2 tol -- a constant in the
+log-likelihood for small `tol`, which moves no gradient but shifts the bound.
+
+**A simplex branch has no closed form**, and is written only by hand (and
+held by saves made before 0.12.3). Two estimates were tried on a branch of
+four groups and two latents, against Monte Carlo of the band about each
+draw's linearized boundary (the units are piecewise linear in the latents):
+
+- The soft rule's logistic kernel over the branch's fixed draws, converted
+  from the units to latent distance by the gradient of the units' difference:
+  biased low by 7-18% at the soft rule's starting sharpness of 10, and
+  unstable at 30 and 100 (errors past +-100%) even with 1024 draws. Rejected.
+- Line integration (the co-area formula): along lines parallel to each
+  latent axis, the other latents at fixed Sobol points, find where the units'
+  difference changes sign on a grid, keep the crossings where the two groups
+  are the top two *at the crossing* (a third group can sit just under them,
+  on top at a coarse cell's end -- requiring it at both ends lost 30-98% of
+  the band), and add the axis density there times |grad D| / |dD/dtau|.
+  Correct in the limit (against a direct geometric Monte Carlo, 0.00304
+  against 0.00305 at 256 lines and 1025 grid points), but its error falls
+  slowly with the work: median +1%, worst -2.5% at 256 lines and 257 points
+  (131 584 evaluations of the units a row), +5% / +10% at 64 and 129 (16 512),
+  -22% / -40% at 16 and 33 (1 056). Weighting each axis's crossings by the
+  squared cosine of their angle did not help. The likelihood's own
+  probability reads 64 draws a row, so a band this accurate would cost
+  hundreds of times that.
+
+**What follows.** Built in 0.12.4 (`CategoryMapIndicator(tol=)`, the
+`_contact_log_probabilities` of each categorical likelihood). A threshold
+tree gets the closed form. A contact whose
+leaves part at a simplex branch keeps the half-and-half reading -- a
+difference the model forces, written in the class's docstring (design rule
+2) -- until a cheaper estimate exists or simplex branches are retired, which
+nothing the builder writes would miss. A contact between categories the map
+does not let touch has no band at all (probability zero): a map built from the
+data's own graph holds every contact the data log at `min_count=1`, but a
+hand-written map or a higher `min_count` can leave one out, and such a row is
+scored half-and-half too, with a warning when the model is built, rather
+than at minus infinity. A map saved before 0.12.4 opens with `tol=None`,
+every contact read as half of each side, as it was trained.
+
+**Only at a point (0.12.4).** A row holding half of each of two classes
+is a contact only where it is a point. On a support -- a composite split
+at its middle, or a contact given a `contact_length` -- the boundary lies
+somewhere inside, and the band averaged over the support's points would
+ask the model to put it at one of them; such a row scores its shares,
+`0.5 log p_a + 0.5 log p_b` of the support's mean probabilities, as every
+row of shares does. The map read them as bands for the few days between
+the band and this rule.
+
+## One categorical variable (0.12.4)
+
+The mass-fraction route above stays as `classes_as="mass_fraction"`,
+deprecated. `as_point_data(classes=...)` now writes a rock type holding
+each class's share of each row (`add_rock_type_variable(shares=)`, marked
+`fractional`), which every categorical likelihood trains on -- the shares
+scored as above -- and the contact graph reads as it read the mass
+fraction. A prediction into it gives, per category, the field in every
+realization (`simulations`), the category's **proportion** of each
+location in every realization (`proportion`: the share of the support's
+points it holds, read off the same draws as the fields, so neighbouring
+blocks are correlated as the field is) and the spread of the categories
+inside a block (`dispersion`, `p (1 - p)` averaged over the realizations).
+The proportion's mean over the realizations is `probability`, which is
+what the mass fraction's prediction was. The map's fractions mode,
+`_shares` and `set_dominance` serve the deprecated route and the stores
+written by it, and go with it; a category's block is refined where its
+contact runs through it (`divided`). Plan:
+`docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`, steps 11-17.
 
 ## Left out
 

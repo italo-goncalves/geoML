@@ -1,3 +1,141 @@
+## version 0.12.4
+* **`HierarchicalGaussianIndicator` gives every location a category.**
+Where every draw was negative its rule put the ground in no category: an
+eighth of latent space at zero mean with three categories, the hole a
+priority mesh set left in its bodies. The first (lowest-priority) category
+now holds the ground where every later draw is negative, whatever its own
+draw, as `priority_map`'s chain does. The reported probabilities are the
+rule's own, `P(z_k > 0) * prod_{j > k} P(z_j < 0)` and the product alone
+for the first category, which add up to one and are the realizations'
+shares; before, a softmax over a product taking the categories as
+independent reported 0.957 for a category its realizations held 0.822 of
+the time. `MeshSet(rule="priority")` reads draws the same way. A saved model's
+parameters are unchanged, but its probabilities, entropy and contours
+change. The lowest category was chosen over the
+largest draw among the negative ones, which on simulated fields left an
+intrusion pockets cut off from its own body (0.7% of the map on average, up
+to 2.2%) and grew it by a quarter; a handicap per priority level, fixed or
+integrated over a prior, came between the two.
+* **The categorical likelihoods train on the observed category's
+probability, and read a contact as a band.** `CategoricalGaussianIndicator`
+and `HierarchicalGaussianIndicator` scored each category's indicator column
+on its own, which summed over the categories is not a probability (0.49 to
+0.97 of one, measured); they now score the log of the probability their
+rule gives the observed category, the same probability `predict` reports,
+as `CategoryMapIndicator` and `OrderedGaussianIndicator` already did. A
+contact -- a row holding half of each of two categories -- is scored as the
+probability that the location lies within latent distance `tol` of both
+categories' regions: the two largest draws within `sqrt(2) * tol` of each
+other, the later category's draw within `tol` of zero under the priority
+rule, and on a category map of threshold branches -- every map the builder
+writes -- the band about the threshold where the two categories' leaves
+part, times the probability of the paths, in closed form. A contact whose
+leaves part at a simplex branch, or that the map keeps apart, is still read
+as half of each side, the second with a warning when the model is built
+(`docs/category-maps.md`, "A contact read as a band"). Held out, on a
+synthetic section at five fields and on Jura's validation set, scoring the
+label halved the calibration error, raised the log score by 0.014 (largest
+draw) and 0.080 (priority) over the section's fields, and on Jura raised
+the accuracy from 0.61 to 0.67 and 0.60 to 0.63; reading a contact as half
+of each side instead scored a little better on the log score and doubled
+the forbidden contacts in the realizations
+(`docs/benchmarks/label_scored_indicators.py`). Training the largest-draw
+rule costs about half again as much. `scoring="columns"` keeps the old
+training, and a model saved before opens with it; a category map saved
+before opens with `tol=None`, contacts read as halves.
+* **One categorical variable carries a category's volume.** A block's
+share of each category, realization by realization, was only to be had by
+reading the log a second time as a mass fraction
+(`as_point_data(classes=...)`) and modelling it with the category map in
+its fractions mode, beside the rock type that gave the contours. Every
+categorical likelihood now writes, per category, its **`proportion`** of
+each location in every realization -- 1 or 0 at a point, the share of the
+support's points on a block, read off the same draws as the fields so
+neighbouring blocks stay correlated -- whose mean is `probability`, and
+the spread of the categories inside a block (`dispersion`, `p (1 - p)`
+averaged over the realizations, missing at a point as a grade's is). The
+count of sub-blocks where a category was the most probable
+(`proportions[0]`) is gone; a store written before loads without it.
+Refinement keeps one rule for a category, its contact running through the
+block (`divided`).
+* **A log's classes are a rock type holding their shares.**
+`as_point_data(classes={name: column})` writes a rock-type variable whose
+indicators are each class's share of each row
+(`add_rock_type_variable(shares=)`, the variable marked `fractional`), so
+any categorical likelihood trains on intervals and composites, a contact
+graph reads it as it read the mass fraction, and the swath and proportions
+figures count a composite's classes by their shares.
+`classes_as="mass_fraction"` keeps the old variable, deprecated. A row
+holding half of each of two classes is read as a contact's band only at a
+point; on a support -- a composite split at its middle, a contact given a
+`contact_length` -- it scores its shares, which also corrects the category
+map, which read such rows as bands since the band was introduced.
+* **Every categorical likelihood stores its realizations as category
+fields.** A category's `simulations` held the latent draws for the two
+indicators, one latent copied to every layer for `OrderedGaussianIndicator`
+and the category's field for `CategoryMapIndicator`, so a mesh set had to
+be told each likelihood's rule, an ordered model could not be contoured at
+all (every layer tied everywhere), and a block was read two ways: the rule
+applied to its averaged latents by the indicators, which named the category
+most of its sub-blocks hold in nine blocks of ten, and the mean of its
+sub-blocks' fields by the map. Now every one stores each category's field
+under its own rule -- positive where the realization puts the category,
+zero along its contacts, a block's the mean of its points' fields --
+`indicator_mean` is that field's expectation (`field` in the catalogue,
+where `simulations` were called latents even for the map), and every
+likelihood declares `contour_rule="largest"`. The variable records it
+(`realizations: "fields"`), and a mesh set reads such a store by the
+largest field whatever `rule=` says; a store written before keeps its
+latents and its rule, and a prediction of some of its locations is refused
+rather than mixing the two. The latents themselves are
+`VGPNetwork.predict_node`'s.
+* **`OrderedGaussianIndicator`'s realizations agree with its
+probabilities.** It reads its latent with the spread widened by the number
+of levels, in training and in the probabilities, but drew the realizations
+at the plain spread: with three levels it reported (0.27, 0.17, 0.19, 0.37)
+where its realizations held (0.03, 0.30, 0.50, 0.16). The realizations are
+drawn at the probabilities' spread now, and its `variance` is that
+spread's. It also scores through the route every categorical likelihood
+shares, its intervals exact rather than drawn in by `tol` at each end, and
+its `tol` defaults to 1e-3 as theirs does; a model saved before keeps 1e-6.
+* **Every categorical likelihood reads a support.** A row standing for an
+interval or a block was refused by the indicators, whose per-column score
+is no probability a support's points could share; now that they score the
+observed category's probability, a row scores the log of its points'
+probabilities averaged by their weights, and a contact the log of its
+points' bands averaged, as `CategoryMapIndicator` already did.
+`OrderedGaussianIndicator` averages its row score the same way. Trained on
+segments, each of the four predicts a block's probabilities within 0.005 of
+the mean of its sub-blocks' predicted as points. An indicator scoring each
+column on its own (`scoring="columns"`, a model saved before 0.12.4) still
+refuses a support.
+* **`CategoricalGaussianIndicator` reports its rule's probabilities.** A
+category holds a location where its draw is the largest, but the reported
+probability was a softmax over each category's positive column and the
+others' negative ones, which is not that: at six random rows it stood 323
+standard errors from the shares the realizations held. It is now the
+probability of the largest draw, by a piecewise Gauss-Legendre rule with
+intervals at every category's mean and two and six standard deviations
+either side (within 4e-9 of adaptive integration on 300 random rows; 64
+Gauss-Hermite nodes over a category's own draw missed by more than a
+hundredth where another category's spread was narrow). A saved model's
+parameters are unchanged; its probabilities, entropy and indicators move.
+* **A category's grade-tonnage reads its volume.** `grade_tonnage` (and the
+other figures reading a variable's realizations a band at a time, through
+`prepare.realization_store`) took a category's `simulations`, which since
+this release are the category fields a contour reads, and added fields up
+as if they were shares. A category is read by its `proportion` now, its
+share of each block in every realization: read off the rock type, a
+category's grade-tonnage equals the one read off the mass fraction it was
+trained alike to (checked on the synthetic section, with the two routes'
+bounds, expected proportions and per-realization proportions equal and
+neighbouring blocks' proportions correlated as point realizations counted
+at their sub-blocks are).
+* **`math.geometry.split_touching_edges` looks up each vertex's
+triangles** rather than scanning every triangle for each vertex it copies:
+14 s of 17 on the six bodies of one Assen realization, 1.3 s now, the
+output identical on twelve of them.
+
 ## version 0.12.3
 * **`ContactGraph.category_map()` builds box rules.** Where a contact graph
 cannot be met by a line of threshold branches, the builder used to write a

@@ -1,4 +1,4 @@
-__version__ = '0.12.3'
+__version__ = '0.12.4'
 __author__ = 'Ítalo Gomes Gonçalves'
 
 # TensorFlow's C++ INFO wall -- device initialization, XLA compilation,

@@ -129,6 +129,38 @@ def category_values(var):
     return values, measured, labels
 
 
+def class_shares(var):
+    """
+    Each category's share of each location of a categorical variable.
+
+    A rock type holding shares (a log's classes read by
+    `DrillholeData.as_point_data(classes=...)`, which a composite splits
+    between classes) gives its own; any other gives 1 for the category
+    measured and 0 for the rest.
+
+    Returns
+    -------
+    shares : array
+        `(n_data, n_labels)`.
+    measured : array
+        Boolean, `(n_data,)`.
+    labels : list
+        The categories present, in the variable's own order.
+    """
+    if getattr(var, "fractional", False):
+        y, has_value = var.get_measurements()
+        measured = has_value[:, 0] > 0
+        present = _np.any(y[measured] > 0, axis=0)
+        columns = _np.flatnonzero(present)
+        labels = [str(var.labels[i]) for i in columns]
+        return _np.where(measured[:, None], y[:, columns], 0.0), measured, \
+            labels
+    values, measured, labels = category_values(var)
+    shares = _np.stack([values == label for label in labels], axis=1) \
+        .astype(float) if labels else _np.zeros((len(values), 0))
+    return shares, measured, labels
+
+
 def groups(values, measured, labels):
     """A boolean mask per category, in the order the labels come in."""
     return [(label, measured & (values == label)) for label in labels]
@@ -1590,7 +1622,7 @@ def categorical_swath(data: "_data._SpatialData",
     axis_index, axis_label = _axis_index(data, axis)
     if predicted.n_dim != data.n_dim:
         raise ValueError("data and predicted must have the same dimension")
-    values, measured, labels = category_values(variable(data, name))
+    shares, measured, labels = class_shares(variable(data, name))
     components = variable(predicted, name).components
 
     data_pos = _np.asarray(data.coordinates, dtype=float)[:, axis_index]
@@ -1614,7 +1646,7 @@ def categorical_swath(data: "_data._SpatialData",
     model_share = _np.full([n_slabs, len(labels)], _np.nan)
     model_count = _np.zeros(n_slabs, dtype=int)
     for k, label in enumerate(labels):
-        hit = (values[rows] == label).astype(float)
+        hit = shares[rows, k]
         with _np.errstate(invalid="ignore", divide="ignore"):
             data_share[:, k] = _np.bincount(
                 data_slab[rows], weights=share * hit, minlength=n_slabs) \
@@ -1671,7 +1703,7 @@ def proportions(data: "_data._SpatialData", predicted: "_data._SpatialData",
         `labels`, `data_share` and `model_share` (one per label),
         `data_count`, `model_count`, and `declustered`.
     """
-    values, measured, labels = category_values(variable(data, name))
+    shares, measured, labels = class_shares(variable(data, name))
     components = variable(predicted, name).components
     keep = _where_mask(predicted, where)
     if not keep.any():
@@ -1683,8 +1715,8 @@ def proportions(data: "_data._SpatialData", predicted: "_data._SpatialData",
         else all_weights[measured]
     with _np.errstate(invalid="ignore", divide="ignore"):
         data_share = _np.array([
-            share[values[measured] == label].sum() / share.sum()
-            for label in labels])
+            (share * shares[measured, k]).sum() / share.sum()
+            for k in range(len(labels))])
 
     model_share = _np.full(len(labels), _np.nan)
     model_count = 0
@@ -2227,8 +2259,14 @@ def realization_store(var):
 
     A variable with no simulations falls back on its prediction, which is a
     single column and already in RAM, and comes back as a one-band store so
-    that the caller has only the one path to write.
+    that the caller has only the one path to write. A category's realizations
+    are its `proportion` of each location, its share of the volume, as a
+    mass fraction's part holds it: its `simulations` are the category fields
+    a contour reads, which no sum over blocks means anything of.
     """
+    store = getattr(var, "proportion", None)
+    if store is not None and len(getattr(store, "shape", ())) == 2:
+        return store
     store = getattr(var, "simulations", None)
     if store is not None and len(getattr(store, "shape", ())) == 2:
         return store
@@ -2465,7 +2503,8 @@ def grade_tonnage(container, name, density=None, cutoffs=30,
     container
         A gridded container -- the volume of a block comes from its spacing.
     name : str
-        The variable to take as the grade.
+        The variable to take as the grade. A category's grade is its
+        proportion of each block, its share of the volume.
     density : float or str
         A number, a metadata column, or a `ContinuousVariable`. Without one the
         curve is in volume.

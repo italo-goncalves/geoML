@@ -302,9 +302,10 @@ def test_a_category_is_the_winner_of_the_averaged_probabilities(rock_model):
     assert np.array_equal(predicted[whole],
                           fine.values("rock/predicted")[at[whole]])
     # each block's ground is still all accounted for between the rocks
-    total = sum(regular.values("rock/%s/proportions/0.0" % label)
+    total = sum(np.asarray(regular.get("rock/%s" % label).proportion[:, :])
                 for label in labels)
-    assert np.allclose(total, 1.0)
+    assert np.allclose(total[np.isfinite(total).all(axis=1)], 1.0,
+                       atol=1e-6)
 
 
 def test_a_category_with_a_part_left_unpredicted_is_no_category(rock_model):
