@@ -106,6 +106,20 @@ def test_a_model_store_reaches_classes_only():
             persistence._resolve(name)
 
 
+def test_a_module_that_fails_to_import_says_why(monkeypatch):
+    """A recorded class whose module is there but cannot import something
+    of its own is not a class the store got wrong."""
+    import importlib
+    import geoml.persistence as persistence
+
+    def broken(name):
+        raise ModuleNotFoundError("No module named 'absent'", name="absent")
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+    with pytest.raises(ModuleNotFoundError, match="absent"):
+        persistence._resolve("geoml.likelihood.Gaussian")
+
+
 def test_a_refusal_to_materialize_is_not_read_as_no_simulations():
     """`get_simulations` refuses a store too large to hold whole; a figure
     took any failure as "nothing simulated" and drew the prediction as the

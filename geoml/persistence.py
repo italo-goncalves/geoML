@@ -88,7 +88,13 @@ def _resolve(name):
 
     try:
         module = _importlib.import_module(module_name)
-    except ImportError:
+    except ModuleNotFoundError as error:
+        # the named path being absent is the store's fault; a module that
+        # is there and fails on an import of its own is not, and says why
+        missing = error.name or ""
+        if not (module_name == missing
+                or module_name.startswith(missing + ".")):
+            raise
         raise ModelFormatError("class '%s' not found" % name) from None
     cls = getattr(module, cls_name, None)
     if cls is None:
