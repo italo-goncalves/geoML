@@ -2259,8 +2259,14 @@ def realization_store(var):
 
     A variable with no simulations falls back on its prediction, which is a
     single column and already in RAM, and comes back as a one-band store so
-    that the caller has only the one path to write.
+    that the caller has only the one path to write. A category's realizations
+    are its `proportion` of each location, its share of the volume, as a
+    mass fraction's part holds it: its `simulations` are the category fields
+    a contour reads, which no sum over blocks means anything of.
     """
+    store = getattr(var, "proportion", None)
+    if store is not None and len(getattr(store, "shape", ())) == 2:
+        return store
     store = getattr(var, "simulations", None)
     if store is not None and len(getattr(store, "shape", ())) == 2:
         return store
@@ -2497,7 +2503,8 @@ def grade_tonnage(container, name, density=None, cutoffs=30,
     container
         A gridded container -- the volume of a block comes from its spacing.
     name : str
-        The variable to take as the grade.
+        The variable to take as the grade. A category's grade is its
+        proportion of each block, its share of the volume.
     density : float or str
         A number, a metadata column, or a `ContinuousVariable`. Without one the
         curve is in volume.

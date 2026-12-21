@@ -456,6 +456,11 @@ Every row the models allow to agree should agree; where one cannot, the class do
       the shares. Left for later: the map's `_fractions` mode, `_shares` and `set_dominance` stay
       for the deprecated route and old stores, to be removed with it; GeoScape's note is in the roadmap's
       section 6, to be carried into GeoScape's requirements.
+    - **Verified (2026-12-20)** in `test_category_map_fractions.py`: a rock type of shares trains
+      to the mass fraction's bound (rtol 1e-12); a block's expected and per-realization proportions
+      and a category's grade-tonnage are the same on both routes; neighbouring blocks' proportions
+      are as correlated as point realizations counted at their sub-blocks. The grade-tonnage check
+      found `prepare.realization_store` reading a category's fields; it reads `proportion` now.
 
     — verify: on the section and on a block model, one categorical variable gives contours equal
     to today's, expected proportions equal to the mass-fraction route's, and per-realization
