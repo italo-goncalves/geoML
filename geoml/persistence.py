@@ -86,12 +86,20 @@ def _resolve(name):
         raise ModelFormatError(
             "refusing to load '%s': only geoml classes can be rebuilt" % name)
 
-    module = _importlib.import_module(module_name)
-    cls = module
-    for part in cls_name.split("."):
-        cls = getattr(cls, part, None)
-        if cls is None:
-            raise ModelFormatError("class '%s' not found" % name)
+    try:
+        module = _importlib.import_module(module_name)
+    except ImportError:
+        raise ModelFormatError("class '%s' not found" % name) from None
+    cls = getattr(module, cls_name, None)
+    if cls is None:
+        raise ModelFormatError("class '%s' not found" % name)
+    # a geoml module also holds functions and what it imported, and the
+    # store's arguments would be handed to any of them
+    home = getattr(cls, "__module__", "")
+    if not isinstance(cls, type) or not (home == "geoml"
+                                         or home.startswith("geoml.")):
+        raise ModelFormatError(
+            "refusing to load '%s': only geoml classes can be rebuilt" % name)
     return cls
 
 

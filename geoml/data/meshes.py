@@ -1196,6 +1196,7 @@ class _DistanceQueries:
     def __exit__(self, *exc):
         if self._pool is not None:
             self._pool.terminate()
+            self._pool.join()
             self._pool = None
         return False
 

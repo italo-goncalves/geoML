@@ -135,7 +135,7 @@ class _Kernel(_gpr.Parametric):
         return s
 
     def kernelize(self, x):
-        raise NotImplemented
+        raise NotImplementedError
 
     def implicit_matmul(self, coordinates):
         """
@@ -144,7 +144,7 @@ class _Kernel(_gpr.Parametric):
         Returns a function that multiplies the kernel's covariance matrix
         (defined at the given coordinates) with a vector efficiently.
         """
-        raise NotImplemented
+        raise NotImplementedError
 
 
 class Gaussian(_Kernel):
