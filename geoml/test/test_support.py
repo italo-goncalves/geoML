@@ -468,9 +468,12 @@ def test_a_likelihood_that_cannot_read_a_support_is_refused():
                                   measurements=np.array(["a", "b"] * 5))
     data.set_support(np.zeros((10, 2, 2)))
     root = latent.BasicInput(data, transform=geoml.transform.Isotropic(25.0))
+    # a categorical likelihood scoring each indicator column on its own has
+    # no probability to average over a support's points
     with pytest.raises(ValueError, match="cannot read"):
         geoml.models.VGPNetwork(
-            data, "r", geoml.likelihood.CategoricalGaussianIndicator(2),
+            data, "r", geoml.likelihood.CategoricalGaussianIndicator(
+                2, scoring="columns"),
             latent.BasicGP(root, size=2),
             options=geoml.models.GPOptions(verbose=False))
 
@@ -1175,3 +1178,75 @@ def test_a_walk_networks_block_is_predicted_from_its_support():
                                    plain.values("v/" + column),
                                    rtol=1e-9, atol=1e-12, err_msg=column)
 
+
+
+# --------------------------------------------------------------------------- #
+# categories on a support (plan 2026-12-19, step 14)
+# --------------------------------------------------------------------------- #
+def _rock_model(make, n=40, seed=4):
+    """A rock type in three layers along X, each row a short segment, and a
+    model of it through the likelihood `make` builds."""
+    import geoml.data.contacts as gc
+    geoml.set_seed(seed)
+    rng = np.random.default_rng(seed)
+    data = geoml.data.PointData.from_array(rng.uniform(0, 100, (n, 2)))
+    x = data.coordinates[:, 0]
+    rock = np.where(x < 35, "a", np.where(x < 70, "b", "c"))
+    if make == "ordered":
+        data.add_rock_type_variable("r", ["a", "b", "c"],
+                                    measurements_a=rock, ordered=True)
+        lik = geoml.likelihood.OrderedGaussianIndicator(2)
+    else:
+        data.add_rock_type_variable("r", ["a", "b", "c"],
+                                    measurements_a=rock)
+        lik = {"largest": lambda: geoml.likelihood.CategoricalGaussianIndicator(3),
+               "priority": lambda: geoml.likelihood.HierarchicalGaussianIndicator(3),
+               "map": lambda: geoml.likelihood.CategoryMapIndicator(
+                   gc.priority_map(["a", "b", "c"]))}[make]()
+    segment = np.stack([np.linspace(-3, 3, 4), np.zeros(4)], axis=1)
+    data.set_support(np.broadcast_to(segment, (n, 4, 2)).copy())
+    ip = geoml.data.inducing.from_kmeans(data, 15, seed=0)
+    root = latent.BasicInput(ip, transform=geoml.transform.Isotropic(25.0))
+    return geoml.models.VGPNetwork(
+        data, "r", lik, latent.BasicGP(root, size=lik.size),
+        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
+
+
+@pytest.mark.parametrize("make", ["largest", "priority", "map", "ordered"])
+def test_a_categorical_likelihood_trains_and_predicts_on_supports(make):
+    """Every categorical likelihood reads a support in training, and a
+    block's probabilities are the mean of its sub-blocks' predicted as
+    points."""
+    model = _rock_model(make)
+    model.train_full(10)
+    assert np.all(np.isfinite(model.training_log))
+
+    blocks = _blocks()
+    model.predict(blocks, n_sim=2)
+    labels = model.data.variables["r"].labels
+    prob = np.stack([np.asarray(blocks.variables["r"].components[c]
+                                .probability.values) for c in labels], axis=1)
+    assert np.allclose(prob.sum(axis=1), 1.0, atol=1e-8)
+
+    points = geoml.data.PointData.from_array(
+        _blocks().get_batched_coordinates(np.arange(blocks.n_data))[0])
+    model.predict(points, n_sim=2)
+    sub = np.stack([np.asarray(points.variables["r"].components[c]
+                               .probability.values) for c in labels], axis=1)
+    mean = sub.reshape(blocks.n_data, -1, len(labels)).mean(axis=1)
+    # a support point is read through a ball of its sub-block's variance,
+    # which smooths it a little against a bare point (as for a grade)
+    assert np.max(np.abs(prob - mean)) < 5e-3
+
+    # each category's proportion of each block in every realization, the
+    # categories accounting for the whole block (plan step 16)
+    rock = blocks.variables["r"]
+    share = np.stack([np.asarray(rock.components[c].proportion[:, :])
+                      for c in labels], axis=1)
+    assert share.shape == (blocks.n_data, len(labels), 2)
+    assert np.allclose(share.sum(axis=1), 1.0, atol=1e-6)
+    spread = np.stack([np.asarray(rock.components[c].dispersion.values)
+                       for c in labels], axis=1)
+    assert np.all((spread >= 0) & (spread <= 0.25 + 1e-9))
+    assert not any(hasattr(rock.components[c], "proportions")
+                   for c in labels)

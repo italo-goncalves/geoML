@@ -293,6 +293,15 @@ def test_every_kind_of_variable_is_emptied_and_filled_again(tmp_path):
     model.predict(stored, where=stored.unpredicted())
     _same(_everything(stored), whole)
 
+    # a category's realizations are fields since 0.12.4, a fact the store
+    # carries; one written before holds latents, which a prediction of some
+    # locations cannot be mixed into
+    assert held.get("Rock").realizations == "fields"
+    assert stored.get("Rock").realizations == "fields"
+    stored.get("Rock").realizations = None
+    with pytest.raises(ValueError, match="before 0.12.4"):
+        model.predict(stored, where=gone)
+
 
 def test_a_block_model_is_emptied_where_a_stored_filter_says(trained):
     blocks = geoml.data.Blocks2D(

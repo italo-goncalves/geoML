@@ -2701,6 +2701,74 @@ the sub-cell placement). The prediction's own bodies leave 0.053% and
 overlap by 0.008%, contoured on the likelihood's per-block fields one at a
 time; they would take the same cure.
 
+**Measured (2026-12-20, `docs/benchmarks/junction_contours.py`; plan
+`docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`, Part C).** Two
+routes that draw each interface once were prototyped against
+`_contour_fields`, all three reading the same painted lattice (the
+draws painted where the current route paints the fields): **nets**, the
+lattice's corners labelled by their largest draw through VTK's
+`vtkSurfaceNets3D`, each vertex moved to the mean of the crossings its
+cell's edges make between their two labels' draws; and **tets**, each
+cell cut into Kuhn's six tetrahedra and each category's region in one cut
+out by the planes where it ties another (Bloomenthal and Ferguson 1995's
+polygonization of non-manifold implicit surfaces), its volume summed
+exactly. On four cases of known geometry -- three linear fields meeting
+along a line, four at a point, six sectors about a line, three layers
+crossed by a dyke -- turned off the lattice, at 16 and 32 blocks a side
+and on a set refined twice near the contacts, measured inside the box less
+one block:
+
+| | current | nets | tets |
+|---|---|---|---|
+| gap, % of the box | 0.003-0.08 (1/n^2: 0.0137 -> 0.0030 for the line) | 0 | 0 (volumes sum to the box to 1e-11) |
+| overlap | 0 | 0 | 0 |
+| vertex to the true interface, p99, cells | 0.02-0.12 (0.36 sectors) | 0.03-0.20 (0.60 sectors) | 0.00-0.12 (0.33 dyke) |
+| bodies | every one a `Solid3D` | most sets hold a `Mesh3D` | `Solid3D` on simple cases; the prototype's assembly leaves open edges where many categories tie |
+| time at 32^3 blocks | 0.7-1.5 s | 0.2-0.5 s | 11-21 s (NumPy) |
+
+Volume errors are the lattice's, equal across routes to a few hundredths of
+a percent. **On real draws the gap is no 0.09%**: Assen's Run 10 Block Set
+(79k blocks of 2.5-20 m, six rocks, painted at 2.5 m) leaves 1.28-1.44% of
+the model uncovered in five realizations (overlap 0.001%), where 3.2% of
+the painted cells hold three or more rocks and 24% two. There nets leaves
+0.003% uncovered and 0.003% claimed twice in 0.6 s, every body a `Mesh3D`
+(a category touching itself across a cell diagonal makes an edge four of
+its triangles share, the case `split_touching_edges` exists for); tets
+partitions the model exactly in 175 s, its meshes not welded.
+
+**Cleaning the nets bodies (2026-12-20).** Every nets body that is no
+solid fails for one reason: a category touching itself across a cell
+diagonal, an edge four of its triangles share. Split on the lattice the
+nets hands back -- where the four always alternate round the edge, which
+the moved vertices do not -- by `split_touching_edges`, every copy moved
+with its original and the copies parted by `meshes._separated`, all 51
+synthetic bodies come back `Solid3D`, volumes unchanged, no gap, no
+overlap. On Assen the split takes 95% of the touching edges (3275 in one
+realization) and leaves 146-162 a realization across the six bodies, every
+body still a `Mesh3D`: pinches, where the two wedges meeting at the edge
+also join round both of its ends inside the cell, so no copy of either end
+parts them -- one vertex a cell cannot say it. Manifold takes such a body
+but no faithful one comes back: it rewrites 124 triangles of one body,
+moves its volume by 2e-4 (5e-4 on the unmoved lattice) and decomposes it
+with a piece of negative volume, so it is no cleaner. Keeping each moved
+vertex a hair inside its cell changed nothing. **The user's rule
+(2026-12-20): nets where its solids clean, tetrahedra otherwise, made
+fast; and the manifold idea tried first.** A pinch is a manifold with two
+distinct edges between the same two cell vertices, which a mesh indexed by
+vertex pairs cannot hold, so each one is given a copy of its midpoint per
+wedge and its four triangles split there (`_double_pinched_edges` in the
+benchmark) -- an extra vertex only where one a cell cannot say the
+topology, every other vertex still shared by the bodies it bounds. Then
+all 30 Assen bodies of five realizations are `Solid3D`, none of the gap or
+the overlap left to four decimals of a percent, each body's volume the raw
+nets' to 1e-8 (the copies' parting), and Manifold takes every one without
+changing a triangle. Vertex-only touches remain (274-371 a realization);
+they close and wind consistently, and Manifold takes them. The split was
+14 of 17 s, `split_touching_edges` scanning every triangle for each vertex
+it copies; looked up instead (output identical on twelve Assen bodies), a
+realization's six bodies take 2.8 s against the current route's 2.0 s. So
+nets cleans, and the route to build is nets.
+
 ### Block models
 
 **S — `RotatedBlocks3D` has no geoh5 door.** Built 2026-09-11 as what
@@ -2862,6 +2930,36 @@ no institutional claim, before any geoML code ships inside something
 RockAnalytica distributes -- the desktop helper (M7), a self-hosted tier,
 or a `geoscape-cli` that imports geoML. Version 1 and the cloud need
 neither, Scripts being text and portal services not distribution.
+
+**To flag to GeoScape: what 0.12.4 moves for a categorical variable**
+(plan `docs/plans/2026-12-19-hierarchical-gap-and-junctions.md`). Not yet
+written into GeoScape's `docs/geoml-requirements.md`; every point below is
+in the catalogue or the changelog.
+- **What a category's columns hold.** `simulations` is each category's
+  field (positive where the realization puts it, zero along its contacts)
+  for every categorical likelihood, and `indicator_mean` that field's
+  expectation, both at the new catalogue scale `field`; the indicators'
+  `simulations` were latents. `indicator_variance` is unchanged but for
+  `OrderedGaussianIndicator`, now at its probabilities' spread. New per
+  category: `proportion`, a realization store (its share of each location
+  in each realization, its mean `probability`), and `dispersion`. Gone:
+  the `proportions` family (`proportions/0.0`), which an older store still
+  holds and no longer loads. The rock type records `realizations: "fields"`
+  and, for shares, `fractional: true` as node facts.
+- **Contours.** Every categorical likelihood declares
+  `contour_rule="largest"`; a mesh set of a store of fields uses it
+  whatever `rule=` is passed, and an ordered rock type of fields is no
+  longer refused. A prediction of some locations (`where=`) into a store
+  written before, holding latents, is refused.
+- **Training.** `scoring="label"|"columns"` on the two indicators (old
+  saves open with "columns"); `tol` on `CategoryMapIndicator` (old saves
+  None) and a default of 1e-3 on `OrderedGaussianIndicator` (old saves
+  1e-6). Every categorical likelihood reads a support.
+- **Drillholes.** `as_point_data(classes=...)` writes a rock type holding
+  each class's share of each row; `classes_as="mass_fraction"` keeps the
+  `MassFractionVariable`, deprecated with a `FutureWarning`. A Script that
+  reads the mass fraction's columns (`measurements`, `prediction`, the
+  `dominance` decisions) reads a rock type's now.
 
 ---
 

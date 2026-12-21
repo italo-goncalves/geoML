@@ -610,6 +610,35 @@ def test_the_priority_rule_lets_a_later_category_override():
     assert tied[0, :2].tolist() == [0.0, 0.0]
 
 
+def test_a_priority_realization_leaves_no_ground_to_no_category():
+    """Where every later draw is negative the first category holds the
+    ground: B claims x < 20, C x > 50, and the 30 m between them, where both
+    draws are negative, is A's whatever its own draw. Before, no body held
+    it."""
+    blocks = geoml.data.BlockSet3D([0, 0, 0], [8, 8, 8], [10.0, 10.0, 10.0],
+                                   discretization=(2, 2, 2), max_levels=1)
+    x = np.asarray(blocks.coordinates)[:, 0]
+    blocks.add_rock_type_variable("Rock", labels=["A", "B", "C"])
+    rock = blocks.variables["Rock"]
+    draws = np.stack([np.full_like(x, -1.0), 20.0 - x, x - 50.0], axis=1)
+    fields = msm._category_fields(draws, "priority")
+    for j, name in enumerate("ABC"):
+        rock.components[name].indicator_predicted.values[:] = fields[:, j]
+        rock.components[name].allocate_simulations(1)
+        rock.components[name].simulations[:, :] = draws[:, j:j + 1]
+    rock.predicted.values[:] = np.argmax(fields, axis=1)
+    bodies = MeshSet(blocks, "Rock", rule="priority", workers=1)
+    realization = bodies.simulations[0]
+    box = 80.0 ** 3
+    checked = realization.check()
+    gap = checked[checked["kind"] == "gap"]["volume"].sum()
+    assert gap < 1e-6 * box
+    # the box runs from -5 to 75 in x: A from 20 to 50, B and C the rest
+    assert realization["A"].volume == pytest.approx(30.0 * 80 * 80, rel=1e-6)
+    assert realization["B"].volume == pytest.approx(25.0 * 80 * 80, rel=1e-6)
+    assert realization["C"].volume == pytest.approx(25.0 * 80 * 80, rel=1e-6)
+
+
 def test_a_categorical_set_refuses_what_it_has_no_use_for():
     blocks = _slabs()
     with pytest.raises(ValueError, match="no use for cutoffs"):
@@ -1508,3 +1537,19 @@ def test_a_set_cut_by_another_set_resumes_with_its_pairing(paired):
     assert resumed._paired == cut._paired
     np.testing.assert_array_equal(resumed._measured()["volume"],
                                   cut._measured()["volume"])
+
+
+def test_a_store_of_fields_is_contoured_by_the_largest_field():
+    """A variable whose realizations are category fields (`realizations ==
+    "fields"`, every prediction since 0.12.4) is contoured by the largest
+    field whatever rule is passed, the likelihood's rule having been applied
+    when the fields were made; an ordered rock type of fields is contoured
+    like any other."""
+    blocks = _slabs()
+    rock = blocks.variables["Rock"]
+    rock.realizations = "fields"
+    assert MeshSet(blocks, "Rock", rule="priority", workers=1).rule \
+        == "largest"
+    blocks = _slabs()
+    assert MeshSet(blocks, "Rock", rule="priority", workers=1).rule \
+        == "priority"

@@ -1087,12 +1087,9 @@ def test_a_categorical_likelihood_says_how_its_realizations_are_contoured(
     for name, entry in built["classes"].items():
         if entry["category"] == "likelihood" \
                 and set(entry["accepts"]) & {"rock_type", "categorical"}:
-            assert entry["contour_rule"] in ("largest", "priority"), name
-    classes = built["classes"]
-    assert classes["geoml.likelihood.CategoricalGaussianIndicator"][
-        "contour_rule"] == "largest"
-    assert classes["geoml.likelihood.HierarchicalGaussianIndicator"][
-        "contour_rule"] == "priority"
+            # every categorical likelihood stores its realizations as
+            # category fields since 0.12.4, so one rule reads them all
+            assert entry["contour_rule"] == "largest", name
 
 
 def test_a_likelihood_says_what_train_sem_does_with_it(built):
@@ -1128,7 +1125,7 @@ def test_a_pca_without_components_keeps_its_width():
 ROLES = {"measurement", "value", "uncertainty", "weight"}
 SCALES = {"unit", "unit_squared", "latent", "latent_squared",
           "unit_interval", "log_odds", "classes", "flag", "ordinal",
-          "dimensionless"}
+          "dimensionless", "field"}
 
 
 def _variable_classes():

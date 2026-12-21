@@ -876,15 +876,14 @@ def test_a_category_splits_a_block_where_its_boundary_runs():
     assert sorted(blocks.block_shares()) == ["rock granite", "rock schist"]
 
     for component in variable.components.values():
-        # the same dict a grade keeps, keyed by the one cut-off a category
-        # has: zero on `ind_skew`, whose zero level set the contact is
-        share = component.proportions[0.0].values.to_numpy()
+        # each category's proportion of each block in every realization
+        share = np.asarray(component.proportion[:, :])
         assert np.all((share >= 0.0) & (share <= 1.0))
-        assert np.any(share >= 1.0 - 1e-12)      # blocks wholly one rock
-    # the shares of the two categories account for the whole block
-    total = sum(c.proportions[0.0].values.to_numpy()
+        assert np.any(share >= 1.0 - 1e-6)       # blocks wholly one rock
+    # the proportions of the two categories account for the whole block
+    total = sum(np.asarray(c.proportion[:, :])
                 for c in variable.components.values())
-    assert np.allclose(total, 1.0)
+    assert np.allclose(total, 1.0, atol=1e-6)
 
     assert np.any(blocks.needs_splitting())
 

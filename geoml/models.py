@@ -1922,10 +1922,11 @@ class VGPNetwork(_GPModel):
         """Refuses a supported container where the model cannot read it.
 
         A support is read by the likelihoods that score a value through a
-        warping and by `CategoryMapIndicator`, whose categories over a
-        support are the shares a mass fraction holds (`_TAKES_SUPPORT`);
-        the other categorical likelihoods read labels, which a support has
-        none of, and a mixture of likelihoods picks a population per point
+        warping and by the categorical likelihoods that score a category's
+        probability, which over a support is its points' probabilities
+        averaged (`_TAKES_SUPPORT`); an indicator scoring each column on
+        its own (`scoring="columns"`) has no probability to average, and a
+        mixture of likelihoods picks a population per point
         (docs/support.md, D13-D14).
         """
         self._check_nugget(data)
@@ -5645,6 +5646,18 @@ def _simulation_count(container, names, n_sim, keep):
     stored = {name: _stored_n_sim(container.variables[name])
               for name in names if name in container.variables}
     stored = {name: n for name, n in stored.items() if n is not None}
+    if keep:
+        for name in stored:
+            variable = container.variables[name]
+            # a store allocated and not yet predicted holds nothing to mix
+            if isinstance(variable, _data.RockTypeVariable) \
+                    and variable.realizations != "fields" \
+                    and not container.unpredicted(name).all():
+                raise ValueError(
+                    "%s holds the latent draws of a prediction made before "
+                    "0.12.4, and its realizations are category fields "
+                    "since; predicting some locations would mix the two, "
+                    "so predict every location again" % name)
     if n_sim is None:
         return next(iter(stored.values()), 20)
     if keep:

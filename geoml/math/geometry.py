@@ -512,9 +512,14 @@ def split_touching_edges(points, triangles, precision=6):
     # every vertex's pieces worked out on the triangles as welded, and only
     # then given their copies: renumbering as it went would leave the next
     # vertex looking up edges the table never held
+    # the triangles at each vertex, looked up rather than searched for: a
+    # scan of every triangle per vertex was 14 s of 17 on a contoured body
+    corners = welded.ravel()
+    by_vertex = _np.argsort(corners, kind="stable")
+    bounds = _np.searchsorted(corners[by_vertex], [ends, ends + 1])
     moves = []
-    for vertex in ends:
-        fan = _np.flatnonzero(_np.any(welded == vertex, axis=1))
+    for vertex, start, stop in zip(ends, *bounds):
+        fan = _np.unique(by_vertex[start:stop] // 3)
         parent = {int(face): int(face) for face in fan}
 
         def root(face):
