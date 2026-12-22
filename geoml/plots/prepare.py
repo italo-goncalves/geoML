@@ -310,6 +310,7 @@ def histogram_series(column: _types.ArrayLike, measured: _types.ArrayLike,
         height of the tallest bar in each bin over everything drawn.
     """
     column = _np.asarray(column, dtype=float)
+    measured = _np.asarray(measured, dtype=bool)
     edges = _np.histogram_bin_edges(column[measured], bins=bins)
     value = _np.asarray(censoring) == 0
     tallest = _np.zeros(len(edges) - 1)
@@ -332,7 +333,8 @@ def histogram_series(column: _types.ArrayLike, measured: _types.ArrayLike,
 
 def correlation(x: _types.ArrayLike, y: _types.ArrayLike) -> float:
     """Pearson's correlation coefficient of `x` and `y`."""
-    return float(_np.corrcoef(x, y)[0, 1])
+    return float(_np.corrcoef(_np.asarray(x, dtype=float),
+                              _np.asarray(y, dtype=float))[0, 1])
 
 
 def axes_of_variation(analysis: dict, x_column: int, y_column: int,
