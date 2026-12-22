@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -288,7 +288,7 @@ class Anisotropy2DDynamic(_Ellipsoidal):
 
 
 class Anisotropy3D(_Ellipsoidal):
-    """Anisotropy in two dimensions"""
+    """Anisotropy in three dimensions"""
     def __init__(self, maxrange=1.0, midrange_fct=1, minrange_fct=1,
                  azimuth=0, dip=0, rake=0):
         """
@@ -374,7 +374,7 @@ class Anisotropy3D(_Ellipsoidal):
 
 
 class Anisotropy3DMath(_Ellipsoidal):
-    """Anisotropy in two dimensions"""
+    """Anisotropy in three dimensions"""
 
     def __init__(self, range_x: float = 1.0, range_y: float = 1.0,
                  range_z: float = 1.0, theta_x: float = 0,
@@ -553,7 +553,7 @@ class AnisotropyARD(_Transform):
 
     def __init__(self, n_dim):
         """
-        Initializer for Isotropic.
+        Initializer for AnisotropyARD.
 
         Parameters
         ----------

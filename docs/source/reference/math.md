@@ -43,8 +43,7 @@ surface and their normals; the surface is its zero level set.
 
 ```{eval-rst}
 .. automodule:: geoml.math.interpolate
-   :members: CubicConv1D, CubicConv2DSeparable, CubicConv3DSeparable,
-             CubicConvND, CubicSpline, MonotonicCubicSpline,
+   :members: CubicSpline, MonotonicCubicSpline,
              MonotonicRationalQuadraticSpline
    :show-inheritance:
 ```

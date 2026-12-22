@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -35,7 +35,6 @@ import geoml.transform as _gt
 from geoml.math.tf import pairwise_dist as _pairwise_dist
 # the other two landed on the linalg side of the 0.6.0 tftools split, which
 # is why this used to reach for them through the `geoml.tftools` shim
-from geoml.math.linalg import pairwise_dist_l1 as _pairwise_dist_l1
 from geoml.math.linalg import prod_n as _prod_n
 
 import tensorflow as _tf

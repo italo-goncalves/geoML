@@ -14,6 +14,23 @@ included. `cross_validate` reports missing scores for a component a fold
 holds no measurement of, where it divided by the count. A mesh set whose
 realization cannot contour its categories together says so, with the
 error, before contouring them one at a time.
+* **Tidying before 1.0, no behaviour changed.** About 750 lines of
+commented-out code are gone (the old `VGPNetworkEnsemble`, an interpolation
+matrix, the directional predictions of five latent nodes, a Lanczos
+solver); git keeps them. Unused imports and locals removed.
+`latent.fourier.LinearCombination` raised a `NameError` where its parents
+differ in size and raises a `ValueError`. The wheel now carries
+`sample_data/andrade.txt`, without which `datasets.andrade()` failed from
+an installed package; `MANIFEST.in` named a
+folder that does not exist. The package metadata gains a readme, an SPDX
+licence (`GPL-3.0-or-later`), classifiers and links, which needs
+setuptools 77 to build. `persistence.ModelFormatError` is in
+`persistence.__all__`. The licence header read "FOR a PARTICULAR PURPOSE"
+in every file. The reference no longer lists `CubicConv*` and the kernels'
+`implicit_matmul`, `sparse_covariance_matrix` and `feature_matrix`, which
+nothing uses; they stay importable. CI imports every module and runs the
+files that build every class on Python 3.10, the oldest the package
+claims.
 
 ## version 0.12.4
 * **`HierarchicalGaussianIndicator` gives every location a category.**

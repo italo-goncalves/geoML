@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61"]
+# 77: the first to read `license` as an SPDX expression
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,8 +10,21 @@ description = "Machine learning for spatial data"
 authors = [
     {name = "Ítalo Gomes Gonçalves", email = "italogoncalves.igg@gmail.com"},
 ]
-license = {text = "GPL3"}
-keywords = ["machine learning", "spatial data", "gaussian process"]
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+keywords = ["machine learning", "spatial data", "gaussian process",
+            "geostatistics", "mining"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
 requires-python = ">=3.10"
 # Hard floors are API facts: zarr 3 (zarr.create_array), pyvista 0.47
 # (select_interior_points, added 0.47.0), tensorflow-probability[tf] 0.24
@@ -67,7 +81,10 @@ geoh5 = [
 ]
 
 [project.urls]
-Homepage = "http://github.com/italo-goncalves/geoML"
+Homepage = "https://github.com/italo-goncalves/geoML"
+Documentation = "https://italo-goncalves.github.io/geoML/"
+Changelog = "https://github.com/italo-goncalves/geoML/blob/master/changelog.md"
+Issues = "https://github.com/italo-goncalves/geoML/issues"
 
 # The type check covers the annotated public interface and grows with it.
 # `data/variables.py` is annotated but not yet listed: its columns are
@@ -139,4 +156,5 @@ include = ["geoml*"]
 exclude = ["geoml.test*"]
 
 [tool.setuptools.package-data]
-geoml = ["sample_data/*.dat", "sample_data/*.csv", "sample_data/*.xlsx"]
+geoml = ["sample_data/*.dat", "sample_data/*.csv", "sample_data/*.xlsx",
+         "sample_data/*.txt"]

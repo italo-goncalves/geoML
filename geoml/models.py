@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -21,7 +21,6 @@ __all__ = ["GP", "GPEnsemble", "Normalizer", "StructuralField", "GPOptions",
            "conformalize",
            "ConformalCalibration"]
 
-import numpy as np
 from collections.abc import Sequence
 from typing import Any as _Any, Literal as _Literal, cast as _cast
 
@@ -37,7 +36,6 @@ import geoml.math.tf as _tftools
 import geoml.metrics as _metrics
 import geoml.persistence as _persistence
 import geoml.stats.random as _srandom
-import geoml
 
 import contextlib as _contextlib
 import dataclasses as _dataclasses
@@ -48,7 +46,6 @@ import pandas as _pd
 import scipy.spatial as _spatial
 import tensorflow as _tf
 import copy as _copy
-import itertools as _iter
 import os as _os
 import shutil as _shutil
 import tempfile as _tempfile
@@ -7053,177 +7050,6 @@ class GPEnsemble(_EnsembleModel):
                 print("Training model %d of %d" % (i + 1, len(self.models)))
 
             model.train(max_iter=max_iter)
-
-
-# class VGPNetworkEnsemble(_EnsembleModel):
-#     def __init__(self, data, variables, likelihoods, latent_networks,
-#                  directional_data=None, options=GPOptions()):
-#         super().__init__(options)
-#         if not isinstance(data, (tuple, list)):
-#             raise ValueError("data must be a list or tuple containing"
-#                              "data objects")
-#         if not isinstance(latent_networks, (tuple, list)):
-#             raise ValueError("latent_trees must be a list or tuple containing"
-#                              "latent variable objects")
-#         if directional_data is None:
-#             directional_data = [None for _ in data]
-#         elif not isinstance(directional_data, (tuple, list)):
-#             raise ValueError("directional_data must be a list or tuple"
-#                              "containing data objects or None")
-#
-#         dims = set([d.n_dim for d in data])
-#         if len(dims) != 1:
-#             raise Exception("all data objects must have the same dimension")
-#         self._n_dim = list(dims)[0]
-#
-#         self.models = [VGPNetwork(
-#             data=d,
-#             variables=variables,
-#             likelihoods=_copy.deepcopy(likelihoods),
-#             # likelihoods=lik,
-#             latent_network=l,
-#             directional_data=dd,
-#             options=options)
-#             # for d, l, dd, lik in zip(
-#             #     data, latent_networks, directional_data, likelihoods)
-#             for d, l, dd in zip(
-#                 data, latent_networks, directional_data)
-#         ]
-#         for model in self.models:
-#             self._register(model)
-#
-#         if not (isinstance(variables, (list, tuple))):
-#             variables = [variables]
-#         self.variables = variables
-#
-#     def __repr__(self):
-#         s = "Gaussian process ensemble\n\n" \
-#             "Models: %d\n\n" % len(self.models)
-#         s += "Variables:\n "
-#         for v, lik in zip(self.variables, self.models[0].likelihoods):
-#             s += "\t" + v + " (" + lik.__class__.__name__ + ")\n"
-#         return s
-#
-#     # def train_full(self, cycles=10, max_iter_per_model=100):
-#     #     for c in range(cycles):
-#     #         for i, model in enumerate(self.models):
-#     #             if self.options.verbose:
-#     #                 print("Cycle %d of %d - training model %d of %d" %
-#     #                       (c + 1, cycles, i + 1, len(self.models)))
-#     #
-#     #             model.train_full(max_iter=max_iter_per_model)
-#     #
-#     # def train_svi(self, cycles=10, epochs_per_model=10):
-#     #     for c in range(cycles):
-#     #         for i, model in enumerate(self.models):
-#     #             if self.options.verbose:
-#     #                 print("Cycle %d of %d - training model %d of %d" %
-#     #                       (c + 1, cycles, i + 1, len(self.models)))
-#     #
-#     #             model.train_svi(epochs=epochs_per_model)
-#
-#     def train_full(self, max_iter=1000):
-#         for model in self.models:
-#             model.train_full(max_iter)
-#
-#     def train_svi(self, epochs=100):
-#         for model in self.models:
-#             model.train_svi(epochs)
-#
-#     def predict(self, newdata, n_sim=20):
-#         """
-#         Makes a prediction on the specified coordinates.
-#
-#         Parameters
-#         ----------
-#         newdata :
-#             A reference to a spatial points object of compatible dimension.
-#             The object's variables are updated.
-#         n_sim : int
-#             Number of predictive samples to draw.
-#         """
-#         if self.n_dim != newdata.n_dim:
-#             raise ValueError("dimension of newdata is incompatible with model")
-#
-#         # managing variables
-#         variable_inputs = []
-#         for v in self.variables:
-#             if v not in newdata.variables.keys():
-#                 self.models[0].data.variables[v].copy_to(newdata)
-#             newdata.variables[v].allocate_simulations(n_sim)
-#             variable_inputs.append(
-#                 self.models[0].data.variables[v].prediction_input())
-#
-#         # prediction in batches
-#         batch_id = self.options.batch_index(
-#             newdata.n_data, batch_size=self.options.prediction_batch_size)
-#         n_batches = len(batch_id)
-#
-#         def batch_pred(model, x):
-#             out = model.predict_raw(
-#                 x,
-#                 variable_inputs,
-#                 seed=self.options.seed,
-#                 n_sim=n_sim,
-#                 jitter=self.options.jitter
-#             )
-#             return out
-#
-#         @_tf.function
-#         def combined_pred(x):
-#             outputs = [batch_pred(model, x) for model in self.models]
-#             return self.combine(outputs)
-#
-#         for i, batch in enumerate(batch_id):
-#             if self.options.verbose:
-#                 print("\rProcessing batch %s of %s       "
-#                       % (str(i + 1), str(n_batches)), end="")
-#
-#             # outputs = [batch_pred(
-#             #     model,
-#             #     _tf.constant(newdata.coordinates[batch], _tf.float64))
-#             #     for model in self.models]
-#             #
-#             # output = self.combine(outputs)
-#
-#             output = combined_pred(
-#                 _tf.constant(newdata.coordinates[batch], _tf.float64))
-#
-#             for v, upd in zip(self.variables, output):
-#                 newdata.variables[v].update(batch, **upd)
-#
-#         if self.options.verbose:
-#             print("\n")
-#
-#     @_tf.function
-#     def combine(self, outputs):
-#         combined = [{} for _ in self.variables]
-#         for i, variable in enumerate(self.variables):
-#             var_keys = outputs[0][i].keys()
-#
-#             weights = _tf.stack([out[i]["weights"] for out in outputs], axis=1)
-#             weights = weights + 1e-6
-#             weights = weights / _tf.reduce_sum(weights, axis=1, keepdims=True)
-#
-#             for key in var_keys:
-#                 if key != "weights":
-#                     tensor = _tf.stack([out[i][key] for out in outputs], axis=1)
-#                     if "variance" in key:
-#                         w = weights**2
-#                     else:
-#                         w = weights
-#
-#                     w = _tf.cond(_tf.greater_equal(_tf.rank(tensor), 3),
-#                                  lambda: _tf.expand_dims(w, axis=-1),
-#                                  lambda: w)
-#                     w = _tf.cond(_tf.greater_equal(_tf.rank(tensor), 4),
-#                                  lambda: _tf.expand_dims(w, axis=-1),
-#                                  lambda: w)
-#
-#                     tensor = _tf.reduce_sum(w * tensor, axis=1)
-#                     combined[i][key] = tensor
-#
-#         return combined
 
 
 class Normalizer(_GPModel):

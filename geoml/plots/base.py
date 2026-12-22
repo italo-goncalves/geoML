@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -143,7 +143,7 @@ class Selection(object):
                              % (caller, type(self).__name__))
         return self.model
 
-    def _measurement_samples(self, var, caller, n_sim=20):
+    def _measurement_samples(self, var, caller):
         """What a measurement at each location would read, from the model.
 
         A prediction reports the ground, with the likelihood noise integrated
@@ -158,7 +158,7 @@ class Selection(object):
         model = self._require_model(caller)
         if self._measurements is None:
             self._measurements = model.predict_measurements(
-                self.data, n_sim=n_sim)
+                self.data, n_sim=20)
         if var.name not in self._measurements:
             raise ValueError(
                 "%s has nothing to say about %r: its likelihood carries no "

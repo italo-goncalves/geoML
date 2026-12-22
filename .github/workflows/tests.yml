@@ -93,6 +93,40 @@ jobs:
           done
           python geoml/test/run_parallel.py --no-manual --cpus 4 -j 2 $files
 
+  # The oldest Python the package says it runs on (`requires-python`).
+  # Every module imported, and the files that build every class and walk
+  # every container; the whole structural list twice over would double a
+  # job that already takes an hour.
+  floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: VTK system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
+      # "numpy<2.6": see the structural job
+      - name: Install the package
+        run: pip install -e .[geoh5] pytest "numpy<2.6"
+      - name: Every module imports
+        run: |
+          python - <<'PY'
+          import importlib, pkgutil, geoml
+          for module in pkgutil.walk_packages(geoml.__path__, "geoml."):
+              if ".test" not in module.name:
+                  importlib.import_module(module.name)
+          PY
+      - name: The files that build every class
+        run: >
+          python geoml/test/run_parallel.py --no-manual --cpus 4 -j 2
+          geoml/test/test_catalogue.py geoml/test/test_paths.py
+          geoml/test/test_removed_paths.py geoml/test/test_storage.py
+          geoml/test/test_drillhole.py
+
   full:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

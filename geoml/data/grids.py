@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -29,7 +29,6 @@ import pyvista as _pv
 
 import geoml._types as _types
 import geoml.math.geometry as _gmt
-import geoml.math.interpolate as _gint
 from geoml.math.geometry import bounding_box
 
 from geoml.data.base import *
@@ -748,13 +747,13 @@ class Grid3D(_GriddedData):
 
         Parameters
         ----------
-        start : length 2 array, list, or tuple
+        start : length 3 array, list, or tuple
             Starting point for grid.
-        n : length 2 array, list, or tuple of ints
+        n : length 3 array, list, or tuple of ints
             Number of grid nodes.
-        step : length 2 array, list, or tuple
+        step : length 3 array, list, or tuple
             Spacing between grid nodes.
-        end : length 2 array, list, or tuple
+        end : length 3 array, list, or tuple
             Last grid point.
         labels : list
             The labels for the coordinates.

@@ -8,18 +8,15 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import numpy as np
 
 import geoml.parameter as _gpr
-import geoml.math.tf as _tftools
 import geoml.kernels as _kr
 import geoml.transform as _tr
-import geoml.math.interpolate as _gint
 import geoml.data as _data
 import geoml.stats.random as _rnd
 import geoml.latent.inputs as _inputs
@@ -5741,68 +5738,6 @@ class BasicGP(_GPNode):
         count = float(delta.shape[0] * delta.shape[1])
         return 0.5 * (fit - count + det_e - _tf.reduce_sum(_tf.math.log(delta)))
 
-    # def covariance_matrix_d1(self, y, dir_y, step=1e-3):
-    #     with _tf.name_scope("basic_covariance_matrix_d1"):
-    #         x_pr = self.parent.inducing_points
-    #         x_var = self.parent.inducing_points_variance
-    #         y_pr_plus, y_var_plus = self.parent.propagate(
-    #             y + 0.5 * step * dir_y)
-    #         y_pr_minus, y_var_minus = self.parent.propagate(
-    #             y - 0.5 * step * dir_y)
-    #
-    #         cov_1 = self.covariance_matrix(x_pr, y_pr_plus, x_var, y_var_plus)
-    #         cov_2 = self.covariance_matrix(x_pr, y_pr_minus, x_var,
-    #                                        y_var_minus)
-    #
-    #         return (cov_1 - cov_2) / step
-    #
-    # def point_variance_d2(self, x, dir_x, step=1e-3):
-    #     with _tf.name_scope("basic_point_variance_d2"):
-    #         mu_1, var_1 = self.parent.propagate(x + 0.5 * dir_x * step)
-    #         mu_2, var_2 = self.parent.propagate(x - 0.5 * dir_x * step)
-    #
-    #         ranges = self.parameters["ranges"].get_value()[0, :, :]
-    #         var_1 = var_1 + ranges ** 2
-    #         var_2 = var_2 + ranges ** 2
-    #
-    #         dif = mu_1 - mu_2
-    #         avg_var = 0.5 * (var_1 + var_2)
-    #         dist_sq = _tf.reduce_sum(dif ** 2 / avg_var, axis=1, keepdims=True)
-    #
-    #         cov_step = self.kernel.kernelize(_tf.sqrt(dist_sq))
-    #
-    #         det_avg = _tf.reduce_prod(avg_var, axis=1, keepdims=True) ** (1/2)
-    #         det_1 = _tf.reduce_prod(var_1, axis=1, keepdims=True) ** (1/4)
-    #         det_2 = _tf.reduce_prod(var_2, axis=1, keepdims=True) ** (1/4)
-    #
-    #         # norm = _tf.reduce_prod(ranges) / det_avg
-    #         norm = det_1 * det_2 / det_avg
-    #         cov_step = cov_step * norm
-    #
-    #         point_var = 2 * (1.0 - cov_step) / step ** 2
-    #         point_var = _tf.tile(point_var, [1, self.size])
-    #         point_var = _tf.transpose(point_var)
-    #
-    #         return point_var
-    #
-    # def predict_directions(self, x, dir_x, step=1e-3):
-    #     with _tf.name_scope("basic_prediction_directions"):
-    #
-    #         cov_cross = self.covariance_matrix_d1(x, dir_x, step)
-    #         cov_cross = _tf.transpose(cov_cross)
-    #
-    #         mu = _tf.einsum("ab,sbc->sac", cov_cross, self.alpha)
-    #
-    #         explained_var = _tf.reduce_sum(
-    #             _tf.einsum("ab,sbc->sac", cov_cross, self.cov_smooth_inv)
-    #             * cov_cross[None, :, :],
-    #             axis=2, keepdims=False)
-    #
-    #         point_var = self.point_variance_d2(x, dir_x, step)
-    #         var = _tf.maximum(point_var - explained_var, 0.0)
-    #
-    #         return mu, var, explained_var
-
 
 class AdditiveGP(BasicGP):
     """
@@ -6204,17 +6139,6 @@ class Linear(_FunctionalLatentVariable):
         weights = self.parameters["weights"].get_value()
         sims = self.parent.simulate(n_sim, seed)
         return _tf.einsum("xab,xy->yab", sims, weights)
-
-    # def predict_directions(self, x, dir_x, step=1e-3):
-    #     mu, var, explained_var = self.parent.predict_directions(x, dir_x, step)
-    #
-    #     weights = self.parameters["weights"].get_value()
-    #
-    #     mu = _tf.einsum("xab,xy->yab", mu, weights)
-    #     var = _tf.einsum("xa,xy->ya", var, weights ** 2)
-    #     explained_var = _tf.einsum("xa,xy->ya", explained_var, weights ** 2)
-    #
-    #     return mu, var, explained_var
 
 
 class SelectInput(_FunctionalLatentVariable):
@@ -6630,25 +6554,6 @@ class Exponentiation(_FunctionalLatentVariable):
         self._size = parent.size
         self.propagates_inducing_points = False
 
-    # def refresh(self, jitter=1e-6):
-        # amp_mean = self.parameters["amp_mean"].get_value()
-        # amp_scale = self.parameters["amp_scale"].get_value()
-
-        # self.parent.refresh(jitter)
-
-        # if self.parent.inducing_points is not None:
-        #     ip = self.parent.inducing_points
-        #     ip_var = self.parent.inducing_points_variance
-        #
-        #     ip = ip * _tf.sqrt(amp_scale) + amp_mean
-        #     ip_var = ip_var * amp_scale
-        #
-        #     amp_mu = _tf.exp(ip) * (1 + 0.5 * ip_var)
-        #     amp_var = _tf.exp(2 * ip) * ip_var * (1 + ip_var)
-        #
-        #     self.inducing_points = amp_mu
-        #     self.inducing_points_variance = amp_var
-
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
 
@@ -6744,33 +6649,6 @@ class Multiply(_Operation):
             [v.simulate(n_sim, [seed[0] + i, seed[1]])
              for i, v in enumerate(self.parents)], axis=0)
         return _tf.reduce_prod(all_sims, axis=0)
-
-    # def predict_directions(self, x, dir_x, jitter=1e-6):
-    #     all_mu = []
-    #     all_var = []
-    #     all_explained_var = []
-    #
-    #     for i, v in enumerate(self.parents):
-    #         mu, var, explained_var = v.predict_directions(x, dir_x, jitter)
-    #         all_mu.append(mu)
-    #         all_var.append(var)
-    #         all_explained_var.append(explained_var)
-    #
-    #     all_mu = _tf.stack(all_mu, axis=0)
-    #     all_var = _tf.stack(all_var, axis=0)
-    #
-    #     pred_mu = _tf.reduce_prod(all_mu, axis=0)
-    #     pred_var = _tf.reduce_prod(all_mu[:, :, :, 0] ** 2 + all_var, axis=0) \
-    #                - _tf.reduce_prod(all_mu[:, :, :, 0] ** 2, axis=0)
-    #
-    #     pred_explained_var = \
-    #         _tf.reduce_prod(
-    #             all_mu[:, :, :, 0] ** 2 + all_var + all_explained_var,
-    #             axis=0) \
-    #         - _tf.reduce_prod(all_mu[:, :, :, 0] ** 2, axis=0) \
-    #         - pred_var
-    #
-    #     return pred_mu, pred_var, pred_explained_var
 
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
@@ -7025,27 +6903,6 @@ class Add(_Operation):
             [v.simulate(n_sim, [seed[0] + i, seed[1]])
              for i, v in enumerate(self.parents)], axis=-1)
         return _tf.reduce_sum(all_sims, axis=-1)
-
-    # def predict_directions(self, x, dir_x, jitter=1e-6):
-    #     all_mu = []
-    #     all_var = []
-    #     all_explained_var = []
-    #
-    #     for i, v in enumerate(self.parents):
-    #         mu, var, explained_var = v.predict_directions(x, dir_x, jitter)
-    #         all_mu.append(mu)
-    #         all_var.append(var)
-    #         all_explained_var.append(explained_var)
-    #
-    #     all_mu = _tf.stack(all_mu, axis=-1)
-    #     all_var = _tf.stack(all_var, axis=-1)
-    #     all_explained_var = _tf.stack(all_explained_var, axis=-1)
-    #
-    #     all_mu = _tf.reduce_sum(all_mu, axis=-1)
-    #     all_var = _tf.reduce_sum(all_var, axis=-1)
-    #     all_explained_var = _tf.reduce_sum(all_explained_var, axis=-1)
-    #
-    #     return all_mu, all_var, all_explained_var
 
     def kl_divergence(self):
         return _tf.constant(0.0, _tf.float64)
@@ -8082,21 +7939,6 @@ class GPWalk(_FunctionalLatentVariable):
         self.inducing_points_variance = tuple(all_ip_var)
 
     def kl_divergence(self):
-        # return _tf.constant(0.0, _tf.float64)
-        # mu_1 = self.parent.parent.inducing_points
-        # var_1 = self.parent.parent.inducing_points_variance + 0.01
-
-        # mu_2 = self.inducing_points
-        # var_2 = self.inducing_points_variance
-
-        # kl = 0.5 * _tf.reduce_sum(
-        #     var_2 / var_1
-        #     - self.root.n_ip
-        #     + (mu_2 - mu_1)**2 / var_1
-        #     + _tf.math.log(var_1 / var_2)
-        # )
-        # kl = 0.5 * _tf.reduce_sum((mu_2 - mu_1) ** 2 / var_2)
-
         slots = _slots_of(self.root)
         if slots is not None:
             total = _tf.reduce_sum(self.expert_kl_terms() * slots.mask)
@@ -8174,63 +8016,6 @@ class GPWalk(_FunctionalLatentVariable):
         rnd = _simulation_normals([self.size, 1, n_sim], seed,
                                   key=self.name)
         return mu + rnd * _tf.sqrt(var[:, :, None])
-
-
-# class GaussianInput(_RootLatentVariable):
-#     def __init__(self, inducing_points, fix_inducing_points=True,
-#                  center=False):
-#         super().__init__()
-#         self._size = inducing_points.coordinates.shape[1]
-#         self.bounding_box = inducing_points.bounding_box
-#
-#         self.n_ip = inducing_points.coordinates.shape[0]
-#         self._add_parameter(
-#             "inducing_points",
-#             _gpr.RealParameter(
-#                 inducing_points.coordinates,
-#                 _np.tile(self.bounding_box.min, [self.n_ip, 1]),
-#                 _np.tile(self.bounding_box.max, [self.n_ip, 1]),
-#                 fixed=fix_inducing_points
-#             ))
-#         self._add_parameter(
-#             "inducing_points_variance",
-#             _gpr.PositiveParameter(
-#                 _np.ones_like(inducing_points.coordinates),
-#                 _np.ones_like(inducing_points.coordinates) * 0.01,
-#                 _np.ones_like(inducing_points.coordinates) * 10
-#             ))
-#
-#         self.center = _np.zeros_like(self.bounding_box.max)
-#         if center:
-#             self.center = 0.5 * (self.bounding_box.min + self.bounding_box.max)
-#
-#     def get_root_inducing_points(self):
-#         ip = self.parameters["inducing_points"].get_value()
-#         ip_var = self.parameters["inducing_points_variance"].get_value()
-#         return ip, ip_var
-#
-#     def refresh(self, jitter=1e-6):
-#         with _tf.name_scope("basic_input_refresh"):
-#             self.inducing_points = \
-#                 self.parameters["inducing_points"].get_value() - self.center
-#             self.inducing_points_variance = \
-#                 self.parameters["inducing_points_variance"].get_value()
-#
-#     def propagate(self, x, x_var=None):
-#         return x - self.center, x_var
-#
-#     def kl_divergence(self):
-#         return _tf.constant(0.0, _tf.float64)
-#
-#     def predict(self, x, x_var=None, n_sim=1, seed=(0, 0)):
-#         x = _tf.transpose(x - self.center)
-#         x_var = _tf.transpose(x_var)
-#         if n_sim > 0:
-#             sims = _tf.tile(x[:, :, None], [1, 1, n_sim])
-#             return x[:, :, None], x_var, sims, \
-#                    _tf.zeros_like(x_var), _tf.zeros_like(x_var)
-#         else:
-#             return x[:, :, None], x_var
 
 
 class MultiStructureGP(BasicGP):

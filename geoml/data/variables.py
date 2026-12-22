@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -1993,14 +1993,6 @@ class CompositionalVariable(VectorVariable):
         # out[_np.isnan(out)] = 1
         out = _np.where(has_value == 0.0, 1.0, out).astype(float)
         return out, has_value
-
-        # allowing partial missing data
-        # out = [self.components[label].measurements.values
-        #        for label in self.labels]
-        # out = _np.stack(out, axis=1)
-        # has_value = ~ _np.isnan(out)
-        # out[_np.isnan(out)] = 1
-        # return out, has_value
 
     @classmethod
     def from_variable(cls, coordinates, variable):
