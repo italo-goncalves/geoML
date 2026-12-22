@@ -728,21 +728,6 @@ def test_a_blocks_answer_does_not_depend_on_its_batch():
                        np.asarray(parts.variables["v"].simulations)[keep])
 
 
-def test_an_uncertain_input_gp_refuses_blocks():
-    data = _supported_model().data
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
-    leaf = latent.UncertainInputGP(root, size=1)
-    model = geoml.models.VGPNetwork(
-        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
-    blocks = _blocks()
-    with pytest.raises(ValueError, match="UncertainInputGP"):
-        model.predict(blocks, n_sim=2)
-    assert "v" not in blocks.variables
-
-
 def test_points_holding_a_support_are_predicted_over_it():
     model = _supported_model()
     target = _points(6)

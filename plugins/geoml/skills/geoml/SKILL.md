@@ -283,7 +283,8 @@ in the catalogue.
   saved before keeps 0.9.3's realizations, which held only the explained
   part -- a third to three fifths of a deep model's variance. On a
   `GaussianInput` a `BasicGP` takes the mixture's moments (the variance of
-  the mean over the input included); `UncertainInputGP` is deprecated. A
+  the mean over the input included); `UncertainInputGP` and `AdditiveGP`
+  were removed in 1.0 and refuse to be built. A
   location error is still better
   left untold: a noise term absorbs it. That variance costs time and
   memory in proportion to the inducing points; experts do not shorten it,
@@ -334,8 +335,9 @@ in the catalogue.
   above the noise floor (a block the model is merely unsure about is left
   whole, however its mean wobbles across a cut-off) -- predict what the
   split made. A block is predicted as one row through its support, its
-  sub-blocks, so a network that cannot read a support (`UncertainInputGP`,
-  `GradientConstrainedInput`) refuses a block model. A categorical prediction on blocks holds each category's
+  sub-blocks, so a network that cannot read a support (one holding a
+  `GradientConstrainedInput`) refuses a block model. A categorical
+  prediction on blocks holds each category's
   `proportion` of each block in every realization (its mean is
   `probability`) and the spread inside the block (`dispersion`), and a
   block is split where a category's contact runs through it. `MeshSet` contours a column for the prediction and every

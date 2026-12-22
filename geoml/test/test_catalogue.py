@@ -272,8 +272,8 @@ def _calls(cls):
         return [((_points(), _directions(),
                   kr.Covariance(kr.Gaussian(), tr.Isotropic(30.0))),
                  {"size": s}) for s in (1, 2)]
-    if cls in (latent.BasicGP, latent.AdditiveGP, latent.UncertainInputGP,
-               latent.MultiStructureGP, latent.RadialTrend):
+    if cls in (latent.BasicGP, latent.MultiStructureGP,
+               latent.RadialTrend):
         return [((root,), {"size": s}) for s in (1, 3)]
     if cls is latent.Linear:
         return [((_gp(root, 3),), {"size": s}) for s in (1, 2)]
@@ -757,8 +757,7 @@ def _conditioned_builds():
     """`(class, args, kwargs, facts)`: each condition a declaration states,
     built true and false. The facts are what no argument says."""
     builds = []
-    for cls in (latent.BasicGP, latent.UncertainInputGP,
-                latent.MultiStructureGP):
+    for cls in (latent.BasicGP, latent.MultiStructureGP):
         for fixed in (True, False):
             args, kwargs = _calls(cls)[0]
             builds.append((cls, args, dict(kwargs, fix_range=fixed), {}))
@@ -1303,8 +1302,6 @@ def _declared_refusal(leaf, options):
         rule = joint.get("random_below")
         if rule == "refused" and any(random):
             return True
-        if rule == "inputs" and any(r is True for r in random):
-            return True
         if rule == "kernel" and any(random) \
                 and not kernel["uncertain_input"]:
             return True
@@ -1312,12 +1309,6 @@ def _declared_refusal(leaf, options):
             return True
         if "field_kernel" in joint \
                 and not _joint(node.field.kernel)["uncertain_input"]:
-            return True
-        if options.full_variance \
-                and options.deep_moments in joint.get(
-                    "deep_moments_refused", ()) \
-                and any(r is True and _category(p) != "input"
-                        for p, r in zip(below, random)):
             return True
     return False
 
@@ -1335,8 +1326,7 @@ def _checked_refusal(leaf, options):
 
 KERNELS = [c for c in catalogue.classes()
            if c._catalogue["category"] == "kernel"]
-GP_NODES = [latent.BasicGP, latent.AdditiveGP, latent.UncertainInputGP,
-            latent.MultiStructureGP]
+GP_NODES = [latent.BasicGP, latent.MultiStructureGP]
 
 
 def _below():
@@ -1413,17 +1403,6 @@ def test_a_walk_a_trend_and_the_inputs_are_refused_as_declared():
     for leaf in cases:
         assert _declared_refusal(leaf, options) \
             == _checked_refusal(leaf, options), leaf.name
-
-
-def test_the_options_and_the_deep_moments_are_refused_as_declared():
-    for below in ("input", "gp", "gaussian input", "walk"):
-        leaf = latent.AdditiveGP(_below()[below], size=1)
-        for full in (False, True):
-            for form in ("quadrature", "hinge", "blur", "bound"):
-                options = _options(full_variance=full, deep_moments=form)
-                assert _declared_refusal(leaf, options) \
-                    == _checked_refusal(leaf, options), (below, full, form)
-    assert not _declared_refusal(_gp(_root(), 1), _options())
 
 
 def test_the_workflow_names_a_height_interpolated_over_a_grid(built):

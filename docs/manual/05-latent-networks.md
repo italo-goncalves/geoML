@@ -27,8 +27,8 @@ of the posterior's mean over the input as well, in closed form for the
 Gaussian kernel and over 64 points of the input for the others. So such a
 row is used for what it says rather than dropped or imputed. Before 0.9.0
 `BasicGP` read an uncertain input through an inflated kernel, measured to
-understate the spread several times over, and `UncertainInputGP`, now
-deprecated, integrated over it by quadrature. For a location error a noise
+understate the spread several times over, and `UncertainInputGP`, removed
+in 1.0, integrated over it by quadrature. For a location error a noise
 term already absorbs, telling the model nothing was measured the better
 choice. The variance of the mean reads the kernel at 64 points of every
 uncertain input against every inducing point, so it costs time and memory

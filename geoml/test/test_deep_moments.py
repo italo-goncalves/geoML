@@ -34,15 +34,16 @@ def test_a_new_model_takes_the_hinge_and_an_older_save_the_quadrature():
         geoml.models.GPOptions(deep_moments="exact")
 
 
-def _two_layers(kernel, form, node=geoml.latent.BasicGP):
-    """A `node` of `kernel` reading the coordinates and a GP below them."""
+def _two_layers(kernel, form):
+    """A GP of `kernel` reading the coordinates and a GP below them."""
     x = np.random.default_rng(0).uniform(0, 10, (30, 2))
     data = geoml.data.PointData.from_array(x, ["X", "Y"])
     data.add_continuous_variable("v", np.sin(x[:, 0]))
     root = geoml.latent.BasicInput(geoml.data.inducing.from_kmeans(
         data, 8, seed=0), transform=geoml.transform.Isotropic(5.0))
-    leaf = node(geoml.latent.Concatenate(root, geoml.latent.BasicGP(root)),
-                kernel=getattr(geoml.kernels, kernel)())
+    leaf = geoml.latent.BasicGP(
+        geoml.latent.Concatenate(root, geoml.latent.BasicGP(root)),
+        kernel=getattr(geoml.kernels, kernel)())
     return geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
         options=geoml.models.GPOptions(verbose=False, deep_moments=form))
@@ -69,16 +70,6 @@ def test_the_bound_warns_where_it_is_slow_or_falls_back(kernel, form, says,
     assert model.latent_network._form_for(form) == (
         "quadrature" if (kernel, form) == ("RationalQuadratic", "bound")
         else form)
-
-
-def test_an_additive_gp_takes_the_quadrature_or_the_bound_s_fallback():
-    for form in ("hinge", "blur"):
-        with pytest.raises(ValueError, match="AdditiveGP|averages"):
-            _two_layers("Gaussian", form, geoml.latent.AdditiveGP)
-    with pytest.warns(UserWarning, match="takes the quadrature"):
-        model = _two_layers("Gaussian", "bound", geoml.latent.AdditiveGP)
-    assert model.latent_network._form_for("bound") == "quadrature"
-    _two_layers("Gaussian", "quadrature", geoml.latent.AdditiveGP)
 
 
 def test_the_bound_s_divergence_majorizes_the_divergence():

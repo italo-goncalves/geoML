@@ -111,13 +111,12 @@ node's constructor refuses every kernel that is no such mixture
 and "below" reaching through every node between: `random` (`true`, or
 `"input"` for `GaussianInput`), its output random to every node above it;
 `random_below`, what it needs where a random node lies below it --
-`"kernel"` a kernel with `uncertain_input`, `"inputs"` random inputs only
-(`UncertainInputGP`), `"refused"` none (`RadialTrend`); `read_by_gp: false`,
-no GP node above it, directly or through nodes passing the inducing points
-on (`GradientConstrainedInput`, `UncertainInputGP`); `field_kernel`, the
-walk's field taking an uncertain input; and `deep_moments_refused` on
-`AdditiveGP`, the `deep_moments` it refuses under `full_variance=True` where
-a random node other than an input lies below it. A node declaring nothing
+`"kernel"` a kernel with `uncertain_input`, `"refused"` none
+(`RadialTrend`); `read_by_gp: false`, no GP node above it, directly or
+through nodes passing the inducing points on (`GradientConstrainedInput`);
+and `field_kernel`, the walk's field taking an uncertain input.
+(`"inputs"` and `deep_moments_refused` were `UncertainInputGP`'s and
+`AdditiveGP`'s, removed with them in 1.0.) A node declaring nothing
 has no rule. The options' own entry says `joint.requires`, the other
 options the rule needs: none since 1.0, when `expert_propagation` went
 with the consensus rule, and the key stays, empty. `test_catalogue.py` builds every GP node
@@ -160,7 +159,7 @@ caught or would have caught it:
 ## Stability
 
 By the user's choice, conservatively: experimental are the two flows, the
-four fault transforms, `GaussianInput`, `UncertainInputGP`, `Mixture` and
+four fault transforms, `GaussianInput`, `Mixture` and
 the legacy `Spline` warping; internal are `geoml.latent.fourier`,
 `BellFault2D` (kept for saved models), `NormalizeWithBoundingBox` (a
 `BoundingBox` argument no store can hold) and `GradientIndicator` (built by

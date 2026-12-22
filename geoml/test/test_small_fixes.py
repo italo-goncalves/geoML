@@ -24,32 +24,20 @@ def _points(n=30, seed=0):
     return point
 
 
-def test_directional_data_reach_a_variable_named_as_a_string():
-    """`variables="v"` used to walk the letters of the name, so the
-    directional measurements of "v" were looked up under nothing they could
-    match whenever the name was longer than one letter."""
+def test_a_network_refuses_directional_data():
+    """`VGPNetwork(directional_data=)` was accepted and failed at the first
+    training step on a `BasicGP`, which has no directional prediction."""
     point = _points()
-    point.add_continuous_variable("grade", point.get("v").measurements.values)
-    rng = np.random.default_rng(1)
-    df = pd.DataFrame({"c0": rng.uniform(0, 100, 10),
-                       "c1": rng.uniform(0, 100, 10),
-                       "dx": np.ones(10), "dy": np.zeros(10)})
+    df = pd.DataFrame({"c0": [10.0, 20.0], "c1": [30.0, 40.0],
+                       "dx": np.ones(2), "dy": np.zeros(2)})
     dirs = geoml.data.DirectionalData(df, ["c0", "c1"], ["dx", "dy"])
-    dirs.add_continuous_variable("grade", np.full(10, 0.5))
-
-    def build(variables):
-        geoml.set_seed(1234)
-        root = latent.BasicInput(_points(6, seed=2),
-                                 transform=tr.Isotropic(40))
-        gp = latent.BasicGP(root, size=1)
-        return geoml.models.VGPNetwork(
-            point, variables, geoml.likelihood.Gaussian(), gp,
-            directional_data=dirs,
+    dirs.add_continuous_variable("v", np.full(2, 0.5))
+    root = latent.BasicInput(_points(6, seed=2), transform=tr.Isotropic(40))
+    with pytest.raises(NotImplementedError, match="GradientConstrainedInput"):
+        geoml.models.VGPNetwork(
+            point, "v", geoml.likelihood.Gaussian(),
+            latent.BasicGP(root, size=1), directional_data=dirs,
             options=geoml.models.GPOptions(verbose=False))
-
-    as_string, as_list = build("grade"), build(["grade"])
-    np.testing.assert_array_equal(as_string.y_dir, as_list.y_dir)
-    np.testing.assert_array_equal(as_string.y_dir, np.full([10, 1], 0.5))
 
 
 def test_a_projection_to_1d_can_point_into_any_quadrant():

@@ -14,9 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-# ProjectedVGP stays out on purpose: importable for old saves, unadvertised
-# until its latent side (geoml.latent.fourier) earns tests.
-__all__ = ["GP", "GPEnsemble", "Normalizer", "StructuralField", "GPOptions",
+__all__ = ["GP", "GPEnsemble", "StructuralField", "GPOptions",
            "VGPNetwork", "refine", "cross_validate", "score_measurements",
            "conformalize",
            "ConformalCalibration"]
@@ -347,14 +345,12 @@ class GPOptions(_ModelOptions):
             inputs, and a walk is what makes its reader's uncertain: under
             `"bound"` a walk may train to nothing (on the manual's folded
             vein its reach went to 0.02, and the deep map to the stationary
-            one). The rational quadratic kernel and
-            `AdditiveGP` keep the quadrature under `"bound"`, with a
-            warning, and `AdditiveGP` refuses `"hinge"` and `"blur"`.
+            one). The rational quadratic kernel keeps the quadrature
+            under `"bound"`, with a warning.
         expert_weights : {"variance", "coverage"} or None
             How a GP node weights its experts where they meet. `None` (the
             default) takes `"coverage"` wherever the network can, and
-            `"variance"` with an `UncertainInputGP` or a
-            `GradientConstrainedInput`. `"variance"`
+            `"variance"` with a `GradientConstrainedInput`. `"variance"`
             (what a model saved before 0.10.6 keeps) weights each by the
             variance it explains there, `(1 - v) / v`, normalized over the
             experts, so the weights move with training and every expert is
@@ -369,7 +365,7 @@ class GPOptions(_ModelOptions):
             uncertain input, `predict` then computes each group of locations
             with only its own experts. Needs inputs that are a
             `BasicInput` or a `GaussianInput` (weighted at its mean);
-            `UncertainInputGP` and `GradientConstrainedInput` refuse it.
+            a `GradientConstrainedInput` refuses it.
         expert_temperature : float
             The power the raw weights are raised to before they are
             normalized, under either rule: above one, each location leans
@@ -1026,8 +1022,9 @@ class VGPNetwork(_GPModel):
         summed and split among them in order. Several leaves may share
         parents, or sit on separate trees with roots of their own.
     directional_data
-        Structural measurements, whose variable is taken as the gradient of
-        the modelled field.
+        Not implemented: anything but `None` raises `NotImplementedError`.
+        Structural measurements reach a model through a
+        `GradientConstrainedInput`, or through `GP` and `StructuralField`.
     options
         Training and prediction settings.
 
@@ -1061,6 +1058,11 @@ class VGPNetwork(_GPModel):
                  latent_network: "_latent.network._LatentVariable | Sequence[_latent.network._LatentVariable] | None" = None,
                  directional_data: "_data.DirectionalData | None" = None,
                  options: "GPOptions | None" = None):
+        if directional_data is not None:
+            raise NotImplementedError(
+                "a VGPNetwork does not take directional data: put the "
+                "measurements in a GradientConstrainedInput, or use GP or "
+                "StructuralField")
         super().__init__(options=options)
 
         self.data = data
@@ -1207,40 +1209,6 @@ class VGPNetwork(_GPModel):
                     f"Variable {v!r}{_data_column(self.likelihoods[i], error, data.variables[v])}: {error}",
                     error.warping, error.column, error.count) from error
 
-        # directions
-        self.directional_likelihood = _lk.GradientIndicator()
-        # self.directional_likelihood = _lk.Gaussian()
-        # self.directional_likelihood.parameters["noise"].set_value(1e-6)
-        self.directional_data = directional_data
-        self.total_data_dir = 0
-        self.y_dir = None
-        self.has_value_dir = None
-        self.var_lengths_dir = None
-
-        if directional_data is not None:
-            if self.data.n_dim != directional_data.n_dim:
-                raise ValueError("the directional data must have the"
-                                 "same number of dimensions as the"
-                                 "point data")
-
-            self.var_lengths_dir = [1] * sum(self.var_lengths)
-
-            y_dir, has_value_dir = [], []
-            for v, s in zip(self.variables, self.var_lengths):
-                if v in directional_data.variables.keys():
-                    y_v, h_v = directional_data.variables[v].get_measurements()
-                    y_dir.append(_np.tile(y_v, [1, s]))
-                    has_value_dir.append(_np.tile(h_v, [1, s]))
-                else:
-                    y_dir.append(_np.zeros([directional_data.n_data, s]))
-                    has_value_dir.append(_np.ones([directional_data.n_data, s]))
-            y_dir = _np.concatenate(y_dir, axis=1)
-            has_value_dir = _np.concatenate(has_value_dir, axis=1)
-
-            self.y_dir = y_dir.copy()
-            self.has_value_dir = has_value_dir.copy()
-            self.total_data_dir = _np.sum(self.has_value_dir)
-
         # optimizer
         self.training_log = []
         # where each cycle of stochastic EM began in the log, and the state
@@ -1368,36 +1336,32 @@ class VGPNetwork(_GPModel):
     def _expert_weights(self):
         """The expert weights in force (`GPOptions.expert_weights`): a
         model saved before 0.10.6 keeps `"variance"`, and `None` takes
-        `"coverage"` wherever the network can -- not under the marginal
-        rule, nor with an `UncertainInputGP` or a
+        `"coverage"` wherever the network can -- not with a
         `GradientConstrainedInput` -- and `"variance"` there; the balanced
         blend has no such fallback."""
         rule = getattr(self.options, "expert_weights", "variance")
         if rule is not None:
             return rule
         network = _latent.network
-        if not any(isinstance(node, (
-                    network.GradientConstrainedInput,
-                    network.UncertainInputGP)) for node in self._nodes()):
+        if not any(isinstance(node, network.GradientConstrainedInput)
+                   for node in self._nodes()):
             return "coverage"
         if getattr(self.options, "expert_blend", "moments") == "balanced":
             raise ValueError(
                 "the balanced blend takes fixed weights, which this network "
-                "cannot: it holds an UncertainInputGP or a "
-                "GradientConstrainedInput")
+                "cannot: it holds a GradientConstrainedInput")
         return "variance"
 
     def _check_fixed_weights(self, value):
         """Refuses what fixed expert weights cannot weight: a location with
         no coordinates of its own to read them at (a
-        `GradientConstrainedInput`, `UncertainInputGP`'s nodes), and under
+        `GradientConstrainedInput`), and under
         the balanced blend an expert that is read as a prediction of the
         field rather than a part of it."""
         network = _latent.network
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
-            if isinstance(node, (network.GradientConstrainedInput,
-                                 network.UncertainInputGP)):
+            if isinstance(node, network.GradientConstrainedInput):
                 raise ValueError(
                     "%s weights its experts at locations of its own, and "
                     "takes expert_weights='variance'" % name)
@@ -1580,16 +1544,7 @@ class VGPNetwork(_GPModel):
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
             if isinstance(node, network._GPNode):
-                if isinstance(node, network.UncertainInputGP):
-                    if any(isinstance(p, random[:3])
-                           for p in node.get_unique_parents()) \
-                            or network._feeds_gp(node):
-                        raise ValueError(
-                            "%s integrates over its own input's marginal; "
-                            "under the expected kernel it reads an input or "
-                            "a GaussianInput and no GP node reads it -- a "
-                            "BasicGP takes the rest" % name)
-                elif self._full_variance() and node._READS_CHAIN \
+                if self._full_variance() \
                         and getattr(node, "_CONDITIONED_SECOND_MOMENT",
                                     False) \
                         and any(isinstance(p, (network._GPNode,
@@ -1609,25 +1564,16 @@ class VGPNetwork(_GPModel):
                     "node may not read it" % name)
 
     def _check_deep_moments(self, node, name):
-        """Refuses `GPOptions.deep_moments` "hinge" and "blur" at an
-        `AdditiveGP` whose inducing points are uncertain, and warns where
-        "bound" falls back on the quadrature (`BasicGP._deep_form`) or
-        takes a kernel of several components."""
+        """Warns where `GPOptions.deep_moments` "bound" falls back on the
+        quadrature (`BasicGP._deep_form`) or takes a kernel of several
+        components."""
         form = getattr(self.options, "deep_moments", "quadrature")
-        if form in ("hinge", "blur") \
-                and isinstance(node, _latent.network.AdditiveGP):
-            raise ValueError(
-                "%s averages its kernels over the dimensions, which the "
-                "%r deep moments do not take: set deep_moments='bound' or "
-                "'quadrature'" % (name, form))
         if form == "bound" and node._form_for(form) == "quadrature":
             warnings.warn(
                 "%s has no closed form for the bound's deep moments "
-                "(deep_moments='bound'), %s, and takes the quadrature"
-                % (name, "its kernels being averaged"
-                   if isinstance(node, _latent.network.AdditiveGP)
-                   else "its %s kernel's components moving with a trained "
-                        "parameter" % type(node.kernel).__name__),
+                "(deep_moments='bound'), its %s kernel's components moving "
+                "with a trained parameter, and takes the quadrature"
+                % (name, type(node.kernel).__name__),
                 stacklevel=4)
         elif form == "bound" and type(node.kernel) is not _kr.Gaussian:
             # 36 pairs of components against the Gaussian's one: measured
@@ -1682,8 +1628,7 @@ class VGPNetwork(_GPModel):
     # for the model kept the first setting's graph and answered under every
     # later one
     def _training_elbo(self, x, y, has_value, training_inputs,
-                       x_dir=None, directions=None, y_dir=None,
-                       has_value_directions=None, x_var=None,
+                       x_var=None,
                        samples=20, seed=0, jitter=1e-6, censoring=None,
                        support=None):
         self._refresh(jitter)
@@ -1692,11 +1637,6 @@ class VGPNetwork(_GPModel):
         elbo = self._log_lik(x, y, has_value, training_inputs,
                              x_var=x_var, samples=samples, seed=seed,
                              censoring=censoring, support=support)
-
-        # ELBO for directions
-        if x_dir is not None:
-            elbo = elbo + self._log_lik_directions(
-                x_dir, directions, y_dir, has_value_directions)
 
         # KL-divergence, over every node once: a parent two leaves share
         # is one distribution and pays one price
@@ -1789,36 +1729,6 @@ class VGPNetwork(_GPModel):
                     inp = dict(inp, censoring=c_i)
                 elbo = elbo + likelihood.log_lik(
                     mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
-
-            return elbo
-
-    @_tf.function
-    def _log_lik_directions(self, x_dir, directions, y_dir, has_value):
-        with _tf.name_scope("batched_elbo_directions"):
-            # prediction, per leaf; the directional likelihood is one column
-            # at a time, so the leaves' columns are joined and split by
-            # column rather than by likelihood
-            mus, vars_ = [], []
-            for leaf in self.leaves:
-                mu, var, _ = leaf.predict_directions(x_dir, directions)
-                mus.append(_tf.transpose(mu[:, :, 0]))
-                vars_.append(_tf.transpose(var))
-            mu = _tf.concat(mus, axis=1) if len(mus) > 1 else mus[0]
-            var = _tf.concat(vars_, axis=1) if len(vars_) > 1 else vars_[0]
-
-            # likelihood
-            y_s = _tf.split(y_dir, self.var_lengths_dir, axis=1)
-            mu = _tf.split(mu, self.var_lengths_dir, axis=1)
-            var = _tf.split(var, self.var_lengths_dir, axis=1)
-            hv = _tf.split(has_value, self.var_lengths_dir, axis=1)
-            elbo = _tf.constant(0.0, _tf.float64)
-            for mu_i, var_i, y_i, hv_i in zip(mu, var, y_s, hv):
-                elbo = elbo + self.directional_likelihood.log_lik(
-                    mu_i, var_i, y_i, hv_i)
-
-            # batch weight
-            batch_size = _tf.cast(_tf.shape(x_dir)[0], _tf.float64)
-            elbo = elbo * self.total_data_dir / batch_size
 
             return elbo
 
@@ -2420,17 +2330,6 @@ class VGPNetwork(_GPModel):
                     and all(a is b for a, b in zip(cached_variables, variables)):
                 return step
 
-        directions = {}
-        if self.directional_data is not None:
-            directions = dict(
-                x_dir=_tf.constant(
-                    self.directional_data.coordinates, _tf.float64),
-                directions=_tf.constant(
-                    self.directional_data.directions, _tf.float64),
-                y_dir=_tf.constant(self.y_dir, _tf.float64),
-                has_value_directions=_tf.constant(
-                    self.has_value_dir, _tf.float64))
-
         # the objective as a function of this step's own: a step whose first
         # call creates the optimizer's slots is traced twice, and the
         # objective once for both; built anew with the step, so a new setting
@@ -2445,8 +2344,7 @@ class VGPNetwork(_GPModel):
                     censoring=censoring, support=support,
                     samples=self.options.training_samples,
                     jitter=self.options.jitter,
-                    seed=self._training_seed(),
-                    **directions)
+                    seed=self._training_seed())
             self.optimizer.apply_gradients(
                 zip(tape.gradient(loss, variables), variables))
 
@@ -3225,17 +3123,12 @@ class VGPNetwork(_GPModel):
     def _expert_structure(self):
         """The inputs whose experts an expert-by-expert pass visits, in the
         network's order, and each one's GP nodes, after refusing what it
-        cannot handle: directional data, an input other than a
+        cannot handle: an input other than a
         `BasicInput`, and the nodes with no expert-by-expert path --
-        `AdditiveGP`, `UncertainInputGP`, `GradientConstrainedInput`,
-        `RadialTrend`, `GaussianMixture`."""
+        `GradientConstrainedInput`, `RadialTrend`, `GaussianMixture`."""
         network = _latent.network
-        if self.directional_data is not None:
-            raise ValueError("training and predicting by expert does not "
-                             "take directional data")
         nodes = self._nodes()
-        refused = (network.AdditiveGP, network.UncertainInputGP,
-                   network.GradientConstrainedInput, network.RadialTrend,
+        refused = (network.GradientConstrainedInput, network.RadialTrend,
                    network.GaussianMixture)
         for node in nodes:
             if isinstance(node, refused):
@@ -4959,7 +4852,7 @@ class VGPNetwork(_GPModel):
         """Why the network cannot average over a support, or None.
 
         Every GP node reads a support by its kernel (`docs/support.md`);
-        `UncertainInputGP` and `GradientConstrainedInput` read none.
+        a `GradientConstrainedInput` reads none.
         Until 0.11.0 such a network predicted a block model by fanning its
         blocks out into their sub-blocks as points; it now refuses one.
         """
@@ -4972,10 +4865,6 @@ class VGPNetwork(_GPModel):
                         "predict at points" % name)
             if not isinstance(node, network._GPNode):
                 continue
-            if isinstance(node, network.UncertainInputGP):
-                return ("%s, deprecated since 0.9.0, reads no support: "
-                        "take a BasicGP on a GaussianInput, or predict at "
-                        "points" % name)
             if type(node)._supported is network._GPNode._supported:
                 return ("%s reads no support: predict at points" % name)
         return None
@@ -6942,151 +6831,6 @@ class GPEnsemble(_EnsembleModel):
                 print("Training model %d of %d" % (i + 1, len(self.models)))
 
             model.train(max_iter=max_iter)
-
-
-class Normalizer(_GPModel):
-    """Trainable data normalizer."""
-    def __init__(self, warping, options=None):
-        """
-        Trainable data normalizer.
-
-        This model will fit a `warping` object to a data vector, allowing its transformation to a Gaussian
-        distribution with zero mean and unit variance.
-
-        Parameters
-        ----------
-        warping
-            An object from the `warping` module.
-        options : GPOptions
-            Additional configurations.
-        """
-        super().__init__(options)
-        self.warping = self._register(warping)
-
-        self.training_log = []
-        # self.optimizer = _tf.keras.optimizers.Nadam(
-        #     _tf.keras.optimizers.schedules.ExponentialDecay(1e-1, 1, 0.99),
-        # )
-        self.optimizer = _tf.keras.optimizers.Adam(
-            _tf.keras.optimizers.schedules.ExponentialDecay(1e-1, 1, 0.999),
-            amsgrad=True#, clipvalue=0.001
-        )
-
-        self.objective = _tf.Variable(_tf.constant(0.0, _tf.float64))
-
-    def normalize(self, x, max_iter=250):
-        """
-        Model training.
-
-        Parameters
-        ----------
-        x : array-like
-            The data vector to train on.
-        max_iter : int
-            The number of iterations to run.
-        """
-        if len(self.all_parameters) == 0:
-            warnings.warn("No trainable parameters.")
-            return None
-
-        model_variables = self.get_unfixed_variables()
-        if len(model_variables) == 0:
-            warnings.warn("All parameters are fixed. Unfix one or more "
-                          "parameters to continue.")
-            return None
-
-        self.warping.initialize(x)
-
-        def loss():
-            x_warp = self.warping.forward(x)
-            mean = _tf.reduce_mean(x_warp, axis=0, keepdims=True)
-            var = _tf.math.reduce_variance(x_warp, axis=0, keepdims=True)
-            std = _tf.sqrt(var)
-            log_derivative = self.warping.log_derivative(x)
-
-            # kl = _tf.reduce_sum(_tf.math.log(std) + (1 + mean ** 2) / (2 * var) - 0.5)
-            kl = _tf.reduce_sum(var + mean**2 - 1 - _tf.math.log(var)) * 0.5
-            density = _tf.reduce_mean(_tf.reduce_sum(-x_warp**2 / 2, axis=1, keepdims=True) + log_derivative)
-            obj = density #- kl
-
-            self.objective.assign(obj)
-            return -obj
-
-        for i in range(max_iter):
-            # self.optimizer.minimize(loss, model_variables)
-            _tftools.training_step(self.optimizer, loss, model_variables)
-
-            for pr in self._all_parameters:
-                pr.refresh()
-
-            current_elbo = self.objective.numpy()
-            self.training_log.append(current_elbo)
-
-            if self.options.verbose:
-                print("\rIteration %s | Objective: %s" %
-                      (str(i + 1), str(current_elbo)), end="")
-
-
-class ProjectedVGP(VGPNetwork):
-    def _log_lik(self, x, y, has_value, training_inputs, x_var=None,
-                 samples=20, seed=0, censoring=None, support=None):
-        if support is not None:
-            raise NotImplementedError("ProjectedVGP does not read a support")
-        with _tf.name_scope("batched_elbo"):
-            # prediction, per leaf
-            per_leaf = [leaf.predict(x, n_sim=samples, seed=[seed, 0])
-                        for leaf in self.leaves]
-            sims = self._by_likelihood(per_leaf)
-            mu = [s[:, :, 0] for s in sims]          # dummy
-            var = [s[:, :, 0] ** 2 for s in sims]    # dummy
-
-            # likelihood
-            y_s = _tf.split(y, self.var_lengths, axis=1)
-            hv = _tf.split(has_value, self.var_lengths, axis=1)
-            codes = [None] * len(self.variables) if censoring is None \
-                else _tf.split(censoring, self.var_lengths, axis=1)
-
-            elbo = _tf.constant(0.0, _tf.float64)
-            for likelihood, mu_i, var_i, y_i, hv_i, sim_i, inp, c_i in zip(
-                    self.likelihoods, mu, var, y_s,
-                    hv, sims, training_inputs, codes):
-                if inp.get("per_column") and c_i is not None:
-                    inp = dict(inp, censoring=c_i)
-                elbo = elbo + likelihood.log_lik(
-                    mu_i, var_i, y_i, hv_i, samples=sim_i, **inp)
-
-            # batch weight
-            batch_size = _tf.reduce_sum(has_value)
-            elbo = elbo * self.total_data / batch_size
-
-            return elbo
-
-    def predict_node(self, node, newdata, n_sim=None, name=None,
-                     labels=None, where=None):
-        # a projected node's `predict` returns realizations alone
-        raise NotImplementedError(
-            "predict_node is for inducing-point networks; a ProjectedVGP's "
-            "nodes report realizations only")
-
-    def _predict_raw(self, x_new, variable_inputs, x_var=None,
-                     n_sim=1, seed=0, jitter=1e-6, include_noise=True):
-        # `predict_raw` is inherited: it compiles this the way the options ask.
-        self._refresh(jitter)
-
-        with _tf.name_scope("Prediction"):
-            per_leaf = [leaf.predict(x_new, n_sim=n_sim, seed=[seed, 0])
-                        for leaf in self.leaves]
-            pred_sim = self._by_likelihood(per_leaf)
-            pred_mu = [s[:, :, 0] for s in pred_sim]         # dummy
-            pred_var = [s[:, :, 0] ** 2 for s in pred_sim]   # dummy
-            pred_exp_var = pred_var                          # dummy
-
-            output = []
-            for mu, var, sim, exp_var, lik, v_inp in zip(
-                    pred_mu, pred_var, pred_sim, pred_exp_var,
-                    self.likelihoods, variable_inputs):
-                output.append(lik.predict(mu, var, sim, exp_var, include_noise=include_noise, **v_inp))
-            return output
 
 
 def search_throw(model: "VGPNetwork", fault: "_gpr.Parametric",

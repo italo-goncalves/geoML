@@ -2816,10 +2816,16 @@ model loaded and saved over its own store.
 
 ## 5. Housekeeping, docs and release
 
-**S — Deprecate `GaussianInput` at 1.0** (from `docs/support.md`, D7).
-Once `BasicInput` reads the location uncertainty, `GaussianInput` is an
-empty subclass kept so saves recording it open. Warn on construction at
-1.0; the path stays importable forever, as every recorded class's does.
+**S — Deprecate `GaussianInput`** (from `docs/support.md`, D7). Once
+`BasicInput` reads the location uncertainty, `GaussianInput` is an empty
+subclass kept so saves recording it open. Tried in the sweep before 1.0
+(2026-12-21) by setting `BasicInput._READS_UNCERTAINTY = True`, and put
+back: every model hands its input a variance of zeros, so every model
+then took the uncertain path and its bound moved at the 13th digit (all
+five models of the sweep's bit gate). The flip needs the call to say
+whether the container carries a variance at all -- a field of the setting,
+set at the fifteen or so places a model enters `_propagation` -- so that a
+container without one keeps the certain path to the bit.
 
 **S — A refined surface in the manual again** (filed 2026-10-29). Chapter
 17 moved to a 2D section of a folded vein, so the manual no longer shows
@@ -2830,8 +2836,9 @@ the mesh, coloured by the uncertainty. Chapter 12 teaches `refine` and
 rest. The 3D vein drillholes that chapter 17 used took 57 minutes a run
 at 0.9.12, so the example should be one a release can afford.
 
-**L — The sweep before 1.0** (planned 2026-12-21; the review's report is
-not in the repository). Seven pieces, each a pull request into `dev`:
+**Done — 1.0.0, but for the three things listed after the decisions.
+L — The sweep before 1.0** (planned 2026-12-21; the review's report is
+not in the repository). Seven pieces:
 1. Small bugs, a failing test first (`test_small_fixes.py`).
 2. Tidying with no change of behaviour: commented-out code, unused imports
    and helpers, stale docstrings, the licence header's "FOR a PARTICULAR",
@@ -2871,16 +2878,43 @@ The user's decisions (2026-12-21):
   `CenteredOrthonormalMatrix`, `RealParameter.randomize`) internal.
 - `AdditiveGP`'s implementation goes, its path staying importable as a
   class that refuses.
-Two further candidates are to be looked at again once this is done:
-`BasicGP`'s realization machinery as functions of the posterior factors
-in a module of its own, and one registry of containers in `data/io.py`.
+Not built, and why:
+- Piece 5's table per class. The allocator, the materializer and the
+  writer of a family of columns are `_Variable`'s, and a composition
+  shares the vector variable's `update`; but the classes' `update`
+  differ in what they squeeze, scale and derive rather than in a list of
+  columns, and a table would need nearly a kind per entry.
+- Piece 7's facade. `geoml.models.MEASUREMENT_LIMIT` is a public constant
+  a user sets on the module, and the network reads it as a global of its
+  own module: behind a facade the assignment would no longer reach it
+  unless the network looked the facade up at each call. The split is
+  mechanical otherwise (the file layers cleanly: options and base, the
+  legacy models, the network with its checks, the workflows); the user
+  should say how the constant is to be set first.
+- `GaussianInput`'s deprecation: the item above.
+The two further candidates, looked at again after the rest (2026-12-22):
+- `BasicGP`'s realization machinery as functions of the posterior factors
+  in a module of its own. Still speculative. `BasicGP` is 2077 lines after
+  the rules went, 633 of them in eleven methods that draw; one rule left
+  them one route per situation, which was the confusing part. They read
+  the node (its kernel, its slots, its root) throughout, so a module of
+  functions would take the node as an argument and move the lines without
+  narrowing what they know. Worth it when a second class needs the same
+  draw.
+- One registry of containers in `data/io.py`. Worth building, after 1.0:
+  `open` is a chain over sixteen container names and eleven variable
+  names, and the catalogue keeps a list of containers of its own; a
+  reader declared on each class is the pattern `_ZARR_ATTRS` already
+  follows. It touches the store's reader, so it wants the release's full
+  run behind it, and nothing in 1.0 waits on it.
 Found and left: `Anisotropy2DDynamic.refresh` inverts its blend without
 the `1e-9` its 3D sibling adds; a blend of two-dimensional rotations
 under 90 degrees apart with equal ranges cannot be singular, with unequal
 ranges nobody has shown it can, and adding the term moves every model
 that uses the transform at rounding.
 
-**L — Simplify after the expected kernel, breaking old saves** (agreed
+**Done — 1.0.0, in part: see the end of the item. L — Simplify after the
+expected kernel, breaking old saves** (agreed
 2026-10-08, after 0.9.0; a major version). 0.9.0 keeps every save opening
 by carrying two propagation rules side by side. Once the expected kernel
 has been in use for a release, drop what it made obsolete, and say in the
@@ -2916,6 +2950,28 @@ refits):
   new hole on the folded section against -10.7).
 Measure nothing new for it: it removes code whose replacement the 0.9.0
 gates passed.
+Built in 1.0.0 (2026-12-21): the two options and both old rules, the
+three kernels (and `Constant`) refused by the GP node itself, the walk's
+displacement term, `UncertainInputGP` and `AdditiveGP` as classes that
+refuse. A model saved under the joint rule with independent experts still
+opens; any other is refused by name. Measured for `UncertainInputGP`'s
+removal (Walker, 100 inducing points, 200 locations, input variance 0.01
+to 3 squared ranges, against the exact mixture by 3000 draws): `BasicGP`
+on a `GaussianInput` misses the variance by 0.5-1.8% and the mean by
+0.8-3.6%, 32 quadrature points by 0.8-3.1% and 0.7-23%. Left: `GPWalk`'s
+`precision` parameter stays registered and unread, so that a joint-rule
+save keeps its slots; `BoxCox`'s default shift and the `kernel` argument
+were not touched.
+
+**M — Directional data on a `BasicGP`** (filed 2026-12-21).
+`VGPNetwork(directional_data=)` raises `NotImplementedError` since 1.0:
+the bound it added called `predict_directions`, which `BasicGP` never had
+(the first training step failed inside the trace), and the path was
+removed with the copies the input and four operation nodes held.
+Structural
+measurements reach a network through `GradientConstrainedInput`. If they
+are to reach any network, the missing piece is the directional derivative
+of a GP node's moments, through `kernels`' exact `covariance_matrix_d1`.
 
 **S — XLA compiles a per-component `LinearCombination`'s prediction for
 ever on a GPU** (found 2026-12-14). `test_priors.py`'s

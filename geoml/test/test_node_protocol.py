@@ -116,3 +116,34 @@ def test_a_linear_head_on_the_input_trains_finite():
     assert np.all(np.isfinite(model.training_log))
     gp.refresh()  # eagerly, so the attribute is a value rather than a graph tensor
     assert np.all(np.isfinite(np.asarray(head.inducing_points_variance[0])))
+
+
+def test_exponentiation_takes_the_log_normal_moments():
+    """`exp(sqrt(amp_scale) f + amp_mean)` of a Gaussian `f` is log-normal:
+    its mean and variance are the node's, against draws and in closed form,
+    where the parent is as uncertain as its prior."""
+    geoml.set_seed(1234)
+    root = latent.BasicInput(_points(),
+                             transform=geoml.transform.Isotropic(20))
+    node = latent.Exponentiation(latent.BasicGP(root, size=1))
+    node.parameters["amp_mean"].set_value(0.7)
+    node.parameters["amp_scale"].set_value(0.3)
+    node.refresh(1e-6)
+    x = tf.constant(np.random.default_rng(0).uniform(-100, 200, (50, 2)))
+
+    parent_mean, parent_var = node.parent.propagate(x)
+    mean, variance = node.propagate(x)
+    f_mean = np.asarray(parent_mean).ravel()
+    f_var = np.asarray(parent_var).ravel()
+    mean, variance = np.asarray(mean).ravel(), np.asarray(variance).ravel()
+    assert np.median(f_var) > 0.5
+
+    m, v = np.sqrt(0.3) * f_mean + 0.7, 0.3 * f_var
+    np.testing.assert_allclose(mean, np.exp(m + v / 2), rtol=1e-10)
+    np.testing.assert_allclose(variance, np.exp(2 * m + v) * np.expm1(v),
+                               rtol=1e-10)
+
+    draws = np.random.default_rng(1).standard_normal((200000, 50))
+    values = np.exp(np.sqrt(0.3) * (f_mean + np.sqrt(f_var) * draws) + 0.7)
+    np.testing.assert_allclose(mean, values.mean(0), rtol=2e-2)
+    np.testing.assert_allclose(variance, values.var(0), rtol=2e-2)

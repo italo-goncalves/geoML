@@ -527,11 +527,7 @@ def test_nodes_without_an_expected_kernel_are_refused():
     with pytest.raises(ValueError, match="RadialTrend"):
         build(lambda r: geoml.latent.BasicGP(geoml.latent.RadialTrend(
             geoml.latent.BasicGP(r, size=2), size=1)))
-    with pytest.raises(ValueError, match="UncertainInputGP"):
-        build(lambda r: geoml.latent.BasicGP(
-            geoml.latent.UncertainInputGP(r, size=1)))
-    # on a certain input, read by nothing, they are what they were
-    build(lambda r: geoml.latent.UncertainInputGP(r, size=1))
+    # on a certain input it is what it was
     build(lambda r: geoml.latent.BasicGP(geoml.latent.RadialTrend(r)))
 
 
@@ -1246,8 +1242,7 @@ def test_every_batch_runs_under_the_model_s_rule():
 # the second moment
 # --------------------------------------------------------------------------- #
 NODES = {"basic": geoml.latent.BasicGP,
-         "multi": geoml.latent.MultiStructureGP,
-         "additive": geoml.latent.AdditiveGP}
+         "multi": geoml.latent.MultiStructureGP}
 
 
 def _uncertain_data(x, var=None):
