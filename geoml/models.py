@@ -1515,9 +1515,11 @@ class VGPNetwork(_GPModel):
     def _check_rules(self):
         """Refuses options that ask for a rule removed in 1.0: the marginal
         propagation and the consensus among experts, which is what a model
-        saved before 0.9.0, or saved with either chosen, was trained
-        under. Its parameters were fitted under those rules, so opening it
-        under the ones left would change every number it gives."""
+        saved with options from before 0.9.0, or with either chosen, was
+        trained under. Its parameters were fitted under those rules, so
+        opening it under the ones left would change every number it gives.
+        A model built without `options=` records none in its save and is
+        not caught here."""
         if getattr(self.options, "propagation", "marginal") != "joint" \
                 or getattr(self.options, "expert_propagation",
                            "consensus") != "independent":

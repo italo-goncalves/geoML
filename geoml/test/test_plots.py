@@ -2381,3 +2381,15 @@ def test_a_category_takes_the_users_colour_or_the_packages():
     assert style.category_color(["red", "blue"], 2, "c") == "red"
     assert style.category_color({"b": "green"}, 1, "b") == "green"
     assert style.category_color({"b": "green"}, 0, "a") == style.color(0)
+
+
+def test_a_composition_scores_its_aitchison_distance(trained_composition):
+    """`compute_metrics` on a composition adds the Aitchison distance to
+    its parts' scores: the row went missing when the class took the vector
+    variable's `update`, and nothing noticed."""
+    variable = next(v for v in trained_composition[1].variables.values()
+                    if isinstance(v, geoml.data.CompositionalVariable))
+    scores = variable.compute_metrics()
+    assert "Aitchison distance" in scores.index
+    assert np.isfinite(scores.loc["Aitchison distance"]).all()
+    assert (scores.loc["Aitchison distance"] > 0).all()

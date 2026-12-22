@@ -3582,7 +3582,8 @@ class BasicGP(_GPNode):
                 "a GP node takes the Gaussian, Exponential, Matern32, "
                 "Matern52 or RationalQuadratic kernel, not %s: every node "
                 "reads its input through the expected kernel, which needs "
-                "a kernel that is a mixture of Gaussians"
+                "a kernel that is a mixture of Gaussians. A model saved "
+                "with another kernel in a GP node opens in geoML 0.12 only"
                 % type(kernel).__name__)
         self.kernel = self._register(kernel)
         self.range_prior = range_prior

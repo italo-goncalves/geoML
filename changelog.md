@@ -4,10 +4,13 @@
 with the marginal rule and the consensus among experts they chose: a GP
 node reads an uncertain input through the expected kernel, and each expert
 speaks for its own inducing points, the defaults since 0.9.0. A model
-saved before 0.9.0, or saved with either old rule chosen, is refused on
-opening and on every call with a message that says so; geoML 0.12 is the
-last version that reads it (open it there, switch the two options, train
-again and save). A model saved under the defaults since 0.9.0 opens and
+whose saved options name either old rule, or come from before 0.9.0, is
+refused on opening and on every call with a message that says so; geoML
+0.12 is the last version that reads it (open it there, switch the two
+options, train again and save). A model built without `options=` records
+none, so a save of one made before 0.9.0 cannot be told from a later one:
+it opens under the rules left, as it has since 0.9.0, and should be
+trained again. A model saved under the defaults since 0.9.0 opens and
 gives the same numbers, to the bit on the five models the change was
 checked against. With the rules went `GPWalk`'s displacement term, its
 `compute_path` and the variance shrinking of its `precision`, deprecated

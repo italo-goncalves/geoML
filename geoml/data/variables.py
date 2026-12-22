@@ -2002,6 +2002,26 @@ class CompositionalVariable(VectorVariable):
     _PART_VALUE = "prediction"
     _PART_MOMENTS = False
 
+    def compute_metrics(self, alpha=0.05):
+        metrics = [self.components[comp].compute_metrics(alpha) for comp in self.labels]
+        metrics = _pd.concat(metrics, axis=1)
+        metrics.columns = self.labels
+
+        comp_true, has_value = self.get_measurements()
+        # `get_measurements` closes the parts into fractions, and the
+        # Aitchison distance is not invariant to scaling one part alone, so
+        # the predictions are put on the same footing before comparing
+        comp_pred = _np.stack([self.components[c].prediction.values.to_numpy()
+                               for c in self.labels], axis=1)
+        comp_pred = comp_pred / self.divisors()[None, :]
+        comp_true = comp_true[has_value[:, 0] == 1]
+        comp_pred = comp_pred[has_value[:, 0] == 1]
+        ad = _gmlmetrics.aitchison_distance(comp_true, comp_pred)
+        metrics.loc['Aitchison distance', :] = ad
+
+        self.metrics = metrics
+        return self.metrics
+
 
 class MassFractionVariable(CompositionalVariable):
     """The parts of a whole, each as its exact fraction of it.
@@ -2391,6 +2411,12 @@ class RockTypeVariable(_Variable):
         has_value = _np.tile(has_value, [1, self.length]).astype(float)
         out = _np.where(has_value == 0.0, 1.0, out).astype(float)
         return out, has_value
+
+    def get_simulations(self):
+        # the realizations are the categories' own stores, one each
+        raise NotImplementedError(
+            "%r holds its realizations category by category: read "
+            "`components[label].simulations`" % str(self.name))
 
     def allocate_simulations(self, n_sim):
         for comp in self.labels:

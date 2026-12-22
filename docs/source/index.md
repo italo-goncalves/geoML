@@ -16,7 +16,7 @@ inducing = geoml.data.inducing.from_kmeans(walker, 100, seed=0)
 gp = geoml.latent.BasicGP(
     geoml.latent.BasicInput(inducing,
                             transform=geoml.transform.Isotropic(50)),
-    size=1, kernel=geoml.kernels.Spherical())
+    size=1, kernel=geoml.kernels.Exponential())
 warping = geoml.warping.ChainedWarping(
     geoml.warping.Softplus(1), geoml.warping.ZScore(1))
 
