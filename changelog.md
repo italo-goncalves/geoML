@@ -1,4 +1,24 @@
 ## version 1.0.0
+* **`BasicInput` reads uncertain locations, and `GaussianInput` is
+deprecated.** Where the data are a `GaussianData` -- the training
+container or one predicted into -- a `BasicInput` hands the network the
+variance of each coordinate, as only a `GaussianInput` did. A model built
+on a `BasicInput` over a `GaussianData` therefore trains and predicts to
+other numbers: it ignored the variance before. Any other container is
+read at its coordinates alone, to the bit (the five models the change was
+checked against) and at the same cost. A network that takes no uncertain
+input (one with a `RadialTrend`, or the balanced blend) refuses a
+`GaussianData` when it meets one, at prediction too. `GaussianInput`
+stays, warns when built, and opens from a save.
+* **`GPOptions(measurement_limit=)` replaces `models.MEASUREMENT_LIMIT`.**
+The bytes `predict_measurements` may hold before it refuses are an option
+of the model, 2 GB as before; the module constant is gone, and setting it
+no longer does anything.
+* **`geoml.models` is a package.** `geoml.models.vgp` holds `VGPNetwork`
+and `geoml.models.gp` the closed-form `GP`, `StructuralField` and
+`GPEnsemble`; the options and the workflows (`refine`, `cross_validate`,
+`conformalize`, `search_throw`) stay in `geoml.models` itself. Every name
+is read from `geoml.models` as before, and saved models open unchanged.
 * **One propagation rule. Models saved under the old ones are refused.**
 `GPOptions(propagation=)` and `GPOptions(expert_propagation=)` are gone,
 with the marginal rule and the consensus among experts they chose: a GP

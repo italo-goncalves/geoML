@@ -2816,16 +2816,28 @@ model loaded and saved over its own store.
 
 ## 5. Housekeeping, docs and release
 
-**S — Deprecate `GaussianInput`** (from `docs/support.md`, D7). Once
-`BasicInput` reads the location uncertainty, `GaussianInput` is an empty
-subclass kept so saves recording it open. Tried in the sweep before 1.0
-(2026-12-21) by setting `BasicInput._READS_UNCERTAINTY = True`, and put
-back: every model hands its input a variance of zeros, so every model
-then took the uncertain path and its bound moved at the 13th digit (all
-five models of the sweep's bit gate). The flip needs the call to say
-whether the container carries a variance at all -- a field of the setting,
-set at the fifteen or so places a model enters `_propagation` -- so that a
-container without one keeps the certain path to the bit.
+**Done — 1.0.0. S — Deprecate `GaussianInput`** (from `docs/support.md`,
+D7). `BasicInput` reads the location uncertainty and `GaussianInput` is a
+subclass that warns, kept so saves recording it open. Tried first in the
+sweep before 1.0 (2026-12-21) by turning the reading on alone, and put
+back: every model handed its input a variance of zeros, so every model
+took the uncertain path. Measured on 600 points and 150 inducing points
+(2026-12-22), that is 10 to 20 times a training step and a prediction for
+a GP on the coordinates, and a bound off in the fourth to eighth digit for
+every kernel but the Gaussian (the second moment's quadrature). So the
+model hands a variance only where the container holds one
+(`VGPNetwork._location_variance`), and a container without one keeps the
+certain path to the bit.
+
+**S — Numbers behind the manual's figures** (filed 2026-12-22, from the
+sweep before 1.0). A manual run redraws figures whose cause nobody can
+name afterwards: chapters 16 and 17 came back with nine figures differing
+in up to 2.5% of their pixels. A figure that differs a little is
+acceptable where the result behind it is close enough (the user's call),
+which nothing checks today. Have `test_manual.py` record, per chapter, the
+numbers behind each figure (scores, bounds, the plotted arrays' summary)
+and compare them within a tolerance, so a redrawn figure can be told from
+a moved model.
 
 **S — A refined surface in the manual again** (filed 2026-10-29). Chapter
 17 moved to a 2D section of a folded vein, so the manual no longer shows
@@ -2836,7 +2848,7 @@ the mesh, coloured by the uncertainty. Chapter 12 teaches `refine` and
 rest. The 3D vein drillholes that chapter 17 used took 57 minutes a run
 at 0.9.12, so the example should be one a release can afford.
 
-**Done — 1.0.0, but for the three things listed after the decisions.
+**Done — 1.0.0, but for piece 5's table per class.
 L — The sweep before 1.0** (planned 2026-12-21; the review's report is
 not in the repository). Seven pieces:
 1. Small bugs, a failing test first (`test_small_fixes.py`).
@@ -2884,13 +2896,13 @@ Not built, and why:
   shares the vector variable's `update`; but the classes' `update`
   differ in what they squeeze, scale and derive rather than in a list of
   columns, and a table would need nearly a kind per entry.
-- Piece 7's facade. `geoml.models.MEASUREMENT_LIMIT` is a public constant
-  a user sets on the module, and the network reads it as a global of its
-  own module: behind a facade the assignment would no longer reach it
-  unless the network looked the facade up at each call. The split is
-  mechanical otherwise (the file layers cleanly: options and base, the
-  legacy models, the network with its checks, the workflows); the user
-  should say how the constant is to be set first.
+Built after the run, on the user's decisions of 2026-12-22:
+- Piece 7. `geoml.models` is a package: the options, the base class and
+  the workflows in `models/__init__.py`, `VGPNetwork` in `models/vgp.py`,
+  the closed-form models in `models/gp.py` (the user's layout). The run
+  had parked it on `geoml.models.MEASUREMENT_LIMIT`, a constant a user set
+  on the module and the network read as a global of its own; it is
+  `GPOptions(measurement_limit=)` now.
 - `GaussianInput`'s deprecation: the item above.
 The two further candidates, looked at again after the rest (2026-12-22):
 - `BasicGP`'s realization machinery as functions of the posterior factors

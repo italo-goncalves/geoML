@@ -2101,9 +2101,9 @@ class GaussianData(PointData):
     """Points whose locations are uncertain, with a variance per coordinate.
 
     Each location is a Gaussian about its given coordinates -- a sample from
-    an uncertain survey, a composite smeared along its length. A model whose
-    input is a `GaussianInput` carries the variance into the kernel; any
-    other reads the coordinates alone.
+    an uncertain survey, a composite smeared along its length. A model's
+    `BasicInput` carries the variance into the kernel, in training and in
+    prediction (since 1.0; before, only a `GaussianInput` did).
     """
 
     def __init__(self, data, coordinates_mean, coordinates_variance):

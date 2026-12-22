@@ -1266,7 +1266,7 @@ def _uncertain_model(kernel=None, node="basic", n_experts=1, seed=5,
         data, 30 if n_experts == 1 else 20 * n_experts, seed=0)
     if n_experts > 1:
         ip = geoml.data.inducing.experts(ip, n_experts, seed=0)
-    root = geoml.latent.GaussianInput(ip, geoml.transform.Isotropic(40))
+    root = geoml.latent.BasicInput(ip, geoml.transform.Isotropic(40))
     leaf = NODES[node](root, size=2, kernel=kernel)
     model = geoml.models.VGPNetwork(
         data, {"v": likelihood(), "w": likelihood()}, latent_network=leaf,

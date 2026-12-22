@@ -109,7 +109,9 @@ node's constructor refuses every kernel that is no such mixture
 (`network: false` on the spherical, cubic, constant and cosine), so
 `uncertain_input` is true of every kernel a node can hold. On the nodes with a rule, parents lying below a node
 and "below" reaching through every node between: `random` (`true`, or
-`"input"` for `GaussianInput`), its output random to every node above it;
+`"input"` for `GaussianInput`), its output random to every node above it
+(a `BasicInput` declares none, being random only where the data are a
+`GaussianData`, which the model checks against the container in hand);
 `random_below`, what it needs where a random node lies below it --
 `"kernel"` a kernel with `uncertain_input`, `"refused"` none
 (`RadialTrend`); `read_by_gp: false`, no GP node above it, directly or

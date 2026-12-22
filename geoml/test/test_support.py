@@ -65,14 +65,16 @@ def test_points_through_the_basic_input_are_untouched():
     x = _x()
     mean, var = root.propagate(_Inputs(x))
     np.testing.assert_array_equal(var.numpy(), 0.0)
-    # the basic input reads the coordinates alone, as it always has
+    # and, since 1.0, a variance where it is handed one: through
+    # Isotropic(40), the variance over the squared range
     mean_u, var_u = root.propagate(_Inputs(x, tf.ones_like(x)))
     np.testing.assert_array_equal(mean_u.numpy(), mean.numpy())
-    np.testing.assert_array_equal(var_u.numpy(), 0.0)
+    assert np.all(var_u.numpy() > 0.0)
+    np.testing.assert_allclose(var_u.numpy(), var_u.numpy()[0, 0])
 
 
 def test_a_support_with_a_location_uncertainty_is_refused_for_now():
-    root = latent.GaussianInput(_points(),
+    root = latent.BasicInput(_points(),
                                 transform=geoml.transform.Isotropic(40))
     root.refresh(1e-6)
     x = _x()
@@ -427,8 +429,7 @@ def _bound(model, samples):
             tf.constant(model.y, tf.float64),
             tf.constant(model.has_value, tf.float64),
             model._training_inputs(),
-            x_var=tf.constant(model.data.get_batched_variance()[0],
-                              tf.float64),
+            x_var=model._location_variance(model.data),
             samples=samples, seed=0,
             censoring=tf.constant(model.censoring, tf.float64),
             support=model._batch_support()))
@@ -875,8 +876,7 @@ def test_an_epoch_by_expert_on_supports_adds_up_to_the_bound():
             tf.constant(model.y, tf.float64),
             tf.constant(model.has_value, tf.float64),
             [{} for _ in model.variables],
-            x_var=tf.constant(model.data.get_batched_variance()[0],
-                              tf.float64),
+            x_var=model._location_variance(model.data),
             samples=model.options.training_samples, seed=model.options.seed,
             censoring=tf.constant(model.censoring, tf.float64),
             support=model._batch_support()))

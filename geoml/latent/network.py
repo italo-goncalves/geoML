@@ -3216,6 +3216,15 @@ class BasicInput(_RootLatentVariable):
     after applying a transform for normalization. Also defines the inducing points that will be propagated to other
     nodes.
 
+    Where the locations carry a variance per coordinate -- a `GaussianData`
+    container, in training or in prediction -- the node hands the network
+    both: the variance is carried through the transform as the diagonal of
+    ``J diag(var) J^T``, exactly for an affine transform and to first order
+    through a nonlinear one, and the GP nodes above integrate over it. The
+    case it is built for is a high-dimensional input with missing entries,
+    each given the mean and variance it could have. Any other container is
+    read at its coordinates alone.
+
     """
     def __init__(self, inducing_points, transform=None,
                  fix_transform=False,
@@ -3290,15 +3299,12 @@ class BasicInput(_RootLatentVariable):
                                          for ip in base)
             self.inducing_points_variance = variance
 
-    # whether the node reads the location uncertainty: `GaussianInput`
-    # does; this node reads the coordinates alone, as it always has, so a
-    # model on a `GaussianData` container keeps what it computed (to be
-    # turned on here at 1.0, `GaussianInput` deprecated)
-    _READS_UNCERTAINTY = False
-
     def propagate(self, inputs):
         x = inputs.x
-        x_var = inputs.uncertainty if self._READS_UNCERTAINTY else None
+        # a variance per coordinate where the locations carry one (a
+        # `GaussianData`): the model hands None for any other container,
+        # and the node is then on its certain path
+        x_var = inputs.uncertainty
         support = inputs.support
         if support is not None:
             if x_var is not None:
@@ -3387,7 +3393,7 @@ def _input_jacobian_squared(transform, x):
 
 class GaussianInput(BasicInput):
     """
-    Input node for uncertain inputs.
+    Deprecated input node for uncertain inputs: `BasicInput` reads them.
 
     Takes each input as a Gaussian -- a mean and a variance per coordinate,
     which is what a `GaussianData` container holds -- and hands the network
@@ -3424,10 +3430,9 @@ class GaussianInput(BasicInput):
 
     Notes
     -----
-    `BasicInput` holds the code, and this class only turns its reading of
-    the location uncertainty on. At 1.0 `BasicInput` reads it as well and
-    this class is deprecated; it stays importable, since saved models name
-    it.
+    Deprecated since 1.0: `BasicInput` reads the location uncertainty of a
+    `GaussianData` container itself, and this class is that node under
+    another name. It stays importable, since saved models name it.
 
     See Also
     --------
@@ -3435,7 +3440,17 @@ class GaussianInput(BasicInput):
     geoml.data.GaussianData : the container carrying a variance per
         coordinate.
     """
-    _READS_UNCERTAINTY = True
+    def __init__(self, inducing_points, transform=None,
+                 fix_transform=False,
+                 center=False, name=None):
+        _warnings.warn(
+            "GaussianInput is deprecated: since geoML 1.0 a BasicInput "
+            "reads the location uncertainty a GaussianData container "
+            "carries. Build a BasicInput instead", FutureWarning,
+            stacklevel=3)
+        super().__init__(inducing_points, transform=transform,
+                         fix_transform=fix_transform, center=center,
+                         name=name)
 
 
 class Stack(_Operation):

@@ -342,7 +342,7 @@ def test_the_bound_is_a_sum_over_rows_whatever_the_batch():
         return float(model._data_log_lik(
             _t(point.coordinates[idx]), _t(model.y[idx]),
             _t(model.has_value[idx]), model._training_inputs(),
-            x_var=_t(point.get_batched_variance(idx)[0]),
+            x_var=model._location_variance(point, idx),
             samples=4, censoring=_t(model.censoring[idx])))
 
     halves = bound(rows[::2]) + bound(rows[1::2])

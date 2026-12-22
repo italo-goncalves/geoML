@@ -503,7 +503,7 @@ def test_the_weights_are_carried_to_the_locations_in_chunks(monkeypatch):
     m.train_full(5)
     target = geoml.data.PointData.from_array(_targets(12), ["X", "Y"])
     whole = m._expert_groups(target, None)
-    monkeypatch.setattr(geoml.models, "_CARRIED_ROWS", 7)
+    monkeypatch.setattr(geoml.models.vgp, "_CARRIED_ROWS", 7)
     chunked = m._expert_groups(target, None)
     assert [key for key, _ in whole[0]] == [key for key, _ in chunked[0]]
     for (_, a), (_, b) in zip(whole[0], chunked[0]):
@@ -922,8 +922,7 @@ def test_an_epoch_of_a_partition_adds_up_to_the_bound(sampling, quotas,
             tf.constant(m.y, tf.float64),
             tf.constant(m.has_value, tf.float64),
             [{} for _ in m.variables],
-            x_var=tf.constant(m.data.get_batched_variance(rows)[0],
-                              tf.float64),
+            x_var=m._location_variance(m.data, rows),
             samples=m.options.training_samples, seed=m.options.seed))
         kl = float(tf.add_n([node.kl_divergence() for node in m._nodes()]))
     full = data - kl + float(m.log_prior())
@@ -1013,8 +1012,7 @@ def _eager_weights(m):
                     rows = np.arange(n_rows)[band]
                     x = tf.constant(m.data.get_batched_coordinates(rows)[0],
                                     tf.float64)
-                    x_var = tf.constant(m.data.get_batched_variance(rows)[0],
-                                        tf.float64)
+                    x_var = m._location_variance(m.data, rows)
                     column = 0
                     for node in nodes:
                         _, var = node.interpolate(
