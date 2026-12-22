@@ -201,3 +201,33 @@ def test_a_vector_variable_is_refused_on_its_total(monkeypatch):
     assert var.components["a"].get_simulations().shape == (30, 2)
     with pytest.raises(MemoryError, match="'v'|v holds"):
         var.get_simulations()
+
+
+def test_a_variable_with_no_simulations_says_so():
+    """It handed back `asarray(None)`, a dimensionless nan that reads as a
+    value until it is asked for its length."""
+    rng = np.random.default_rng(2)
+    frame = pd.DataFrame(rng.uniform(size=(10, 2)), columns=["X", "Y"])
+    point = geoml.data.PointData(frame, ["X", "Y"])
+    point.add_continuous_variable("z", rng.normal(size=10))
+    point.add_vector_variable("v", ["a", "b"], rng.normal(size=(10, 2)))
+    for var in (point.variables["z"], point.variables["v"]):
+        with pytest.raises(geoml.data.NoDataError, match="no simulations"):
+            var.get_simulations()
+
+
+def test_a_part_of_a_composition_is_refused_past_the_threshold(monkeypatch):
+    """A composition's part materialized its store whatever its size."""
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(rng.uniform(size=(30, 2)), columns=["X", "Y"])
+    point = geoml.data.PointData(frame, ["X", "Y"])
+    parts = rng.uniform(0.1, 1.0, size=(30, 3))
+    point.add_compositional_variable(
+        "c", ["a", "b", "c"], parts / parts.sum(axis=1, keepdims=True))
+    part = point.variables["c"].components["a"]
+    part.allocate_simulations(4)
+    part.simulations[:, :] = rng.uniform(size=(30, 4))
+    assert part.get_simulations().shape == (30, 4)
+    monkeypatch.setattr(storage, "DEFAULT_THRESHOLD", 30 * 4 * 8 - 1)
+    with pytest.raises(MemoryError, match=r"simulation\(i\)"):
+        part.get_simulations()

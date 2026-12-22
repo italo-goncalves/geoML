@@ -2327,13 +2327,10 @@ def realizations(var):
         # same as there being no simulations
         raise
     except Exception:
-        # a vector variable with nothing simulated fails stacking its
-        # components rather than handing anything back
+        # nothing simulated
         pass
 
-    # and a continuous one hands back `asarray(None)`, a dimensionless nan,
-    # which reads as a value right up until it is asked for its length
-    if values is None or values.ndim == 0:
+    if values is None:
         prediction = getattr(var, "prediction", None)
         if prediction is None:
             raise ValueError(

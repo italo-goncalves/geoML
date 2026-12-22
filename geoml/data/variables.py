@@ -560,7 +560,22 @@ class _Variable(_TreeNode):
         raise NotImplementedError
 
     def get_simulations(self):
-        raise NotImplementedError
+        """The realizations as one array, `(n_data, n_sim)`.
+
+        The one deliberate materializer of the store, for data small enough
+        to hold whole; `simulation(i)` and `simulations.row_bands()` read a
+        store of any size.
+
+        Raises
+        ------
+        NoDataError
+            Where the variable has no simulations.
+        MemoryError
+            Past the size the store spills to disk at.
+        """
+        store = self._sim_store()
+        _refuse_past_threshold(_store_bytes(store), self.name)
+        return _np.asarray(store)
 
     @property
     def n_sim(self):
@@ -658,8 +673,14 @@ class _Variable(_TreeNode):
     def update(self, idx, **kwargs):
         raise NotImplementedError
 
+    def _new_store(self, n_sim):
+        return _storage.ArrayStore.allocate(
+            (self.coordinates.n_data, n_sim),
+            dtype=_storage.realization_dtype(), fill_value=_np.nan,
+            owner=self.coordinates)
+
     def allocate_simulations(self, n_sim):
-        raise NotImplementedError
+        self.simulations = self._new_store(n_sim)
 
     def compute_metrics(self, **kwargs):
         raise NotImplementedError
@@ -1203,14 +1224,6 @@ class ContinuousVariable(_Variable):
         codes = _np.asarray(self.censoring.values, dtype=float)
         return _np.nan_to_num(codes).astype(_np.int8)
 
-    def get_simulations(self):
-        # The one deliberate materializer of the (n_data, n_sim) store, for
-        # data small enough to hold whole; past the size the store spills to
-        # disk at it refuses, naming `simulation(i)` and the row bands
-        if self.simulations is not None:
-            _refuse_past_threshold(_store_bytes(self.simulations), self.name)
-        return _np.asarray(self.simulations)
-
     def get_predictions(self):
         return self.prediction.values.to_numpy()
 
@@ -1345,12 +1358,6 @@ class ContinuousVariable(_Variable):
                     self.population_prediction[k] = self._Attribute(
                         self.coordinates)
                 self.population_prediction[k].values[idx] = values[:, k]
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
     def _coarsen_realizations(self, new, grouping, valid):
         # The spread between the parts comes out of the same pass as their
@@ -1545,19 +1552,8 @@ class _LatentPart(_Variable):
     def from_variable(cls, coordinates, variable):
         return cls(variable.name, coordinates)
 
-    def get_simulations(self):
-        if self.simulations is not None:
-            _refuse_past_threshold(_store_bytes(self.simulations), self.name)
-        return _np.asarray(self.simulations)
-
     def get_predictions(self):
         return self.latent_mean.values.to_numpy()
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
 
 class LatentVariable(_Variable):
@@ -1898,15 +1894,6 @@ class _Component(ContinuousVariable):
                 if cutoff not in target:
                     target[cutoff] = self._Attribute(self.coordinates)
                 target[cutoff].values[idx] = values[:, i]
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
-
-    def get_simulations(self):
-        return _np.asarray(self.simulations)
 
 
 class CompositionalVariable(VectorVariable):
@@ -2278,12 +2265,6 @@ class _Category(_Variable):
         if self.proportion is None:
             self.proportion = self._new_store(self._sim_store().shape[1])
         self.proportion[idx, :] = kwargs["proportion"].numpy()
-
-    def _new_store(self, n_sim):
-        return _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
     def allocate_simulations(self, n_sim):
         self.simulations = self._new_store(n_sim)
@@ -2962,12 +2943,6 @@ class BinaryVariable(_Variable):
         codes = new.predicted.values.to_numpy().copy()
         codes[gathered] = _np.where(probability[gathered] < 0.5, 1, 0)
         new.predicted.values[:] = codes
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
     @classmethod
     def from_data_frame(cls, name, coordinates, df, col, positive_class):
