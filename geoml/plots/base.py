@@ -190,11 +190,7 @@ class Selection(object):
     # ------------------------------------------------------------------ #
     def _color(self, index, label):
         """The colour of one category: the user's, or the package's."""
-        if isinstance(self.palette, dict):
-            return self.palette.get(label, _style.color(index))
-        if self.palette is not None:
-            return self.palette[index % len(self.palette)]
-        return _style.color(index)
+        return _style.category_color(self.palette, index, label)
 
     def _series(self) -> "list[tuple]":
         """What to draw as separate colours: the categories, or everything.

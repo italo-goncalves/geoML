@@ -2310,3 +2310,74 @@ def test_the_variogram_figure_draws_a_panel_per_component_with_its_fan(
     for ax in drawn:
         # the fan, the sill and the data curve
         assert len(ax.lines) == n_sim + 2
+
+
+# --------------------------------------------------------------------------- #
+# the arithmetic both backends read
+# --------------------------------------------------------------------------- #
+def test_histogram_series_counts_each_series_and_the_censored_apart():
+    """The bars of a histogram: one set of edges over every measured value,
+    each series counting its own uncensored rows, the censored rows a
+    series of their own, and the tallest bar taken over everything drawn."""
+    column = np.array([0.5, 1.5, 1.6, 2.5, 2.6, 2.7, np.nan, 3.5])
+    measured = np.isfinite(column)
+    censoring = np.array([0, 0, 0, 0, 0, -1, 0, 0])
+    first = np.array([1, 1, 1, 0, 0, 0, 0, 0], dtype=bool)
+    bars = prepare.histogram_series(
+        column, measured, censoring, [("a", first), ("b", ~first)],
+        np.array([0.0, 1.0, 2.0, 3.0, 4.0]))
+
+    assert np.array_equal(bars["edges"], [0.0, 1.0, 2.0, 3.0, 4.0])
+    names = [name for name, _ in bars["series"]]
+    assert names == ["a", "b"]
+    kept = dict(bars["series"])
+    assert np.array_equal(np.where(kept["a"])[0], [0, 1, 2])
+    # the censored row and the missing one are in no series
+    assert np.array_equal(np.where(kept["b"])[0], [3, 4, 7])
+    assert np.array_equal(np.where(bars["censored"])[0], [5])
+    assert np.array_equal(np.where(bars["values"])[0], [0, 1, 2, 3, 4, 7])
+    assert np.array_equal(bars["tallest"], [1, 2, 2, 1])
+
+
+def test_histogram_series_without_categories_is_one_series():
+    column = np.array([1.0, 2.0, 3.0, np.nan])
+    bars = prepare.histogram_series(
+        column, np.isfinite(column), np.zeros(4), [(None, None)], 3)
+    (name, rows), = bars["series"]
+    assert name is None and rows.sum() == 3
+    assert not bars["censored"].any()
+    assert bars["tallest"].sum() == 3
+
+
+def test_axes_of_variation_run_a_standard_deviation_either_side():
+    """Each principal component as a segment through the mean, as long as
+    two of its standard deviations, in the two columns of a panel."""
+    rng = np.random.default_rng(0)
+    values = rng.normal(size=(500, 3)) * [3.0, 1.0, 0.2] + [10.0, -4.0, 2.0]
+    analysis = prepare.principal_components(values, explained=1.0)
+    segments = prepare.axes_of_variation(analysis, 0, 1, 2)
+
+    assert len(segments) == 2
+    for k, (x, y) in enumerate(segments):
+        assert np.isclose(np.mean(x), analysis["mean"][0])
+        assert np.isclose(np.mean(y), analysis["mean"][1])
+        step = analysis["loadings"][:, k] * np.sqrt(analysis["eigenvalues"][k])
+        assert np.isclose(x[1] - x[0], 2 * step[0])
+        assert np.isclose(y[1] - y[0], 2 * step[1])
+    # no more segments than components
+    assert len(prepare.axes_of_variation(analysis, 0, 1, 9)) == \
+        analysis["loadings"].shape[1]
+
+
+def test_correlation_is_pearsons():
+    x = np.array([1.0, 2.0, 3.0, 4.0])
+    assert prepare.correlation(x, 2 * x + 1) == pytest.approx(1.0)
+    assert prepare.correlation(x, -x) == pytest.approx(-1.0)
+
+
+def test_a_category_takes_the_users_colour_or_the_packages():
+    import geoml.plots.style as style
+    assert style.category_color(None, 1, "b") == style.color(1)
+    assert style.category_color(["red", "blue"], 2, "c") == "red"
+    assert style.category_color({"b": "green"}, 1, "b") == "green"
+    assert style.category_color({"b": "green"}, 0, "a") == style.color(0)

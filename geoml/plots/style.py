@@ -146,3 +146,13 @@ def use():
 def color(index):
     """The colour of the `index`-th category, cycling when there are many."""
     return PALETTE[index % len(PALETTE)]
+
+
+def category_color(palette, index, label):
+    """The colour of one category: the user's, from a mapping by label or
+    a sequence taken in turn, or the package's."""
+    if isinstance(palette, dict):
+        return palette.get(label, color(index))
+    if palette is not None:
+        return palette[index % len(palette)]
+    return color(index)

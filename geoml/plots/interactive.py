@@ -260,18 +260,14 @@ class Interactive(_base.Selection):
 
         for i, label in enumerate(labels):
             row, column = divmod(i, columns)
-            edges = _np.histogram_bin_edges(values[measured, i], bins=bins)
-            tallest = _np.zeros(len(edges) - 1)
-            value = codes[:, i] == 0
-            for j, (name, mask) in enumerate(series):
-                keep = (measured if mask is None else mask) & value
+            bars = _prep.histogram_series(values[:, i], measured, codes[:, i],
+                                          series, bins)
+            edges, tallest = bars["edges"], bars["tallest"]
+            for j, (name, keep) in enumerate(bars["series"]):
                 self._bars(figure, values[keep, i], _np.where(keep)[0], edges,
                            self._color(j, name), name or var.name, i == 0,
                            row + 1, column + 1)
-                drawn = values[keep, i]
-                tallest = _np.maximum(tallest, _np.histogram(
-                    drawn[_np.isfinite(drawn)], bins=edges)[0])
-            censored = measured & ~value
+            censored = bars["censored"]
             if censored.any():
                 figure.add_trace(_go.Histogram(
                     x=values[censored, i],
@@ -287,10 +283,8 @@ class Interactive(_base.Selection):
                     showlegend=first_censored),
                     row=row + 1, col=column + 1)
                 first_censored = False
-                tallest = _np.maximum(tallest, _np.histogram(
-                    values[censored, i], bins=edges)[0])
             if statistics:
-                self._statistics(figure, values[measured & value, i], tallest,
+                self._statistics(figure, values[bars["values"], i], tallest,
                                  edges, row + 1, column + 1, panel)
 
         figure.update_yaxes(title_text="count", col=1)
@@ -2214,7 +2208,7 @@ class Interactive(_base.Selection):
 
     def _correlation(self, figure, x, y, column, row, n, corner=False):
         """What the eye is being asked about, as a number."""
-        correlation = _np.corrcoef(x, y)[0, 1]
+        correlation = _prep.correlation(x, y)
         suffix = self._axis(row + 1, column + 1, n)
         place = {"x": 0.05, "y": 0.95, "xanchor": "left", "yanchor": "top",
                  "text": "r = %.2f" % correlation, "font": {"size": 9}} \
@@ -2252,16 +2246,8 @@ class Interactive(_base.Selection):
         lying flat along an axis means that measurement moves on its own. The
         sign of a component means nothing, hence a line rather than an arrow.
         """
-        mean = analysis["mean"]
-        loadings = analysis["loadings"]
-        deviations = _np.sqrt(_np.maximum(analysis["eigenvalues"], 0.0))
-
-        for k in range(min(count, loadings.shape[1])):
-            step = loadings[:, k] * deviations[k]
-            x = [mean[x_column] - step[x_column],
-                 mean[x_column] + step[x_column]]
-            y = [mean[y_column] - step[y_column],
-                 mean[y_column] + step[y_column]]
+        for k, (x, y) in enumerate(_prep.axes_of_variation(
+                analysis, x_column, y_column, count)):
             figure.add_trace(
                 _go.Scatter(x=x, y=y, mode="lines+text",
                             text=["", "PC%d" % (k + 1)],
@@ -2430,11 +2416,7 @@ def contact_graph(graph: "_data.ContactGraph", min_count: int = 1,
     widest = max(max(counts), 1)
 
     def color(i):
-        if isinstance(palette, dict):
-            return palette.get(labels[i], _style.color(i))
-        if palette is not None:
-            return palette[i % len(palette)]
-        return _style.color(i)
+        return _style.category_color(palette, i, labels[i])
 
     figure = _go.Figure()
     for i, j, count, kept in layout["edges"]:
