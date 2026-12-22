@@ -229,8 +229,8 @@ def test_predict_into_gaussian_data_is_batch_invariant():
 def test_variance_handed_to_the_model_is_the_batch_variance(monkeypatch):
     """Each batch must receive its own rows of the variance, not the whole array.
 
-    (Whether the network then uses them is a separate matter: a network rooted
-    at ``BasicInput`` currently drops ``x_var`` in ``propagate``.)
+    A container without a variance is handed none at all, so that its input
+    stays on the certain path (zeros would send it down the uncertain one).
     """
     model = _synth_point_model(2)
     gauss, _, variance = _gaussian(15, 2, seed=7)
@@ -239,7 +239,7 @@ def test_variance_handed_to_the_model_is_the_batch_variance(monkeypatch):
     original = model.predict_raw
 
     def spy(x, variable_inputs, x_var=None, **kwargs):
-        seen.append(np.asarray(x_var))
+        seen.append(x_var if x_var is None else np.asarray(x_var))
         return original(x, variable_inputs, x_var=x_var, **kwargs)
 
     model.predict_raw = spy
@@ -251,12 +251,11 @@ def test_variance_handed_to_the_model_is_the_batch_variance(monkeypatch):
     assert len(seen) == 4                        # 15 points in batches of 4
     assert np.allclose(np.concatenate(seen, axis=0), variance)
 
-    # a plain PointData still gets zeros of the right shape
+    # a plain PointData is handed no variance
     point, _ = _points(15, 2, seed=7)
     seen.clear()
     model.predict(point, n_sim=3)
-    assert np.concatenate(seen, axis=0).shape == (15, 2)
-    assert not np.any(np.concatenate(seen, axis=0))
+    assert len(seen) == 4 and all(v is None for v in seen)
 
 
 def test_gaussian_data_roundtrip_keeps_variance_on_disk(tmp_path):
