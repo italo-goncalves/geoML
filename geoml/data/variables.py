@@ -199,11 +199,8 @@ def _write_mixture(variable, idx, kwargs):
         variable.population[idx, :] = labels
     if "shares" in kwargs.keys():
         shares = _np.asarray(kwargs["shares"])
-        for k in range(shares.shape[1]):
-            if k not in variable.responsibilities:
-                variable.responsibilities[k] = variable._Attribute(
-                    variable.coordinates)
-            variable.responsibilities[k].values[idx] = shares[:, k]
+        variable._write_family(variable.responsibilities, idx, shares,
+                               range(shares.shape[1]))
 
 
 class _Variable(_TreeNode):
@@ -672,6 +669,14 @@ class _Variable(_TreeNode):
 
     def update(self, idx, **kwargs):
         raise NotImplementedError
+
+    def _write_family(self, family, idx, values, keys):
+        """Writes one batch of a family of columns: `values[:, i]` into the
+        column `family[keys[i]]`, which is made where it is missing."""
+        for i, key in enumerate(keys):
+            if key not in family:
+                family[key] = self._Attribute(self.coordinates)
+            family[key].values[idx] = values[:, i]
 
     def _new_store(self, n_sim):
         return _storage.ArrayStore.allocate(
@@ -1336,10 +1341,7 @@ class ContinuousVariable(_Variable):
                     "set them on the data the model was trained from, and let "
                     "`copy_to` carry them"
                     % (self.name, values.shape[1], self.cutoffs))
-            for i, cutoff in enumerate(cutoffs):
-                if cutoff not in target:
-                    target[cutoff] = self._Attribute(self.coordinates)
-                target[cutoff].values[idx] = values[:, i]
+            self._write_family(target, idx, values, cutoffs)
 
         if "simulations" in kwargs.keys():
             # Whole (batch, n_sim) block written as one region into the store.
@@ -1353,11 +1355,8 @@ class ContinuousVariable(_Variable):
             values = _np.asarray(kwargs["population_prediction"])
             if values.ndim == 3:
                 values = values[:, 0, :]
-            for k in range(values.shape[1]):
-                if k not in self.population_prediction:
-                    self.population_prediction[k] = self._Attribute(
-                        self.coordinates)
-                self.population_prediction[k].values[idx] = values[:, k]
+            self._write_family(self.population_prediction, idx, values,
+                               range(values.shape[1]))
 
     def _coarsen_realizations(self, new, grouping, valid):
         # The spread between the parts comes out of the same pass as their
@@ -1757,6 +1756,12 @@ class VectorVariable(_Variable):
         )
         return new_var
 
+    # the name a part's `update` reads its value under, and whether the
+    # parts take the latent moments (a composition's never do: its warping
+    # mixes the columns by construction)
+    _PART_VALUE = "average_sim"
+    _PART_MOMENTS = True
+
     def update(self, idx, elementwise=False, **kwargs):
         prediction = _tf.unstack(kwargs["average_sim"], axis=1)
         simulations = _tf.unstack(kwargs["simulations"], axis=1)
@@ -1776,14 +1781,15 @@ class VectorVariable(_Variable):
         # stay empty rather than carry a mixture under one label.
         moments = {
             key: (_tf.unstack(kwargs[key], axis=1)
-                  if elementwise and key in kwargs.keys() else blank)
+                  if elementwise and self._PART_MOMENTS
+                  and key in kwargs.keys() else blank)
             for key in ("mean", "variance")}
 
         for i, (lb, p, s, d, nv) in enumerate(zip(self.labels, prediction,
                                                   simulations, dispersion,
                                                   noise)):
-            values = {"average_sim": p, "simulations": s, "dispersion": d,
-                      "noise_variance": nv}
+            values = {self._PART_VALUE: p, "simulations": s,
+                      "dispersion": d, "noise_variance": nv}
             for key, unstacked in moments.items():
                 if unstacked[i] is not None:
                     values[key] = unstacked[i]
@@ -1877,11 +1883,8 @@ class _Component(ContinuousVariable):
         if "population_prediction" in kwargs.keys():
             # each population's prediction, a value like the prediction
             values = _np.asarray(kwargs["population_prediction"]) * scale
-            for k in range(values.shape[1]):
-                if k not in self.population_prediction:
-                    self.population_prediction[k] = self._Attribute(
-                        self.coordinates)
-                self.population_prediction[k].values[idx] = values[:, k]
+            self._write_family(self.population_prediction, idx, values,
+                               range(values.shape[1]))
 
         for key, target in (("proportions", self.proportions),
                             ("divided", self.divided)):
@@ -1889,11 +1892,8 @@ class _Component(ContinuousVariable):
             # indexed by are this part's own, as declared
             if key not in kwargs.keys():
                 continue
-            values = kwargs[key].numpy()
-            for i, cutoff in enumerate(self.cutoffs or []):
-                if cutoff not in target:
-                    target[cutoff] = self._Attribute(self.coordinates)
-                target[cutoff].values[idx] = values[:, i]
+            self._write_family(target, idx, kwargs[key].numpy(),
+                               self.cutoffs or [])
 
 
 class CompositionalVariable(VectorVariable):
@@ -1997,63 +1997,10 @@ class CompositionalVariable(VectorVariable):
             units=units)
         return new_var
 
-    def update(self, idx, **kwargs):
-        prediction = _tf.unstack(kwargs["average_sim"], axis=1)
-        simulations = _tf.unstack(kwargs["simulations"], axis=1)
-        # a part varies inside a block, and is assayed, on its own account
-        dispersion = _tf.unstack(kwargs["dispersion"], axis=1)
-        noise = _tf.unstack(kwargs["noise_variance"], axis=1)
-        blank = [None] * len(self.labels)
-        shares = {
-            key: (_tf.unstack(kwargs[key], axis=1)
-                  if key in kwargs.keys() else blank)
-            for key in ("proportions", "divided")}
-
-        for i, (lb, p, s, d, nv) in enumerate(zip(
-                self.labels,
-                prediction, simulations, dispersion, noise)):
-            values = {
-                "prediction": p,
-                "simulations": s,
-                "dispersion": d,
-                "noise_variance": nv
-            }
-            for key, unstacked in shares.items():
-                column = unstacked[i]
-                if column is not None:
-                    # padded out to the widest part, as `prediction_input`
-                    # built it; this one takes the cut-offs it declared
-                    declared = len(self.components[lb].cutoffs or [])
-                    values[key] = column[:, :declared]
-            if "population_prediction" in kwargs.keys():
-                values["population_prediction"] = _np.asarray(
-                    kwargs["population_prediction"])[:, i, :]
-            self.components[lb].update(idx, **values)
-        # a mixture of likelihoods' populations and shares, as a vector
-        # variable files them: this override skipped them until 0.9.1
-        _write_mixture(self, idx, kwargs)
-
-        self.uncertainty.values[idx] = kwargs["uncertainty"].numpy()
-
-    def compute_metrics(self, alpha=0.05):
-        metrics = [self.components[comp].compute_metrics(alpha) for comp in self.labels]
-        metrics = _pd.concat(metrics, axis=1)
-        metrics.columns = self.labels
-
-        comp_true, has_value = self.get_measurements()
-        # `get_measurements` closes the parts into fractions, and the
-        # Aitchison distance is not invariant to scaling one part alone, so
-        # the predictions are put on the same footing before comparing
-        comp_pred = _np.stack([self.components[c].prediction.values.to_numpy()
-                               for c in self.labels], axis=1)
-        comp_pred = comp_pred / self.divisors()[None, :]
-        comp_true = comp_true[has_value[:, 0] == 1]
-        comp_pred = comp_pred[has_value[:, 0] == 1]
-        ad = _gmlmetrics.aitchison_distance(comp_true, comp_pred)
-        metrics.loc['Aitchison distance', :] = ad
-
-        self.metrics = metrics
-        return self.metrics
+    # `update` is the vector variable's: a part reads its value as
+    # `prediction`, in the unit it was assayed in, and no latent moments
+    _PART_VALUE = "prediction"
+    _PART_MOMENTS = False
 
 
 class MassFractionVariable(CompositionalVariable):
