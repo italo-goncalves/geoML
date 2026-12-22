@@ -20,12 +20,11 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # Hard floors are API facts: zarr 3 (zarr.create_array), pyvista 0.47
 # (select_interior_points, added 0.47.0), tensorflow-probability[tf] 0.24
 # (the extra that brings tf-keras), vtk 9.1 (vtkLogger control; imported
@@ -140,7 +139,7 @@ include = [
     "geoml/stats/mcmc.py",
     "geoml/stats/completion.py",
 ]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 useLibraryCodeForTypes = true
 reportMissingTypeStubs = false

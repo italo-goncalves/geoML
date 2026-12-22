@@ -97,8 +97,9 @@ setuptools 77 to build. `persistence.ModelFormatError` is in
 in every file. The reference no longer lists `CubicConv*` and the kernels'
 `implicit_matmul`, `sparse_covariance_matrix` and `feature_matrix`, which
 nothing uses; they stay importable. CI imports every module and runs the
-files that build every class on Python 3.10, the oldest the package
-claims.
+files that build every class on Python 3.11, the oldest the package
+runs on: `requires-python` said 3.10, and zarr 3, a dependency since
+0.6.2, has no release for it, so the package never installed there.
 
 ## version 0.12.4
 * **`HierarchicalGaussianIndicator` gives every location a category.**

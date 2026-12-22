@@ -41,7 +41,7 @@ lying in the boundary between two rock types);
 pip install git+https://github.com/italo-goncalves/geoML
 ```
 
-Python 3.10 or newer. The dependencies — NumPy, SciPy, pandas, scikit-learn,
+Python 3.11 or newer. The dependencies — NumPy, SciPy, pandas, scikit-learn,
 scikit-image, TensorFlow, TensorFlow Probability, Zarr, xarray, dask,
 PyVista, VTK, Matplotlib, Plotly, ezdxf and openpyxl — are declared with
 their lower bounds in `pyproject.toml` and installed with the package.
