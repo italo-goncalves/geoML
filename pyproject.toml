@@ -76,6 +76,7 @@ dev = [
 # `value_map` representation has moved between geoh5py releases, so an
 # older floor would be a guess presented as a fact.
 geoh5 = [
+    # needs Python 3.12, a version above the package's own floor
     "geoh5py>=0.13",
 ]
 

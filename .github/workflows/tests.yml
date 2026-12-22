@@ -109,9 +109,10 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: VTK system libraries
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxrender1
-      # "numpy<2.6": see the structural job
+      # "numpy<2.6": see the structural job. Without the geoh5 extra:
+      # geoh5py 0.13 needs Python 3.12, and nothing below imports it
       - name: Install the package
-        run: pip install -e .[geoh5] pytest "numpy<2.6"
+        run: pip install -e . pytest "numpy<2.6"
       - name: Every module imports
         run: |
           python - <<'PY'
