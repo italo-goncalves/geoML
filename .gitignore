@@ -27,5 +27,10 @@
 # The doubly stochastic benchmark's per-run maps (23 MB), remade by its runs.
 /docs/benchmarks/figures/doubly_stochastic/maps/
 
+# Per-machine agent and search-tool settings.
+/.claude/
+/.mcp.json
+/.ignore
+
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/

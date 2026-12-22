@@ -31,7 +31,7 @@ def _model(seed=1234):
     inducing = geoml.data.Grid2D(start=[1, 1], n=[8, 8], step=[33, 37])
     root = geoml.latent.BasicInput(
         inducing, transform=geoml.transform.Isotropic(50))
-    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic(),
+    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52(),
                               range_prior=None)
     options = geoml.models.GPOptions(verbose=False, training_samples=8)
     model = geoml.models.VGPNetwork(
@@ -233,9 +233,9 @@ def test_a_per_component_combination_predicts_end_to_end():
     propagation, exercised live rather than argued about."""
     root, walker_point = _root()
     first = geoml.latent.BasicGP(root, size=1,
-                                 kernel=geoml.kernels.Cubic())
+                                 kernel=geoml.kernels.Matern52())
     second = geoml.latent.BasicGP(root, size=1,
-                                  kernel=geoml.kernels.Spherical())
+                                  kernel=geoml.kernels.Exponential())
     combined = geoml.latent.LinearCombination(first, second,
                                               per_component=True)
 
@@ -257,7 +257,7 @@ def test_a_model_with_default_priors_round_trips(tmp_path):
     """Persistence replays constructors, so the priors come back with the
     model rather than being pickled."""
     root, walker_point = _root()
-    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic())
+    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52())
     model = geoml.models.VGPNetwork(
         walker_point, "V", geoml.likelihood.Gaussian(), gp,
         options=geoml.models.GPOptions(verbose=False, training_samples=4))

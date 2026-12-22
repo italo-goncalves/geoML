@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -260,14 +260,16 @@ def path(cls: type) -> str:
 
 def classes() -> "list[type]":
     """Every public class defined in a catalogued module, the exceptions
-    left out, in the order of `MODULES` and then of name."""
+    and the classes kept only to refuse (`_REMOVED`) left out, in the order
+    of `MODULES` and then of name."""
     found = []
     for module_name in MODULES:
         module = _importlib.import_module(module_name)
         for label, cls in sorted(vars(module).items()):
             if _inspect.isclass(cls) and not label.startswith("_") \
                     and cls.__module__ == module_name \
-                    and not issubclass(cls, BaseException):
+                    and not issubclass(cls, BaseException) \
+                    and not getattr(cls, "_REMOVED", False):
                 found.append(cls)
     return found
 

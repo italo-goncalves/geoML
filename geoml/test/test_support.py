@@ -189,14 +189,6 @@ def test_operations_above_a_gp_act_point_by_point():
     assert sims.shape == (1, 12, 4)
 
 
-def test_a_gp_reading_a_gp_refuses_a_support():
-    root, gp = _posterior_gp()
-    deep = latent.BasicGP(gp, size=1)
-    deep.refresh(1e-6)
-    with pytest.raises(NotImplementedError, match="reads"):
-        deep.propagate(_Inputs(_x(), support=_segment_support(4, 3, 10.0)))
-
-
 def test_several_experts_and_the_pathwise_realizations_take_a_support():
     root, gp = _posterior_gp(experts=3)
     x = _x()
@@ -734,51 +726,6 @@ def test_a_blocks_answer_does_not_depend_on_its_batch():
     model.predict(parts, n_sim=4, where=keep)
     assert np.allclose(np.asarray(whole.variables["v"].simulations)[keep],
                        np.asarray(parts.variables["v"].simulations)[keep])
-
-
-def test_a_network_that_cannot_read_a_support_refuses_blocks():
-    """Under the marginal rule a GP on a GP has no covariance among a
-    block's points to average with; until 0.11.0 it fanned the block out
-    into its sub-blocks as points, and now refuses before writing anything,
-    saying how to switch to the joint rule -- after which it predicts."""
-    geoml.set_seed(0)
-    data = _supported_model().data
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
-    first = latent.BasicGP(root, size=1)
-    leaf = latent.BasicGP(latent.Concatenate(root, first), size=1)
-    # a GP on a GP reads a support under the joint rule only
-    model = geoml.models.VGPNetwork(
-        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False,
-                                       propagation="marginal"))
-    assert "marginal rule" in model._support_refusal()
-    blocks = _blocks()
-    with pytest.raises(ValueError, match="propagation = 'joint'"):
-        model.predict(blocks, n_sim=2)
-    assert "v" not in blocks.variables
-
-    model.options.propagation = "joint"
-    model.options.expert_propagation = "independent"
-    assert model._support_refusal() is None
-    model.predict(blocks, n_sim=2)
-    assert np.all(np.isfinite(np.asarray(blocks.variables["v"].simulations)))
-
-
-def test_an_uncertain_input_gp_refuses_blocks():
-    data = _supported_model().data
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
-    leaf = latent.UncertainInputGP(root, size=1)
-    model = geoml.models.VGPNetwork(
-        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
-    blocks = _blocks()
-    with pytest.raises(ValueError, match="UncertainInputGP"):
-        model.predict(blocks, n_sim=2)
-    assert "v" not in blocks.variables
 
 
 def test_points_holding_a_support_are_predicted_over_it():

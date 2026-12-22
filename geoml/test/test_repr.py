@@ -48,7 +48,7 @@ def _network():
         ip, transform=geoml.transform.Isotropic(50))
     return geoml.latent.Add(
         geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Gaussian()),
-        geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic()))
+        geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52()))
 
 
 def _model():
@@ -95,7 +95,7 @@ def test_large_parameters_are_summarized_not_dumped():
 
 def test_str_lays_out_the_whole_composition():
     text = str(_network())
-    for name in ("Add", "BasicGP", "BasicInput", "Isotropic", "Cubic"):
+    for name in ("Add", "BasicGP", "BasicInput", "Isotropic", "Matern52"):
         assert name in text
     assert "range: " in text          # the parameters come with it
 

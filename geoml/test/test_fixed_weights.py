@@ -23,6 +23,7 @@ giving what computing every expert everywhere gives."""
 import dataclasses
 
 import numpy as np
+import pandas as pd
 import pytest
 import tensorflow as tf
 
@@ -62,6 +63,19 @@ def _model(deep=False, n_experts=4, data=None, **options):
     return model, data
 
 
+def _gradient_input(data):
+    """A `GradientConstrainedInput` over `data`'s ground, which weights its
+    experts at locations of its own."""
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame(rng.uniform(10, 90, (6, 2)), columns=["X", "Y"])
+    frame["dx"], frame["dy"] = 1.0, 0.0
+    return geoml.latent.GradientConstrainedInput(
+        geoml.data.inducing.from_kmeans(data, 20, seed=0),
+        geoml.data.DirectionalData(frame, ["X", "Y"], ["dx", "dy"]),
+        geoml.kernels.Covariance(geoml.kernels.Gaussian(),
+                                 geoml.transform.Isotropic(30.0)))
+
+
 def _grid(n=31):
     return geoml.data.Grid2D(start=[0, 0], end=[100, 100], n=[n, n])
 
@@ -85,15 +99,10 @@ def test_a_new_model_takes_fixed_weights_wherever_it_can():
     assert geoml.models.GPOptions().expert_weights is None
     model, _ = _model(deep=True)
     assert model._expert_weights() == "coverage"
-    model.options.__dict__["propagation"] = "marginal"
-    model.options.__dict__["expert_propagation"] = "consensus"
-    assert model._expert_weights() == "variance"
     data = _data()
-    ip = geoml.data.inducing.from_kmeans(data, 40, seed=0)
-    root = geoml.latent.BasicInput(geoml.data.inducing.experts(ip, 2, seed=0))
     model = geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)),
-        geoml.latent.UncertainInputGP(root),
+        _gradient_input(data),
         options=geoml.models.GPOptions(verbose=False))
     assert model._expert_weights() == "variance"
     model.options.__dict__["expert_blend"] = "balanced"
@@ -249,19 +258,13 @@ def test_what_fixed_weights_cannot_weight_is_refused():
     with pytest.raises(ValueError, match="fixed weights"):
         geoml.models.GPOptions(expert_weights="variance",
                                expert_blend="balanced")
-    with pytest.raises(ValueError, match="joint"):
-        geoml.models.GPOptions(expert_weights="coverage",
-                               propagation="marginal",
-                               expert_propagation="consensus")
     with pytest.raises(ValueError, match="positive"):
         geoml.models.GPOptions(expert_temperature=0.0)
     data = _data()
-    ip = geoml.data.inducing.from_kmeans(data, 40, seed=0)
-    root = geoml.latent.BasicInput(geoml.data.inducing.experts(ip, 2, seed=0))
     with pytest.raises(ValueError, match="variance"):
         geoml.models.VGPNetwork(
             data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)),
-            geoml.latent.UncertainInputGP(root),
+            _gradient_input(data),
             options=geoml.models.GPOptions(verbose=False,
                                            expert_weights="coverage"))
 

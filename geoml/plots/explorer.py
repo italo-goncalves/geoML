@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -134,27 +134,23 @@ class Explorer(_base.Selection):
             boxes = []
             for i, label in enumerate(labels):
                 column = values[:, i]
-                edges = _np.histogram_bin_edges(column[measured], bins=bins)
-                tallest = _np.zeros(len(edges) - 1)
-                value = codes[:, i] == 0
-                for j, (name, mask) in enumerate(series):
-                    keep = (measured if mask is None else mask) & value
-                    counts, _, _ = flat[i].hist(
+                bars = _prep.histogram_series(column, measured, codes[:, i],
+                                              series, bins)
+                edges, tallest = bars["edges"], bars["tallest"]
+                for j, (name, keep) in enumerate(bars["series"]):
+                    flat[i].hist(
                         column[keep], bins=edges, color=self._color(j, name),
                         alpha=0.65, label=name)
-                    tallest = _np.maximum(tallest, counts)
-                censored = measured & ~value
-                if censored.any():
-                    counts, _, _ = flat[i].hist(
-                        column[censored], bins=edges, fill=False,
+                if bars["censored"].any():
+                    flat[i].hist(
+                        column[bars["censored"]], bins=edges, fill=False,
                         hatch="///", edgecolor="#4a4a4a", linewidth=0.8,
                         label="censored, at its limit")
-                    tallest = _np.maximum(tallest, counts)
                 flat[i].set_title(label)
                 flat[i].set_ylabel("count")
                 if statistics:
                     boxes.append((flat[i], self._draw_statistics(
-                        flat[i], column[measured & value], tallest), edges,
+                        flat[i], column[bars["values"]], tallest), edges,
                         tallest))
 
             for extra in flat[len(labels):]:
@@ -1941,15 +1937,8 @@ class Explorer(_base.Selection):
         is longest because it carries the most variance, and a line lying flat
         along an axis means that measurement moves on its own.
         """
-        mean = analysis["mean"]
-        loadings = analysis["loadings"]
-        deviations = _np.sqrt(_np.maximum(analysis["eigenvalues"], 0.0))
-
-        for k in range(min(count, loadings.shape[1])):
-            step = loadings[:, k] * deviations[k]
-            x = [mean[x_column] - step[x_column], mean[x_column] + step[x_column]]
-            y = [mean[y_column] - step[y_column], mean[y_column] + step[y_column]]
-
+        for k, (x, y) in enumerate(_prep.axes_of_variation(
+                analysis, x_column, y_column, count)):
             panel.annotate("", xy=(x[1], y[1]), xytext=(x[0], y[0]),
                            arrowprops={"arrowstyle": "<->", "color": "#2b2b2b",
                                        "linewidth": 1.1, "alpha": 0.85})
@@ -1981,7 +1970,7 @@ class Explorer(_base.Selection):
         elif upper == "density":
             self._draw_density(panel, x, y)
         elif upper == "correlation":
-            correlation = _np.corrcoef(x, y)[0, 1]
+            correlation = _prep.correlation(x, y)
             panel.text(0.5, 0.5, "%.2f" % correlation,
                        transform=panel.transAxes, ha="center", va="center",
                        # the stronger it is, the larger it reads
@@ -2072,7 +2061,7 @@ class Explorer(_base.Selection):
     @staticmethod
     def _annotate_correlation(panel, x, y):
         """What the eye is being asked about, as a number."""
-        panel.text(0.05, 0.9, "r = %.2f" % _np.corrcoef(x, y)[0, 1],
+        panel.text(0.05, 0.9, "r = %.2f" % _prep.correlation(x, y),
                    transform=panel.transAxes, fontsize=7, color="#2b2b2b",
                    va="top", bbox=_style.LABEL_BOX)
 
@@ -2198,11 +2187,7 @@ def contact_graph(graph: "_data.ContactGraph", min_count: int = 1,
     widest = max(max(counts), 1)
 
     def color(i):
-        if isinstance(palette, dict):
-            return palette.get(labels[i], _style.color(i))
-        if palette is not None:
-            return palette[i % len(palette)]
-        return _style.color(i)
+        return _style.category_color(palette, i, labels[i])
 
     with _style.context():
         figure, axes = _plt.subplots(figsize=figsize or (5.2, 5.2))

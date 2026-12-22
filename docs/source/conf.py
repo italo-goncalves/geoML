@@ -9,10 +9,11 @@ sys.path.insert(0, os.path.abspath("../.."))
 # -- Project information -----------------------------------------------------
 
 project = "geoML"
-copyright = "2025, Ítalo Gomes Gonçalves"
+copyright = "2019-2026, Ítalo Gomes Gonçalves"
 author = "Ítalo Gomes Gonçalves"
-# One of the three places the version is written; bump it with
-# geoml/__init__.py and pyproject.toml at every release.
+# One of the five places the version is written; bump it with
+# geoml/__init__.py, pyproject.toml, the plugin's plugin.json and the
+# skill's Version line at every release.
 release = "0.12.4"
 
 # -- General configuration ---------------------------------------------------

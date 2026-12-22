@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -19,7 +19,6 @@ import geoml.math.tf as _tftools
 import geoml.kernels as _kr
 import geoml.transform as _tr
 # import geoml.interpolation as _gint
-import geoml.data as _data
 import geoml.stats.random as _rnd
 
 import numpy as _np
@@ -627,7 +626,7 @@ class LinearCombination(_Operation):
         super().__init__(*latent_variables)
         sizes = [p.size for p in self.parents]
         if not all(s == sizes[0] for s in sizes):
-            raise SizeIncompatibilityError(
+            raise ValueError(
                 f"All parents must have the same size. Found {sizes}."
             )
 

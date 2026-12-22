@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -40,7 +40,6 @@ __all__ = ["Identity",
 import geoml.math.interpolate as _gint
 import geoml.parameter as _gpr
 import geoml.math.tf as _tftools
-import geoml.data as _data
 import geoml.stats.random as _rnd
 
 import numpy as _np

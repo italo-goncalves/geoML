@@ -43,6 +43,49 @@ def test_from_bounding_box_reads_every_axis(cls, n_dim):
     assert np.allclose(box.max.ravel(), high)
 
 
+def test_a_line_is_built_from_a_box_as_the_other_grids_are():
+    box = geoml.data.BoundingBox([0.0], [10.0])
+    grid = geoml.data.Grid1D.from_bounding_box(box, step=2.5, margin=0.0)
+    assert grid.grid_size == [5]
+    assert np.allclose(np.ravel(grid.coordinates), [0, 2.5, 5, 7.5, 10])
+    wider = geoml.data.Grid1D.from_bounding_box(box, step=5.0,
+                                                margin=(0.5, 1.0))
+    assert np.isclose(wider.bounding_box.min[0, 0], -5.0)
+    assert np.isclose(wider.bounding_box.max[0, 0], 20.0)
+
+
+def test_a_rotated_grid_refuses_a_bounding_box():
+    """It returned the exception class as if it were the grid."""
+    box = geoml.data.BoundingBox([0.0, 0.0, 0.0], [10.0, 10.0, 10.0])
+    with pytest.raises(NotImplementedError, match="from_data"):
+        geoml.data.RotatedGrid3D.from_bounding_box(box, step=5.0)
+
+
+@pytest.mark.parametrize("cls, n", [
+    (geoml.data.Grid2D, [3, 4]), (geoml.data.Grid3D, [3, 4, 5]),
+    (geoml.data.GridND, [3, 4, 5, 2])])
+def test_one_step_is_every_axis_s(cls, n):
+    """One number for `step` left `step_size` a number, which every reader
+    indexes by axis."""
+    start = [0.0] * len(n)
+    one = cls(start, n, step=2.0)
+    each = cls(start, n, step=[2.0] * len(n))
+    assert one.step_size == each.step_size == [2.0] * len(n)
+    assert np.array_equal(one.coordinates, each.coordinates)
+
+
+@pytest.mark.parametrize("cls, n", [
+    (geoml.data.Grid2D, [3, 5]), (geoml.data.Grid3D, [3, 5, 2])])
+def test_a_grid_given_its_end_has_the_step_between(cls, n):
+    start = [1.0] * len(n)
+    end = [1.0 + 0.5 * (k - 1) for k in n]
+    grid = cls(start, n, end=end)
+    assert np.allclose(grid.step_size, 0.5)
+    assert np.allclose(grid.bounding_box.max.ravel(), end)
+    with pytest.raises(ValueError, match="one of step or end"):
+        cls(start, n)
+
+
 def test_a_box_s_centre_is_the_midpoint_of_its_corners():
     """Not half the extent, which it was: the two agree only for a box whose
     lower corner is the origin."""

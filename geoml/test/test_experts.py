@@ -656,79 +656,33 @@ def test_the_default_propagation_is_independent_and_joint():
     assert options.propagation == "joint"
 
     # options saved before 0.9.0 fall back to the class defaults, the rules
-    # they were trained under
+    # they were trained under, which a model refuses
     old = geoml.models.GPOptions.__new__(geoml.models.GPOptions)
     vars(old).update({"verbose": False})
     assert old.expert_propagation == "consensus"
     assert old.propagation == "marginal"
 
-    with pytest.raises(ValueError, match="expert_propagation"):
-        geoml.models.GPOptions(expert_propagation="sideways")
-    with pytest.raises(ValueError, match="propagation"):
-        geoml.models.GPOptions(propagation="sideways")
-    # the expected kernel takes each expert's own chain
-    with pytest.raises(ValueError, match="independent"):
-        geoml.models.GPOptions(expert_propagation="consensus")
 
+def test_a_model_under_a_removed_rule_is_refused():
+    """Options saved before 0.9.0 name neither rule and fall back to the
+    removed ones, and a live model can be set to one: both are refused, when
+    the model is built and when it is called. The options no longer take
+    them as arguments."""
+    model, _, _, node = build_model(n_experts=3)
 
-def _small_grid():
-    return geoml.data.Grid2D(start=[1, 1], end=[256, 291], n=[12, 12])
+    old = geoml.models.GPOptions.__new__(geoml.models.GPOptions)
+    old.__dict__.update({
+        k: v for k, v in vars(geoml.models.GPOptions(verbose=False)).items()
+        if k not in ("propagation", "expert_propagation")})
+    walker_point, _ = _walker()
+    with pytest.raises(ValueError, match="removed in geoML 1.0"):
+        geoml.models.VGPNetwork(
+            walker_point, "V", geoml.likelihood.Gaussian(), node,
+            options=old)
 
-
-def test_independent_experts_change_a_deep_network():
-    """The rules genuinely differ where the propagation runs: same seed,
-    same training, different predictions."""
-    outputs = {}
-    for rule in ("consensus", "independent"):
-        model, _, _, _ = build_model(n_experts=3, n_ip=10, depth=2)
-        model.options.propagation = "marginal"
-        model.options.expert_propagation = rule
-        model.train_full(3)
-        grid = _small_grid()
-        model.predict(grid, n_sim=2)
-        outputs[rule] = np.asarray(
-            grid.variables["V"].latent_mean.values).copy()
-
-    assert not np.allclose(outputs["consensus"], outputs["independent"])
-
-
-def test_a_single_layer_network_is_untouched_by_the_rule():
-    """Below a terminal node the propagation never runs (the childless
-    guard), so the option must change nothing there."""
-    outputs = {}
-    for rule in ("consensus", "independent"):
-        model, _, _, _ = build_model(n_experts=3, n_ip=10, depth=1)
-        model.options.propagation = "marginal"
-        model.options.expert_propagation = rule
-        model.train_full(3)
-        grid = _small_grid()
-        model.predict(grid, n_sim=2)
-        outputs[rule] = np.asarray(
-            grid.variables["V"].latent_mean.values).copy()
-
-    assert np.allclose(outputs["consensus"], outputs["independent"])
-
-
-def test_the_rule_flips_on_a_live_model():
-    """The traced refresh is keyed by the rule, so flipping the option on a
-    trained model takes effect on the next predict -- and flipping it back
-    reproduces the original numbers from the re-keyed caches."""
-    model, _, _, _ = build_model(n_experts=3, n_ip=10, depth=2)
     model.options.propagation = "marginal"
-    model.options.expert_propagation = "consensus"
-    model.train_full(3)
+    with pytest.raises(ValueError, match="removed in geoML 1.0"):
+        model.train_full(max_iter=1)
 
-    grid = _small_grid()
-    model.predict(grid, n_sim=2)
-    consensus = np.asarray(grid.variables["V"].latent_mean.values).copy()
-
-    model.options.expert_propagation = "independent"
-    model.predict(grid, n_sim=2)
-    independent = np.asarray(grid.variables["V"].latent_mean.values).copy()
-
-    model.options.expert_propagation = "consensus"
-    model.predict(grid, n_sim=2)
-    back = np.asarray(grid.variables["V"].latent_mean.values).copy()
-
-    assert not np.allclose(consensus, independent)
-    assert np.allclose(consensus, back)
+    with pytest.raises(TypeError):
+        geoml.models.GPOptions(propagation="joint")

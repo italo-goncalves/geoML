@@ -273,8 +273,8 @@ _Avoid_: inflated covariance, uncertain-input kernel
 
 **Marginal propagation**:
 The rule before the expected kernel: a node's uncertainty at each location
-handed to its children as if no two locations were related. Kept for
-models saved under it.
+handed to its children as if no two locations were related. Removed in
+1.0; a model saved under it opens in 0.12 only.
 _Avoid_: moment matching (it matches moments, but so does the expected
 kernel)
 

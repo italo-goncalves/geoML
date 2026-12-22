@@ -27,8 +27,8 @@ of the posterior's mean over the input as well, in closed form for the
 Gaussian kernel and over 64 points of the input for the others. So such a
 row is used for what it says rather than dropped or imputed. Before 0.9.0
 `BasicGP` read an uncertain input through an inflated kernel, measured to
-understate the spread several times over, and `UncertainInputGP`, now
-deprecated, integrated over it by quadrature. For a location error a noise
+understate the spread several times over, and `UncertainInputGP`, removed
+in 1.0, integrated over it by quadrature. For a location error a noise
 term already absorbs, telling the model nothing was measured the better
 choice. The variance of the mean reads the kernel at 64 points of every
 uncertain input against every inducing point, so it costs time and memory
@@ -94,8 +94,8 @@ half of it, which barely registered: on a folded synthetic section a
 two-layer network's predictive variance came out at a few thousandths of
 what its own posterior implied, training bought a tiny noise variance with
 that confidence, and new drillholes scored 25 nats each where the expected
-kernel scores 9 (`GPOptions(propagation=...)`, whose `"marginal"` keeps the
-old rule for models saved under it). The outer node of a deep network
+kernel scores 9. The old rule was removed in 1.0, and a model saved under
+it opens in 0.12 only. The outer node of a deep network
 takes the Gaussian, exponential, Matérn or rational quadratic kernel: the
 expected kernel needs a kernel that is a mixture of Gaussians.
 

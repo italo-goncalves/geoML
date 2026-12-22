@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -37,7 +37,7 @@ Everything goes into a single Zarr store, laid out as
 with the description itself in the store's attributes.
 """
 
-__all__ = ["save_model", "load_model"]
+__all__ = ["save_model", "load_model", "ModelFormatError"]
 
 import os as _os
 import importlib as _importlib

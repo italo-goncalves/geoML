@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -26,13 +26,10 @@ import geoml
 import geoml.latent.network as _net
 
 # how each part of the setting is changed: an option of the model's, or a
-# switch of the module's; the consensus rule takes the marginal one
-BASE = {"expert_propagation": {"propagation": "marginal"},
-        "expert_blend": {"expert_weights": "coverage", "shallow": True}}
+# switch of the module's
+BASE = {"expert_blend": {"expert_weights": "coverage", "shallow": True}}
 FLIPS = {
     "qmc": ("option", "qmc_simulations", True),
-    "expert_propagation": ("option", "expert_propagation", "consensus"),
-    "joint": ("option", "propagation", "marginal"),
     "full_variance": ("option", "full_variance", False),
     "memory": ("option", "quadrature_memory", 1e9),
     "precision": ("option", "quadrature_precision", "float32"),
@@ -75,7 +72,6 @@ def _model(shallow=False, **options):
         options=geoml.models.GPOptions(
             **dict(dict(verbose=False, jit_predict=False,
                         expert_weights="variance",
-                        propagation="joint", expert_propagation="independent",
                         quadrature_memory=2e9, quadrature_precision="float64"),
                    **options)))
     return model, data, first
@@ -159,10 +155,10 @@ def test_a_rebuilt_step_trains_on_the_bound_of_its_setting():
     model, _, _ = _model()
     model.train_full(1)
     state = [p.variable.numpy() for p in model._all_parameters]
-    model.options.__dict__["propagation"] = "marginal"
+    model.options.__dict__["expert_weights"] = "coverage"
     model.train_full(1)
 
-    fresh, _, _ = _model(propagation="marginal")
+    fresh, _, _ = _model(expert_weights="coverage")
     for parameter, value in zip(fresh._all_parameters, state):
         parameter.variable.assign(value)
     fresh.train_full(1)

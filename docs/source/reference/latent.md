@@ -25,10 +25,6 @@ The constructors' own arguments are documented in their docstrings.
 .. autoclass:: BasicGP
    :members:
    :show-inheritance:
-.. autoclass:: AdditiveGP
-   :show-inheritance:
-.. autoclass:: UncertainInputGP
-   :show-inheritance:
 .. autoclass:: MultiStructureGP
    :show-inheritance:
 ```

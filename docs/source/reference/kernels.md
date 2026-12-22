@@ -9,5 +9,7 @@ transform says what distance means.
 .. automodule:: geoml.kernels
    :members: Gaussian, Spherical, Exponential, Cubic, Matern32, Matern52,
              Constant, Linear, Cosine, Sum, Product, Scale
+   :exclude-members: implicit_matmul, sparse_covariance_matrix,
+                     feature_matrix
    :show-inheritance:
 ```

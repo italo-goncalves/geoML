@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -289,18 +289,6 @@ def lanczos(matmul_fn, q_0, m=30):
             swap_memory=False,
             parallel_iterations=1)
 
-        # keep = _tf.squeeze(_tf.where(_tf.greater(beta, 1e-12)))
-        # keep = _tf.cond(_tf.greater(_tf.rank(keep), 0),
-        #                 lambda: keep,
-        #                 lambda: _tf.constant([0], keep.dtype))
-        # beta = _tf.gather(beta, keep)
-        # beta = _tf.cond(_tf.greater(_tf.rank(beta), 0),
-        #                 lambda: beta,
-        #                 lambda: _tf.expand_dims(beta, axis=0))
-        # pos = _tf.shape(beta)[0]
-        # alpha = alpha[0:pos]
-        # mat_q = mat_q[:, 0:pos]
-
         alpha_min = _tf.reduce_min(alpha)
         alpha = _tf.cond(_tf.greater(alpha_min, 0.0),
                          lambda: alpha,
@@ -417,105 +405,6 @@ def sparse_kronecker_by_rows(mat_x, mat_y):
     return mat_new
 
 
-# def lanczos_conjgate_gradient(matmul_fn, size, n=100, m=100,
-#                               seed=1234, tol=1e-6):
-#     """Matrix determinant based on conjugate gradients.
-#
-#     Based on Gardner et al. (2018)
-#     """
-#     with _tf.name_scope("lanczos_conjgate_gradient"):
-#
-#         # Rademacher random vectors
-#         rnd = _tf.random.stateless_uniform([size, n], [seed, 0],
-#                                            dtype=_tf.float64,
-#                                            minval=0, maxval=1)
-#         rnd = _tf.round(rnd) * 2 - 1
-#         rnd = rnd / _tf.math.reduce_euclidean_norm(rnd, axis=0, keepdims=True)
-#
-#         # initialization
-#         mat_u = _tf.zeros_like(rnd)
-#         mat_r = matmul_fn(mat_u) - rnd
-#         mat_z = mat_r
-#         mat_d = mat_z
-#
-#         alpha = _tf.zeros([0, n], _tf.float64)
-#         beta = _tf.zeros([0, n], _tf.float64)
-#         i = _tf.constant(0)
-#
-#         # conjugate gradient
-#         def loop_fn(i_, alpha_, beta_, u_, r_, z_, d_):
-#             mat_v = matmul_fn(d_)
-#             alpha_i = _tf.reduce_sum(r_ * z_, axis=0, keepdims=True) \
-#                 / _tf.reduce_sum(d_ * mat_v, axis=0, keepdims=True)
-#             u_ = u_ + alpha_i * d_
-#             r_ = r_ - alpha_i * mat_v
-#
-#             z_new = r_
-#             beta_i = _tf.reduce_sum(z_new**2, axis=0, keepdims=True) \
-#                 / _tf.reduce_sum(z_**2, axis=0, keepdims=True)
-#             d_ = z_new - beta_i * d_
-#
-#             alpha_ = _tf.concat([alpha_, alpha_i], axis=0)
-#             beta_ = _tf.concat([beta_, beta_i], axis=0)
-#
-#             return i_ + 1, alpha_, beta_, u_, r_, z_, d_
-#
-#         def cond_fn(i_, alpha_, beta_, u_, r_, z_, d_):
-#             cond_0 = _tf.less(i_, m)
-#             # cond_1 = _tf.less(_tf.sqrt(_tf.reduce_mean(r_*r_)),
-#             #                   _tf.constant(tol, _tf.float64))
-#             return _tf.reduce_all(_tf.stack([cond_0]))
-#
-#         i, alpha, beta, mat_u, mat_r, mat_z, mat_d = _tf.while_loop(
-#             cond_fn, loop_fn,
-#             (i, alpha, beta, mat_u, mat_r, mat_z, mat_d),
-#             shape_invariants=(_tf.TensorShape([]),
-#                               _tf.TensorShape([None, n]),
-#                               _tf.TensorShape([None, n]),
-#                               _tf.TensorShape([size, n]),
-#                               _tf.TensorShape([size, n]),
-#                               _tf.TensorShape([size, n]),
-#                               _tf.TensorShape([size, n])),
-#             swap_memory=False,
-#             parallel_iterations=1)
-#
-#         # fixing numerical issues
-#         alpha_min = _tf.reduce_min(alpha, axis=0, keepdims=True)
-#         alpha = _tf.where(_tf.greater(alpha, 0.0),
-#                           alpha,
-#                           alpha - 1.01 * alpha_min)
-#
-#         # lanczos and determinant
-#         final_m = _tf.shape(alpha)[0]
-#         idx = _tf.range(final_m)
-#
-#         lanczos_beta = _tf.sqrt(beta) / alpha
-#         lanczos_beta = _tf.gather(lanczos_beta, _tf.expand_dims(idx, axis=1))
-#
-#         beta_alpha = beta / alpha
-#         beta_alpha = _tf.roll(beta_alpha, shift=1, axis=0)
-#         beta_alpha = _tf.tensor_scatter_nd_update(
-#             beta_alpha, [[0]], _tf.zeros([1, n], _tf.float64))
-#         lanczos_alpha = 1/alpha + beta_alpha
-#
-#         lanczos_alpha = _tf.transpose(lanczos_alpha)
-#         lanczos_beta = _tf.transpose(_tf.squeeze(lanczos_beta, axis=1))
-#         batch_t = _tf.zeros([n, final_m, final_m], _tf.float64)
-#         batch_t = _tf.linalg.set_diag(batch_t, lanczos_alpha) \
-#                   + _tf.roll(_tf.linalg.set_diag(batch_t, lanczos_beta), 1, 2) \
-#                   + _tf.roll(_tf.linalg.set_diag(batch_t, lanczos_beta), 1, 1)
-#
-#         eigvals, eigvecs = _tf.linalg.eigh(batch_t)
-#         eigvals = _tf.maximum(eigvals, 1e-9)
-#         first_row = eigvecs[:, 0, :]
-#
-#         logdet = _tf.cast(size, _tf.float64) * _tf.reduce_mean(
-#             _tf.reduce_sum(first_row**2 * _tf.math.log(eigvals), axis=1)
-#         )
-#
-#     return logdet
-
-
 def lanczos_gp_solve(matmul_fn, y, n=20, m=30, seed=1234):
     """Lanczos decomposition and determinant estimation"""
     with _tf.name_scope("lanczos_gp_solve"):
@@ -618,20 +507,12 @@ def lanczos_gp_solve(matmul_fn, y, n=20, m=30, seed=1234):
 @_tf.function
 def highest_value_probability(mu, var, seed, n_samples=10000):
     sh = _tf.shape(mu)
-    n_data, n_values = sh[0], sh[1]
+    n_values = sh[1]
 
     rnd = _tf.random.stateless_normal([1, n_values, n_samples - n_values],
                                       seed=[seed, 0], dtype=_tf.float64)
     samples = _tf.expand_dims(_tf.sqrt(var), 2)*rnd + _tf.expand_dims(mu, 2)
     max_ind = _tf.math.argmax(samples, axis=1)
-
-    # def count_fn(i):
-    #     which = _tf.cast(_tf.equal(max_ind, i), _tf.float64)
-    #     return _tf.reduce_sum(which, axis=1) + 1.0
-    #
-    # counts = _tf.map_fn(count_fn, _tf.range(n_values, dtype=_tf.int64),
-    #                     dtype=_tf.float64)
-    # counts = _tf.transpose(counts)
 
     counts = _tf.math.bincount(
         max_ind, minlength=n_values, maxlength=n_values, dtype=_tf.float64)
