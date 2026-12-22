@@ -2831,7 +2831,7 @@ class _RootLatentVariable(_LatentVariable):
         return []
 
     def get_root_inducing_points(self):
-        return NotImplementedError
+        raise NotImplementedError
 
     @property
     def n_experts(self):

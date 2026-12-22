@@ -2230,6 +2230,10 @@ def realizations(var):
     values = None
     try:
         values = _np.asarray(var.get_simulations(), dtype=float)
+    except MemoryError:
+        # a store too large to hold whole is refused, which is not the
+        # same as there being no simulations
+        raise
     except Exception:
         # a vector variable with nothing simulated fails stacking its
         # components rather than handing anything back

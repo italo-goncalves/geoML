@@ -2830,6 +2830,56 @@ the mesh, coloured by the uncertainty. Chapter 12 teaches `refine` and
 rest. The 3D vein drillholes that chapter 17 used took 57 minutes a run
 at 0.9.12, so the example should be one a release can afford.
 
+**L — The sweep before 1.0** (planned 2026-12-21; the review's report is
+not in the repository). Seven pieces, each a pull request into `dev`:
+1. Small bugs, a failing test first (`test_small_fixes.py`).
+2. Tidying with no change of behaviour: commented-out code, unused imports
+   and helpers, stale docstrings, the licence header's "FOR a PARTICULAR",
+   warnings without a `stacklevel`, `pyproject.toml`'s metadata,
+   `MANIFEST.in`, `.gitignore`, the README, Python 3.10 in the structural
+   CI job.
+3. One propagation rule: the item below, with the decisions that follow.
+4. Operation nodes carry `_input_jitter`, `_realization_gap` and
+   `_own_noise` through one helper of the base class, which also holds
+   the zero `kl_divergence` and the `refresh` over parents fifteen nodes
+   repeat; `BasicGP` and `MultiStructureGP` share the registration of an
+   expert's parameters, called where it is today.
+5. A declared `update`: each variable class names what a prediction writes
+   and at what scale, and `_Variable` writes it, allocates the
+   realizations and is the one materializer (six `allocate_simulations`
+   and four `get_simulations` today). One grid constructor behind
+   `Grid1D`/`2D`/`3D`/`ND`, a scalar `step` broadcast, and
+   `from_bounding_box` gone in favour of `from_data`.
+6. The arithmetic the two plot backends still do themselves (histogram
+   series, the axes of variation, a correlation, a category's colour)
+   moved to `plots.prepare` and `plots.style`.
+7. `geoml.models` a facade over private modules for the network, the
+   workflows and the legacy models, every class keeping
+   `__module__ == "geoml.models"`.
+
+The user's decisions (2026-12-21):
+- 1.0 opens models saved under the joint rule and refuses those saved
+  under the marginal or the consensus rule, naming the last version that
+  reads them.
+- `Exponentiation` takes the exact log-normal moments its docstring
+  states; today it propagates a second-order expansion.
+- `VGPNetwork(directional_data=)` raises `NotImplementedError`.
+- `GP`, `StructuralField` and `GPEnsemble` stay; `ProjectedVGP` is removed.
+- The functions nothing calls stay: `viz`'s public, the others
+  (`CubicConv*`, `implicit_matmul`, `sparse_covariance_matrix`,
+  `feature_matrix`, `CenteredUnitColumnNormParameter`,
+  `CenteredOrthonormalMatrix`, `RealParameter.randomize`) internal.
+- `AdditiveGP`'s implementation goes, its path staying importable as a
+  class that refuses.
+Two further candidates are to be looked at again once this is done:
+`BasicGP`'s realization machinery as functions of the posterior factors
+in a module of its own, and one registry of containers in `data/io.py`.
+Found and left: `Anisotropy2DDynamic.refresh` inverts its blend without
+the `1e-9` its 3D sibling adds; a blend of two-dimensional rotations
+under 90 degrees apart with equal ranges cannot be singular, with unequal
+ranges nobody has shown it can, and adding the term moves every model
+that uses the transform at rounding.
+
 **L — Simplify after the expected kernel, breaking old saves** (agreed
 2026-10-08, after 0.9.0; a major version). 0.9.0 keeps every save opening
 by carrying two propagation rules side by side. Once the expected kernel

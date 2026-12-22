@@ -662,9 +662,14 @@ def _realization_task(position):
                                             means, rule),
                                         0.0, state["label"],
                                         supersample=state["supersample"])))
-            except Exception:
+            except Exception as error:
                 # the partition in one contour failing leaves each
                 # category to be contoured on its own, as it was before
+                _warnings.warn(
+                    "realization %s: its categories could not be contoured "
+                    "together and are contoured one at a time (%s: %s)"
+                    % (number, type(error).__name__, error),
+                    RuntimeWarning, stacklevel=2)
                 together = {}
     else:
         columns = {key: draws[:, 0] for key in state["keys"]}

@@ -6342,6 +6342,11 @@ def _merge(into, other):
 def _scores_from(a):
     """The reported scores of one accumulator."""
     n = a["n"]
+    if n == 0:
+        # a fold with no measurement of this component
+        nan = float("nan")
+        return {"n": 0, "rmse": nan, "mae": nan, "bias": nan,
+                "r_squared": nan, "crps": nan, "goodness": nan}
     return {
         "n": n,
         "rmse": float(_np.sqrt(a["sse"] / n)),
@@ -7268,7 +7273,7 @@ class Normalizer(_GPModel):
 
         model_variables = self.get_unfixed_variables()
         if len(model_variables) == 0:
-            warnings.warn("All parameters are fixed. Unfix one or more"
+            warnings.warn("All parameters are fixed. Unfix one or more "
                           "parameters to continue.")
             return None
 

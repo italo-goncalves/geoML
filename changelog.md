@@ -1,3 +1,20 @@
+## version 1.0.0
+* **Small fixes from the sweep before 1.0.**
+`_RootLatentVariable.get_root_inducing_points` returned
+`NotImplementedError` where it should raise it, and two kernel
+methods and the two `draw_*` methods of a column raised `NotImplemented`,
+a constant, which is a `TypeError`. A model store is answered only with
+classes of geoML's own: `persistence._resolve` took any attribute of a
+geoML module, a function included, and called it with the store's
+arguments. A figure reading a variable's realizations took
+`get_simulations`' refusal of a store too large to hold whole as there
+being no simulations, and drew the prediction as the only one. `tree()`
+prints every realization store a variable holds, a mixture's `population`
+included. `cross_validate` reports missing scores for a component a fold
+holds no measurement of, where it divided by the count. A mesh set whose
+realization cannot contour its categories together says so, with the
+error, before contouring them one at a time.
+
 ## version 0.12.4
 * **`HierarchicalGaussianIndicator` gives every location a category.**
 Where every draw was negative its rule put the ground in no category: an

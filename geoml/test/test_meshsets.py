@@ -577,7 +577,9 @@ def test_a_realizations_categories_are_contoured_together(monkeypatch):
 
     monkeypatch.setattr(geoml.data.BlockSet3D, "_contour_fields",
                         one_at_a_time)
-    alone = MeshSet(blocks, "Rock", workers=1)
+    # and the failure is said, with what failed
+    with pytest.warns(RuntimeWarning, match="each category on its own"):
+        alone = MeshSet(blocks, "Rock", workers=1)
 
     def shares(checked):
         # of the model: `check()` gives an overlap as a share of the
