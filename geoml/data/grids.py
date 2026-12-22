@@ -282,6 +282,27 @@ def _fitted_rotation(data, decimals):
     return points, azimuth, dip, rake
 
 
+def _lattice(start, n, step, end):
+    """The axes of a regular grid: `(start, n, step, axes)`.
+
+    One of `step` and `end` says how far apart the nodes are, `step`
+    winning where both are given; one number for `step` is every axis's.
+    """
+    if step is None and end is None:
+        raise ValueError("one of step or end must be given")
+    start = _np.array(start)
+    n = _np.array(n)
+    if step is not None:
+        step = _np.broadcast_to(_np.array(step), n.shape).copy()
+        end = start + (n - 1) * step
+    else:
+        end = _np.array(end)
+        step = _np.array([(e - st) / (n_ - 1)
+                          for st, e, n_ in zip(start, end, n)])
+    axes = [_np.linspace(st, e, n_) for st, e, n_ in zip(start, end, n)]
+    return start, n, step, axes
+
+
 class _GriddedData(_PointBased):
     grid: "list[_np.ndarray]"
     grid_size: "list[int]"
@@ -439,19 +460,64 @@ class _GriddedData(_PointBased):
             the far side covered, so the margin is never eaten by the
             rounding.
         """
-        start, n, step, labels = _cover_box(
-            data, step, margin, decimals, n_dim=cls._GRID_NDIM)
+        return cls._from_lattice(*_cover_box(
+            data, step, margin, decimals, n_dim=cls._GRID_NDIM))
+
+    @classmethod
+    def _from_lattice(cls, start, n, step, labels):
         # The concrete grids take start/n/step; the base takes the axes it
         # builds from them, so this call is theirs to answer -- which is why
         # the arguments are gathered rather than passed by name: `cls` here
         # is a subclass whose signature the base cannot see.
         if len(start) == 1:
             arguments = dict(start=float(start[0]), n=int(n[0]),
-                             step=float(step[0]),
+                             step=float(_np.ravel(step)[0]),
                              labels=labels[0] if labels else None)
         else:
             arguments = dict(start=start, n=n, step=step, labels=labels)
         return cls(**arguments)
+
+    @classmethod
+    def from_bounding_box(cls, box: BoundingBox,
+                          step: "float | _types.ArrayLike",
+                          margin: "float | _types.ArrayLike" = 0.1,
+                          rounding_decimals: int = 0):
+        """
+        A grid covering a bounding box.
+
+        Parameters
+        ----------
+        box
+            The box to cover.
+        step
+            The step size, one number or one per direction.
+        margin : float or array
+            How far past the box to reach, as a fraction of its extent: one
+            number, one per side ``(low, high)``, or one per side and axis
+            with shape ``(2, n_dim)``.
+        rounding_decimals : int
+            Both corners are rounded to this many decimals.
+
+        See Also
+        --------
+        from_data : The same from any spatial object, its corner floored
+            so the margin is never eaten by the rounding.
+        """
+        n_dim = box.min.shape[1]
+        # a local of its own rather than a rebound parameter: a parameter
+        # that changes type inside its own function has no statable signature
+        sides = _np.array(margin)
+        if sides.shape == ():
+            sides = _np.full([2, n_dim], sides)
+        elif sides.shape == (2,):
+            sides = _np.stack([sides] * n_dim, axis=1)
+
+        dif = box.max - box.min
+        new_min = _np.round(box.min - dif * sides[0], rounding_decimals)
+        new_max = _np.round(box.max + dif * sides[1], rounding_decimals)
+        n = _np.ceil((new_max - new_min) / step).astype(int) + 1
+
+        return cls._from_lattice(new_min[0], n[0], step, box.labels)
 
     def _cell_of(self, data):
         """Which cell each of `data`'s locations falls in, as this object's
@@ -611,23 +677,6 @@ class Grid1D(_GriddedData):
         self.grid_size = [int(n)]
         self.origin = start
 
-    @classmethod
-    def from_bounding_box(cls, box, step: float,
-                          margin: "float | _types.ArrayLike" = 0.1,
-                          rounding_decimals: int = 0):
-        # converted into a local of its own rather than rebound: a parameter
-        # that changes type inside its own function has no statable signature
-        sides = margin if isinstance(margin, (list, tuple)) \
-            else (margin, margin)
-
-        dif = box.max[0, 0] - box.min[0, 0]
-        new_min = _np.round(box.min[0, 0] - dif * sides[0], rounding_decimals)
-        new_max = _np.round(box.max[0, 0] + dif * sides[1], rounding_decimals)
-        n = int(_np.ceil((new_max - new_min)/step)) + 1
-
-        label = box.labels[0] if box.labels else None
-        return cls(start=new_min, n=n, step=step, labels=label)
-
 
 class Grid2D(_GriddedData):
     """
@@ -674,19 +723,8 @@ class Grid2D(_GriddedData):
 
         Either step or end must be given. If both are given, end is ignored.
         """
-        if (step is None) & (end is None):
-            raise ValueError("one of step or end must be given")
-        start = _np.array(start)
-        n = _np.array(n)
-        if step is not None:
-            step_vector = _np.array(step)
-            end = start + (n - 1) * step_vector
-        else:
-            end = _np.array(end)
-            step_vector = _np.array([(end[0] - start[0]) / (n[0] - 1),
-                              (end[1] - start[1]) / (n[1] - 1)])
-        grid_x = _np.linspace(start[0], end[0], n[0])
-        grid_y = _np.linspace(start[1], end[1], n[1])
+        start, n, step_vector, (grid_x, grid_y) = _lattice(
+            start, n, step, end)
 
         if labels is None:
             labels = ["X", "Y"]
@@ -696,24 +734,6 @@ class Grid2D(_GriddedData):
         self.grid = [grid_x, grid_y]
         self.grid_size = [int(num) for num in n]
         self.origin = start
-
-    @classmethod
-    def from_bounding_box(cls, box, step: "float | _types.ArrayLike",
-                          margin: "float | _types.ArrayLike" = 0.1,
-                          rounding_decimals: int = 0):
-        # a local of its own rather than a rebound parameter -- see `Grid1D`
-        sides = _np.array(margin)
-        if sides.shape == ():
-            sides = _np.full([2, 2], sides)
-        elif sides.shape == (2,):
-            sides = _np.stack([sides] * 2, axis=1)
-
-        dif = box.max - box.min
-        new_min = _np.round(box.min - dif * sides[0], rounding_decimals)
-        new_max = _np.round(box.max + dif * sides[1], rounding_decimals)
-        n = _np.ceil((new_max - new_min) / step).astype(int) + 1
-
-        return cls(start=new_min[0], n=n[0], step=step, labels=box.labels)
 
 
 class Grid3D(_GriddedData):
@@ -761,22 +781,8 @@ class Grid3D(_GriddedData):
 
         Either step or end must be given. If both are given, end is ignored.
         """
-        if (step is None) & (end is None):
-            raise ValueError("one of step or end must be given")
-        start = _np.array(start)
-        n = _np.array(n)
-        if step is not None:
-            step_vector = _np.array(step)
-            end = start + (n - 1) * step_vector
-        else:
-            end = _np.array(end)
-            step_vector = _np.array([(end[0] - start[0]) / (n[0] - 1),
-                              (end[1] - start[1]) / (n[1] - 1),
-                              (end[2] - start[2]) / (n[2] - 1)])
-
-        grid_x = _np.linspace(start[0], end[0], n[0])
-        grid_y = _np.linspace(start[1], end[1], n[1])
-        grid_z = _np.linspace(start[2], end[2], n[2])
+        start, n, step_vector, (grid_x, grid_y, grid_z) = _lattice(
+            start, n, step, end)
 
         if labels is None:
             labels = ["X", "Y", "Z"]
@@ -852,24 +858,6 @@ class Grid3D(_GriddedData):
         self.add_metadata(name, _side_codes(height, elevation),
                           labels=list(labels))
 
-    @classmethod
-    def from_bounding_box(cls, box, step: "float | _types.ArrayLike",
-                          margin: "float | _types.ArrayLike" = 0.1,
-                          rounding_decimals: int = 0):
-        # a local of its own rather than a rebound parameter -- see `Grid1D`
-        sides = _np.array(margin)
-        if sides.shape == ():
-            sides = _np.full([2, 3], sides)
-        elif sides.shape == (2,):
-            sides = _np.stack([sides] * 3, axis=1)
-
-        dif = box.max - box.min
-        new_min = _np.round(box.min - dif * sides[0], rounding_decimals)
-        new_max = _np.round(box.max + dif * sides[1], rounding_decimals)
-        n = _np.ceil((new_max - new_min) / step).astype(int) + 1
-
-        return cls(start=new_min[0], n=n[0], step=step, labels=box.labels)
-
 
 class GridND(_GriddedData):
     """
@@ -878,21 +866,7 @@ class GridND(_GriddedData):
     def __init__(self, start, n,
                  step: "float | _types.ArrayLike | None" = None,
                  end=None, labels=None):
-        if (step is None) & (end is None):
-            raise ValueError("one of step or end must be given")
-        start = _np.array(start)
-        n = _np.array(n)
-        if step is not None:
-            step_vector = _np.array(step)
-            end = start + (n - 1) * step_vector
-        else:
-            end = _np.array(end)
-            step_vector = _np.array([(e - st) / (n_ - 1)
-                              for st, e, n_ in zip(start, end, n)])
-
-        grids = []
-        for st, e, n_ in zip(start, end, n):
-            grids.append(_np.linspace(st, e, n_))
+        start, n, step_vector, grids = _lattice(start, n, step, end)
 
         if labels is None:
             labels = [f"X_{i}" for i in range(len(n))]
@@ -1010,10 +984,12 @@ class RotatedGrid3D(Grid3D):
         return mesh.translate(self.origin)
 
     @classmethod
-    def from_bounding_box(cls, box, step: "float | _types.ArrayLike",
-                          margin: float = 0.1,
-                          rounding_decimals: int = 0):
-        return NotImplementedError
+    def from_bounding_box(cls, box, step, margin=0.1, rounding_decimals=0):
+        """Not implemented: a box says nothing of the rotation. `from_data`
+        fits the angles to the data."""
+        raise NotImplementedError(
+            "a rotated grid is not built from a bounding box, which says "
+            "nothing of its rotation: use from_data")
 
     @classmethod
     def from_data(cls, data: "_SpatialData",
