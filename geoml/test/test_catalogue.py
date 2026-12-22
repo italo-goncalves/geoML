@@ -1073,7 +1073,8 @@ def test_an_angle_wraps_without_a_warning(recwarn):
 def test_the_kernels_a_gp_node_should_not_take_say_so(built):
     refused = {n for n, e in built["classes"].items()
                if e.get("network") is False}
-    assert refused == {"geoml.kernels.Constant", "geoml.kernels.Cosine"}
+    assert refused == {"geoml.kernels.Constant", "geoml.kernels.Cosine",
+                       "geoml.kernels.Cubic", "geoml.kernels.Spherical"}
 
 
 def test_the_multivariate_likelihoods_are_not_offered(built):
@@ -1370,7 +1371,7 @@ def test_every_kernel_and_node_with_a_rule_is_published(built):
         if "joint" in cls.__dict__.get("_catalogue", {}):
             assert entry["joint"] == cls._catalogue["joint"], name
     assert built["functions"]["geoml.models.GPOptions"]["joint"] == {
-        "requires": {"expert_propagation": "independent"}}
+        "requires": {}}
 
 
 @pytest.mark.parametrize("cls", GP_NODES, ids=lambda c: c.__name__)
@@ -1378,6 +1379,10 @@ def test_a_gp_node_is_refused_as_its_declarations_say(cls):
     options = _options()
     agreed = 0
     for kernel in KERNELS:
+        if kernel._catalogue.get("network") is False:
+            with pytest.raises(ValueError, match="a GP node takes"):
+                cls(_root(), size=1, kernel=kernel())
+            continue
         for kind, below in _below().items():
             for above in (False, True):
                 node = cls(below, size=1, kernel=kernel())
@@ -1393,6 +1398,10 @@ def test_a_walk_a_trend_and_the_inputs_are_refused_as_declared():
     options = _options()
     cases = []
     for kernel in KERNELS:
+        # a walk's field is a GP node, so a kernel no node takes never
+        # reaches a walk
+        if kernel._catalogue.get("network") is False:
+            continue
         field = latent.BasicGP(_root(), size=2, kernel=kernel())
         cases.append(latent.GPWalk(field))
     for below in _below().values():
@@ -1414,9 +1423,6 @@ def test_the_options_and_the_deep_moments_are_refused_as_declared():
                 options = _options(full_variance=full, deep_moments=form)
                 assert _declared_refusal(leaf, options) \
                     == _checked_refusal(leaf, options), (below, full, form)
-    # the options refuse the other rule themselves, under the joint one
-    with pytest.raises(ValueError, match="independent"):
-        _options(expert_propagation="consensus")
     assert not _declared_refusal(_gp(_root(), 1), _options())
 
 

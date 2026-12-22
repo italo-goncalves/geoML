@@ -163,7 +163,7 @@ def test_what_has_no_path_by_expert_is_refused(node):
         m.train_by_expert(1)
 
 
-def _deep_model(n_experts=4, propagation="independent"):
+def _deep_model(n_experts=4):
     """A GP reading the coordinates and the GP below them."""
     geoml.set_seed(1234)
     rng = np.random.default_rng(0)
@@ -184,12 +184,7 @@ def _deep_model(n_experts=4, propagation="independent"):
             expert_weights="variance",
             # float64 on a card too, whose float32 products round by the
             # batch's shape
-            quadrature_precision="float64",
-            expert_propagation=propagation,
-            # the consensus rule is the marginal rule's; the expected
-            # kernel takes the independent one
-            propagation="marginal" if propagation == "consensus"
-            else "joint"))
+            quadrature_precision="float64"))
 
 
 def _local_values(m):
@@ -229,10 +224,8 @@ def test_a_round_steps_the_shared_parameters_once_a_round():
         m.train_by_expert(1, global_update="sometimes")
 
 
-@pytest.mark.parametrize("propagation", ["independent", "consensus"])
-def test_concatenated_coordinates_predict_in_slots_as_the_model_does(
-        propagation):
-    m = _deep_model(propagation=propagation)
+def test_concatenated_coordinates_predict_in_slots_as_the_model_does():
+    m = _deep_model()
     m.train_full(10)
     a = geoml.data.PointData.from_array(_targets(20), ["X", "Y"])
     b = geoml.data.PointData.from_array(_targets(20), ["X", "Y"])
@@ -743,7 +736,6 @@ def _node_model(name):
     data = _two_variables()
     geoml.set_seed(1234)
     options = geoml.models.GPOptions(verbose=False, training_batch_size=100,
-                                     expert_propagation="independent",
                                      expert_weights="variance")
     if name in ("two_inputs", "stack"):
         first, second = _input(data, 2), _input(data, 3, seed=1)

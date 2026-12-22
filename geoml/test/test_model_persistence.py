@@ -227,7 +227,7 @@ def test_shared_nodes_are_not_duplicated(tmp_path):
     transform = geoml.transform.Isotropic(40)
     root = geoml.latent.BasicInput(_inducing(), transform=transform)
     gp_a = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Gaussian())
-    gp_b = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic())
+    gp_b = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52())
     network = geoml.latent.Add(gp_a, gp_b)
     options = geoml.models.GPOptions(
         verbose=False, training_samples=8)

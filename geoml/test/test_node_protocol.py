@@ -108,7 +108,7 @@ def test_a_linear_head_on_the_input_trains_finite():
         geoml.data.Grid2D(start=[-5, -5], end=[5, 5], n=[7, 7]),
         tr.Isotropic(3.0))
     head = geoml.latent.Linear(root, size=3)
-    gp = geoml.latent.BasicGP(head, kernel=kr.Cubic())
+    gp = geoml.latent.BasicGP(head, kernel=kr.Matern52())
     model = geoml.models.VGPNetwork(
         data, "v", lk.Gaussian(), gp,
         options=geoml.models.GPOptions(verbose=False))

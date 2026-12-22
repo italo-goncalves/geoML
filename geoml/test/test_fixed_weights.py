@@ -85,9 +85,6 @@ def test_a_new_model_takes_fixed_weights_wherever_it_can():
     assert geoml.models.GPOptions().expert_weights is None
     model, _ = _model(deep=True)
     assert model._expert_weights() == "coverage"
-    model.options.__dict__["propagation"] = "marginal"
-    model.options.__dict__["expert_propagation"] = "consensus"
-    assert model._expert_weights() == "variance"
     data = _data()
     ip = geoml.data.inducing.from_kmeans(data, 40, seed=0)
     root = geoml.latent.BasicInput(geoml.data.inducing.experts(ip, 2, seed=0))
@@ -249,10 +246,6 @@ def test_what_fixed_weights_cannot_weight_is_refused():
     with pytest.raises(ValueError, match="fixed weights"):
         geoml.models.GPOptions(expert_weights="variance",
                                expert_blend="balanced")
-    with pytest.raises(ValueError, match="joint"):
-        geoml.models.GPOptions(expert_weights="coverage",
-                               propagation="marginal",
-                               expert_propagation="consensus")
     with pytest.raises(ValueError, match="positive"):
         geoml.models.GPOptions(expert_temperature=0.0)
     data = _data()

@@ -227,11 +227,10 @@ def test_training_prediction_and_reload_on_gaussian_data(tmp_path):
     assert np.allclose(whole, np.asarray(query.values("v/prediction")))
 
 
-def test_as_a_child_of_another_gp():
-    """A deep use under the marginal rule: the parent's posterior variance
-    is what is integrated. The expected kernel refuses it, the parent's
-    covariance between locations being what a `BasicGP` there reads."""
-    point, inducing, labels = _training_data()
+def test_it_is_refused_as_a_child_of_another_gp():
+    """The expected kernel reads the parent's covariance between locations,
+    which this node, integrating over its input's marginal, does not."""
+    point, inducing, _ = _training_data()
     geoml.set_seed(1234)
     root = geoml.latent.BasicInput(inducing, transform=tr.Isotropic(40.0))
     inner = geoml.latent.BasicGP(root, size=2, kernel=geoml.kernels.Gaussian())
@@ -240,17 +239,6 @@ def test_as_a_child_of_another_gp():
         geoml.models.VGPNetwork(
             point, "v", geoml.likelihood.Gaussian(), outer,
             options=geoml.models.GPOptions(verbose=False))
-    model = geoml.models.VGPNetwork(
-        point, "v", geoml.likelihood.Gaussian(), outer,
-        options=geoml.models.GPOptions(verbose=False, training_samples=8,
-                                       propagation="marginal",
-                                       expert_propagation="consensus"))
-    model.train_full(max_iter=3)
-    assert np.isfinite(model.training_log).all()
-    query = geoml.data.PointData.from_array(_points(12, 2, seed=5), labels)
-    model.predict(query, n_sim=4)
-    assert np.isfinite(np.asarray(query.values("v/prediction"), float)).all()
-    assert np.isfinite(np.asarray(query.get("v").get_simulations(), float)).all()
 
 
 def test_the_diagram_names_the_node():

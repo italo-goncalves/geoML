@@ -118,14 +118,15 @@ class GPOptions(_ModelOptions):
     # the lookup falls through to here.
     jit_predict = False
     qmc_simulations = False
-    # What the catalogue says of the options under `propagation="joint"`,
-    # beside what the nodes and kernels declare: the one other option it
-    # needs (`VGPNetwork._check_expected_kernel`, checked in
-    # `test_catalogue.py`).
-    _catalogue = {
-        "joint": {"requires": {"expert_propagation": "independent"}}}
-    # what a model saved before 0.9.0 was trained under; a new one takes the
-    # `__init__` defaults below
+    # What the catalogue says of the options the expected kernel needs,
+    # beside what the nodes and kernels declare: none since 1.0, the
+    # consensus and marginal rules being gone. The key stays for the
+    # programs that read it.
+    _catalogue = {"joint": {"requires": {}}}
+    # What a model saved before 0.9.0 was trained under: the two rules
+    # removed in 1.0. Options rebuilt from such a save have no entry of
+    # their own, read these, and `VGPNetwork` refuses them
+    # (`_check_rules`); a new one sets the only rules there are.
     expert_propagation = "consensus"
     propagation = "marginal"
     training_tolerance = None
@@ -149,10 +150,7 @@ class GPOptions(_ModelOptions):
                  prediction_batch_size: int = 20000, jitter: float = 1e-9,
                  training_batch_size: int = 2000, training_samples: int = 20,
                  jit_predict: bool = True, qmc_simulations: bool = False,
-                 expert_propagation: _Literal["consensus", "independent"]
-                 = "independent",
                  training_tolerance: float | None = None,
-                 propagation: _Literal["joint", "marginal"] = "joint",
                  fresh_training_draws: bool = True,
                  quadrature_memory: float | None = None,
                  full_variance: bool = True,
@@ -220,25 +218,6 @@ class GPOptions(_ModelOptions):
             measurable. Deterministic given `seed`, batch-invariant either
             way. The sequence covers at most 21201 dimensions (`size` times
             the inducing points of a node), beyond which scipy refuses.
-        expert_propagation : str
-            How a deep network's experts see each other's inducing sets,
-            for every `BasicGP` in the network at once. `"independent"`
-            (the default since 0.9.0) lets each expert speak for its own
-            set alone -- O(K) in the expert count -- so duplicated points
-            in overlapping sets may disagree, and the data-side weighting
-            arbitrates. `"consensus"` (the default before, and what a model
-            saved before 0.9.0 keeps) predicts every expert's set from
-            every other and combines by precision weighting -- O(K^2).
-            Measured (Walker deep model and a 3000-point synthetic,
-            K = 5-40): training 1.6x to 6.3x faster and prediction up to 8x
-            as K grows; quality within a few percent of consensus and
-            sometimes ahead, the consensus coupling appearing to slow
-            optimization at large K. Only deep (multi-layer) networks are
-            affected: below a terminal node the propagation never runs. An
-            operation over GP nodes -- `Add`, `LinearCombination` -- still
-            makes one layer: the answer and the time are the same under
-            both rules until a GP node sits on top. The expected kernel
-            (`propagation="joint"`) takes the independent rule only.
         training_tolerance : float, optional
             When to stop training before its iteration count runs out, as a
             fraction. The bound is smoothed, and training stops once its
@@ -255,21 +234,6 @@ class GPOptions(_ModelOptions):
             the pattern this protects -- a smaller learning rate makes
             progress the previous phase could not, and each phase is judged
             against its own starting point.
-        propagation : str
-            How a GP node reads an input that is another node's uncertain
-            output. `"joint"` (the default since 0.9.0) averages the
-            node's kernel over its input's distribution -- the expected
-            kernel -- each node handing its children the covariance between
-            locations along with the variances, so two locations whose
-            inputs move together stay correlated. `"marginal"` (what a
-            model saved before 0.9.0 keeps) hands on each location's
-            variance alone and widens the range by half of it, which
-            understates a deep model's uncertainty by orders of magnitude
-            and lets training buy a small noise with it. Only a GP node
-            above another GP node, or above an uncertain input, is
-            affected. Under `"joint"` the expert propagation must be
-            `"independent"`, and a GP node reading an uncertain input takes
-            the Gaussian, exponential, Matérn or rational quadratic kernel.
         fresh_training_draws : bool
             Whether the `training_samples` realizations a Monte Carlo bound
             averages over are drawn afresh at every training step (the
@@ -389,8 +353,8 @@ class GPOptions(_ModelOptions):
         expert_weights : {"variance", "coverage"} or None
             How a GP node weights its experts where they meet. `None` (the
             default) takes `"coverage"` wherever the network can, and
-            `"variance"` under the marginal rule or with an
-            `UncertainInputGP` or a `GradientConstrainedInput`. `"variance"`
+            `"variance"` with an `UncertainInputGP` or a
+            `GradientConstrainedInput`. `"variance"`
             (what a model saved before 0.10.6 keeps) weights each by the
             variance it explains there, `(1 - v) / v`, normalized over the
             experts, so the weights move with training and every expert is
@@ -403,10 +367,9 @@ class GPOptions(_ModelOptions):
             hundredth of the largest at its location is zero, and the
             expert is not computed there: where a GP node reads an
             uncertain input, `predict` then computes each group of locations
-            with only its own experts. Needs
-            `propagation="joint"` and inputs that are a `BasicInput` or a
-            `GaussianInput` (weighted at its mean); `UncertainInputGP` and
-            `GradientConstrainedInput` refuse it.
+            with only its own experts. Needs inputs that are a
+            `BasicInput` or a `GaussianInput` (weighted at its mean);
+            `UncertainInputGP` and `GradientConstrainedInput` refuse it.
         expert_temperature : float
             The power the raw weights are raised to before they are
             normalized, under either rule: above one, each location leans
@@ -438,30 +401,11 @@ class GPOptions(_ModelOptions):
         if not expert_temperature > 0:
             raise ValueError("expert_temperature must be positive, got %r"
                              % (expert_temperature,))
-        if expert_weights == "coverage" and propagation != "joint":
-            raise ValueError(
-                "fixed expert weights (expert_weights='coverage') are read "
-                "at each location's own coordinates, which the marginal "
-                "rule's walk does not carry: pass propagation='joint'")
         if quadrature_precision not in (None, "float64", "float32"):
             raise ValueError(
                 "quadrature_precision must be 'float64', 'float32' or None, "
                 "got %r"
                 % (quadrature_precision,))
-        if expert_propagation not in ("consensus", "independent"):
-            raise ValueError(
-                "expert_propagation must be 'consensus' or 'independent', "
-                "got %r" % (expert_propagation,))
-        if propagation not in ("joint", "marginal"):
-            raise ValueError(
-                "propagation must be 'joint' or 'marginal', got %r"
-                % (propagation,))
-        if propagation == "joint" and expert_propagation == "consensus":
-            raise ValueError(
-                "the expected kernel (propagation='joint') takes each "
-                "expert's own chain, which is the independent rule; pass "
-                "expert_propagation='independent', or propagation='marginal' "
-                "for the consensus")
         if deep_moments not in _latent.network._DEEP_MOMENT_FORMS:
             raise ValueError(
                 "deep_moments must be 'bound', 'hinge', 'blur' or "
@@ -472,9 +416,9 @@ class GPOptions(_ModelOptions):
         self.training_samples = training_samples
         self.jit_predict = jit_predict
         self.qmc_simulations = qmc_simulations
-        self.expert_propagation = expert_propagation
+        self.expert_propagation = "independent"
         self.training_tolerance = training_tolerance
-        self.propagation = propagation
+        self.propagation = "joint"
         self.fresh_training_draws = fresh_training_draws
         self.quadrature_memory = quadrature_memory
         self.full_variance = full_variance
@@ -1209,8 +1153,8 @@ class VGPNetwork(_GPModel):
         # the cached refresh trace lives on the model, there being no single
         # node to hang it on once there are several leaves
         self._refresh_graph = None
-        if getattr(self.options, "propagation", "marginal") == "joint":
-            self._check_expected_kernel()
+        self._check_rules()
+        self._check_expected_kernel()
         if self._expert_weights() == "coverage":
             self._check_fixed_weights(self._setting())
         if self._full_variance():
@@ -1415,8 +1359,8 @@ class VGPNetwork(_GPModel):
         against the expected kernel's refusals each time, since the options
         can be changed on a live model."""
         value = self._setting(rows, qmc)
-        if value.joint:
-            self._check_expected_kernel()
+        self._check_rules()
+        self._check_expected_kernel()
         if value.expert_weights == "coverage":
             self._check_fixed_weights(value)
         return _latent.network.setting(value)
@@ -1432,30 +1376,24 @@ class VGPNetwork(_GPModel):
         if rule is not None:
             return rule
         network = _latent.network
-        if getattr(self.options, "propagation", "marginal") == "joint" \
-                and not any(isinstance(node, (
+        if not any(isinstance(node, (
                     network.GradientConstrainedInput,
                     network.UncertainInputGP)) for node in self._nodes()):
             return "coverage"
         if getattr(self.options, "expert_blend", "moments") == "balanced":
             raise ValueError(
                 "the balanced blend takes fixed weights, which this network "
-                "cannot: it takes the marginal rule, an UncertainInputGP or "
-                "a GradientConstrainedInput")
+                "cannot: it holds an UncertainInputGP or a "
+                "GradientConstrainedInput")
         return "variance"
 
     def _check_fixed_weights(self, value):
         """Refuses what fixed expert weights cannot weight: a location with
-        no coordinates of its own to read them at (the marginal rule, a
+        no coordinates of its own to read them at (a
         `GradientConstrainedInput`, `UncertainInputGP`'s nodes), and under
         the balanced blend an expert that is read as a prediction of the
         field rather than a part of it."""
         network = _latent.network
-        if not value.joint:
-            raise ValueError(
-                "fixed expert weights (expert_weights='coverage') are read "
-                "at each location's own coordinates, which the marginal "
-                "rule's walk does not carry: set propagation='joint'")
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
             if isinstance(node, (network.GradientConstrainedInput,
@@ -1489,9 +1427,6 @@ class VGPNetwork(_GPModel):
         return _dataclasses.replace(
             current,
             qmc=current.qmc if qmc is None else bool(qmc),
-            expert_propagation=self.options.expert_propagation,
-            joint=getattr(self.options, "propagation", "marginal")
-            == "joint",
             full_variance=self._full_variance(),
             memory=self._quadrature_memory(),
             precision=self._quadrature_precision(),
@@ -1594,11 +1529,10 @@ class VGPNetwork(_GPModel):
         return self.options.seed + count
 
     def _warn_explained_only(self):
-        """Warns, under `GPOptions(full_variance=True)`, of every GP node
-        whose kernel is the spherical or the cubic, and of every
-        `MultiStructureGP`: neither kernel has a random-feature form, and a
-        node combining kernels of its own draws none, so its realizations
-        carry only the variance its inducing points explain, never the gap
+        """Warns, under `GPOptions(full_variance=True)`, of every
+        `MultiStructureGP`: a node combining kernels of its own draws no
+        random-feature residual, so its realizations carry only the
+        variance its inducing points explain, never the gap
         `1 - k K^-1 kᵀ` the moments also report, and its ensemble is
         narrower than the variance the model states."""
         for node in self._nodes():
@@ -1613,32 +1547,29 @@ class VGPNetwork(_GPModel):
                     "LinearCombination of BasicGP nodes with the "
                     "exponential, Matern or Gaussian kernels carries it "
                     "all." % node.name, stacklevel=3)
-                continue
-            kernel = getattr(node, "kernel", None)
-            if type(kernel) in (_kr.Spherical, _kr.Cubic):
-                warnings.warn(
-                    "%s uses the %s kernel, which has no random-feature "
-                    "form: its realizations carry only the variance its "
-                    "inducing points explain, not the rest of the variance "
-                    "the model reports, so they are narrower than the "
-                    "prediction says. The exponential kernel is as rough "
-                    "at the origin and its realizations carry it all."
-                    % (node.name, type(kernel).__name__.lower()),
-                    stacklevel=3)
+
+    def _check_rules(self):
+        """Refuses options that ask for a rule removed in 1.0: the marginal
+        propagation and the consensus among experts, which is what a model
+        saved before 0.9.0, or saved with either chosen, was trained
+        under. Its parameters were fitted under those rules, so opening it
+        under the ones left would change every number it gives."""
+        if getattr(self.options, "propagation", "marginal") != "joint" \
+                or getattr(self.options, "expert_propagation",
+                           "consensus") != "independent":
+            raise ValueError(
+                "this model was trained under the marginal propagation or "
+                "the consensus among experts, both removed in geoML 1.0. "
+                "geoML 0.12 is the last version that reads it: open it "
+                "there, set options.propagation = 'joint' and "
+                "options.expert_propagation = 'independent', train it "
+                "again and save it")
 
     def _check_expected_kernel(self):
-        """Refuses, under `GPOptions(propagation="joint")`, what the expected
-        kernel cannot read: the consensus rule; a GP node on an uncertain
-        input whose kernel is no scale mixture of Gaussians; `Cosine` in any
-        GP node; and the nodes with no expected-kernel path where a random
-        input or a GP node above would need one."""
+        """Refuses the nodes with no expected-kernel path where a random
+        input or a GP node above would need one. (A kernel that is no
+        mixture of Gaussians is refused by the GP node itself.)"""
         network = _latent.network
-        if self.options.expert_propagation != "independent":
-            raise ValueError(
-                "the expected kernel (propagation='joint') takes each "
-                "expert's own chain, which is the independent rule; set "
-                "expert_propagation='independent', or propagation='marginal' "
-                "for the consensus")
         random = (network._GPNode, network.GPWalk,
                   network.GradientConstrainedInput, network.GaussianInput)
 
@@ -1649,12 +1580,6 @@ class VGPNetwork(_GPModel):
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
             if isinstance(node, network._GPNode):
-                kernel = node.kernel
-                if isinstance(kernel, _kr.Cosine):
-                    raise ValueError(
-                        "%s: a Cosine kernel is a covariance along one axis "
-                        "only, and is refused in a network under the "
-                        "expected kernel" % name)
                 if isinstance(node, network.UncertainInputGP):
                     if any(isinstance(p, random[:3])
                            for p in node.get_unique_parents()) \
@@ -1664,14 +1589,6 @@ class VGPNetwork(_GPModel):
                             "under the expected kernel it reads an input or "
                             "a GaussianInput and no GP node reads it -- a "
                             "BasicGP takes the rest" % name)
-                elif uncertain(node) \
-                        and not network._expected_kernel_supported(kernel):
-                    raise ValueError(
-                        "%s reads an uncertain input, and its %s kernel is "
-                        "no scale mixture of Gaussians, which the expected "
-                        "kernel needs: take Gaussian, Exponential, Matern32, "
-                        "Matern52 or RationalQuadratic"
-                        % (name, type(kernel).__name__))
                 elif self._full_variance() and node._READS_CHAIN \
                         and getattr(node, "_CONDITIONED_SECOND_MOMENT",
                                     False) \
@@ -1680,16 +1597,6 @@ class VGPNetwork(_GPModel):
                                 for p in node.get_unique_parents()):
                     # its own inducing points are uncertain
                     self._check_deep_moments(node, name)
-            elif isinstance(node, network.GPWalk) and not \
-                    network._expected_kernel_supported(node.field.kernel):
-                # the walk reads its field where the walkers have been
-                # carried, which is uncertain whatever the field's input
-                raise ValueError(
-                    "%s reads its field at uncertain positions, and the "
-                    "field's %s kernel is no scale mixture of Gaussians, "
-                    "which the expected kernel needs: take Gaussian, "
-                    "Exponential, Matern32, Matern52 or RationalQuadratic"
-                    % (name, type(node.field.kernel).__name__))
             elif isinstance(node, network.RadialTrend) and uncertain(node):
                 raise ValueError(
                     "%s drops its input's variance, and under the expected "
@@ -1699,7 +1606,7 @@ class VGPNetwork(_GPModel):
                 raise ValueError(
                     "%s is a random input whose covariance between "
                     "locations the expected kernel does not carry; a GP "
-                    "node may not read it under propagation='joint'" % name)
+                    "node may not read it" % name)
 
     def _check_deep_moments(self, node, name):
         """Refuses `GPOptions.deep_moments` "hinge" and "blur" at an
@@ -3453,8 +3360,7 @@ class VGPNetwork(_GPModel):
         bands = self.options.batch_index(n_rows, batch_size=band_rows)
         blocks = []
         # under the model's setting: a prediction by expert asks for the
-        # weights outside any, and the sweep traced under the module's
-        # defaults (the consensus and marginal rules) until 0.9.12
+        # weights outside any
         with self._propagation(rows=band_rows):
             for root, _, count in self._expert_blocks():
                 nodes = gp[id(root)]
@@ -5052,15 +4958,12 @@ class VGPNetwork(_GPModel):
     def _support_refusal(self):
         """Why the network cannot average over a support, or None.
 
-        Every GP node reads a support by its kernel (`docs/support.md`)
-        except under the marginal rule, where a GP node reading a walk or
-        another GP node has no covariance among a row's points to average
-        with; `UncertainInputGP` and `GradientConstrainedInput` read none.
+        Every GP node reads a support by its kernel (`docs/support.md`);
+        `UncertainInputGP` and `GradientConstrainedInput` read none.
         Until 0.11.0 such a network predicted a block model by fanning its
         blocks out into their sub-blocks as points; it now refuses one.
         """
         network = _latent.network
-        joint = getattr(self.options, "propagation", "marginal") == "joint"
         for node in self._nodes():
             name = "%s (%s)" % (node.name, type(node).__name__)
             if isinstance(node, network.GradientConstrainedInput):
@@ -5075,17 +4978,6 @@ class VGPNetwork(_GPModel):
                         "points" % name)
             if type(node)._supported is network._GPNode._supported:
                 return ("%s reads no support: predict at points" % name)
-            if not joint and any(
-                    isinstance(p, (network._GPNode, network.GPWalk))
-                    for p in node.get_unique_parents()):
-                return (
-                    "this model takes the marginal rule (a save from before "
-                    "0.9.0), under which %s, reading a GP node or a walk, "
-                    "cannot average over a block or a support. Switch it to "
-                    "the joint rule -- model.options.propagation = 'joint' "
-                    "and model.options.expert_propagation = 'independent' "
-                    "-- and train it a little before predicting: its "
-                    "parameters were fitted under the other rule" % name)
         return None
 
     def _check_predicted_support(self, newdata):

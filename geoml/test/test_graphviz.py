@@ -57,7 +57,7 @@ def _network():
     root = latent.BasicInput(grid, transform=geoml.transform.Isotropic(50))
     return latent.Concatenate(
         latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern32()),
-        latent.BasicGP(root, size=2, kernel=geoml.kernels.Spherical(),
+        latent.BasicGP(root, size=2, kernel=geoml.kernels.Exponential(),
                        name="rough"))
 
 
@@ -88,7 +88,7 @@ def _model(network=None):
 def test_every_node_becomes_a_box():
     boxes = _boxes(_network().to_dot())
     assert "BasicGP_1\\nMatern32" in boxes
-    assert "rough\\nBasicGP (Spherical)" in boxes
+    assert "rough\\nBasicGP (Exponential)" in boxes
     assert "Concatenate_1" in boxes
 
 
@@ -109,7 +109,7 @@ def test_an_arrow_carries_the_number_of_variables():
     sizes = {(a[0], a[1]): a[2] for a in _arrows(dot)}
 
     matern = boxes["BasicGP_1\\nMatern32"][0]
-    rough = boxes["rough\\nBasicGP (Spherical)"][0]
+    rough = boxes["rough\\nBasicGP (Exponential)"][0]
     joined = boxes["Concatenate_1"][0]
     assert sizes[(matern, joined)] == "1"
     assert sizes[(rough, joined)] == "2"

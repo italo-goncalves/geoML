@@ -1,4 +1,26 @@
 ## version 1.0.0
+* **One propagation rule. Models saved under the old ones are refused.**
+`GPOptions(propagation=)` and `GPOptions(expert_propagation=)` are gone,
+with the marginal rule and the consensus among experts they chose: a GP
+node reads an uncertain input through the expected kernel, and each expert
+speaks for its own inducing points, the defaults since 0.9.0. A model
+saved before 0.9.0, or saved with either old rule chosen, is refused on
+opening and on every call with a message that says so; geoML 0.12 is the
+last version that reads it (open it there, switch the two options, train
+again and save). A model saved under the defaults since 0.9.0 opens and
+gives the same numbers, to the bit on the five models the change was
+checked against. With the rules went `GPWalk`'s displacement term, its
+`compute_path` and the variance shrinking of its `precision`, deprecated
+since 0.9.0 (the parameter stays, unused, so saved walks keep their
+layout), and `latent.network.propagation_rule`.
+* **A GP node takes the Gaussian, Exponential, Matern32, Matern52 or
+RationalQuadratic kernel.** `Spherical`, `Cubic`, `Constant` and `Cosine`
+are refused by the node's constructor, and a saved network holding one
+does not open: none is a mixture of Gaussians, which the expected kernel
+needs, and the spherical and cubic had no random-feature form, so their
+realizations carried only the variance the inducing points explain. All
+four stay kernels of a `Covariance`, for `GP` and `StructuralField`. The
+exponential kernel is as rough at the origin as the spherical.
 * **Small fixes from the sweep before 1.0.**
 `_RootLatentVariable.get_root_inducing_points` returned
 `NotImplementedError` where it should raise it, and two kernel

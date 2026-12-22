@@ -845,14 +845,16 @@ class Scale(_WrapperCovariance):
 # What `geoml.catalogue` cannot read off each class. A kernel is a function
 # of distance a GP node takes whole; a covariance, a kernel over transformed
 # coordinates, is what `GradientConstrainedInput` and the legacy models take.
-for _kernel in (Gaussian, Spherical, Exponential, Cubic, Matern32, Matern52):
+for _kernel in (Gaussian, Exponential, Matern32, Matern52):
     _kernel._catalogue = {"category": "kernel"}
-# Built and called like the others, and no choice for a GP node all the
-# same: a constant kernel's matrix has rank one, so a node's ranges get no
-# gradient and it does what the node's bias already does; a cosine of a
-# distance is no covariance at all in two or three dimensions, and the
-# inducing points' Cholesky can fail on it.
-for _kernel in (Constant, Cosine):
+# Built and called like the others, for a `Covariance`, and refused by a GP
+# node (since 1.0 for all four): a node reads its input through the
+# expected kernel, which takes a mixture of Gaussians, and the spherical
+# and cubic kernels are none. A constant kernel's matrix has rank one, so
+# a node's ranges get no gradient and it does what the node's bias already
+# does; a cosine of a distance is no covariance at all in two or three
+# dimensions.
+for _kernel in (Spherical, Cubic, Constant, Cosine):
     _kernel._catalogue = {"category": "kernel", "network": False}
 RationalQuadratic._catalogue = {
     "category": "kernel", "label": "Rational quadratic",
@@ -865,7 +867,7 @@ Product._catalogue = {"category": "covariance",
                       "params": {"args": {"type": "ref:covariance[]"}}}
 Scale._catalogue = {"category": "covariance",
                     "params": {"base_covariance": {"type": "ref:covariance"}}}
-# Under `GPOptions(propagation="joint")`: whether a GP node with the kernel
+# Under the expected kernel: whether a GP node with the kernel
 # reads an uncertain input (a scale mixture of Gaussians, which the
 # expected kernel integrates), and the one a GP node may not take at all.
 # Checked against `VGPNetwork._check_expected_kernel` in `test_catalogue.py`.

@@ -94,8 +94,8 @@ half of it, which barely registered: on a folded synthetic section a
 two-layer network's predictive variance came out at a few thousandths of
 what its own posterior implied, training bought a tiny noise variance with
 that confidence, and new drillholes scored 25 nats each where the expected
-kernel scores 9 (`GPOptions(propagation=...)`, whose `"marginal"` keeps the
-old rule for models saved under it). The outer node of a deep network
+kernel scores 9. The old rule was removed in 1.0, and a model saved under
+it opens in 0.12 only. The outer node of a deep network
 takes the Gaussian, exponential, Matérn or rational quadratic kernel: the
 expected kernel needs a kernel that is a mixture of Gaussians.
 

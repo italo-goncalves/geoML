@@ -212,14 +212,14 @@ that no seam shows where one hands over to the next.
   of its neighbours' points.
 
 With many experts in a deep network, each expert speaks for its own
-inducing set alone (`GPOptions(expert_propagation="independent")`, the
-default since 0.9.0), where models saved before had all experts
-cross-predicting each other (`"consensus"`). Measured on this package,
-the independent rule trains 1.6× faster at 5 experts and 6.3× at 40,
-predicts up to 8× faster, with quality within a few percent either way.
-Past roughly ten experts the consensus was paying a quadratic bill for a
-cosmetic agreement, and the expected kernel of chapter 5 takes each
-expert's own chain.
+inducing set alone. Until 1.0 the experts could instead cross-predict
+each other's sets (the consensus rule, the default before 0.9.0).
+Measured on this package, the independent rule trained 1.6× faster at 5
+experts and 6.3× at 40 and predicted up to 8× faster, with quality within
+a few percent either way: past roughly ten experts the consensus was
+paying a quadratic bill for a cosmetic agreement, and the expected kernel
+of chapter 5 takes each expert's own chain. The consensus rule was removed
+in 1.0, and a model saved under it opens in 0.12 only.
 
 ## 3.5 Walker Lake, sparse
 
