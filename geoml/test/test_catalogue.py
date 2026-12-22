@@ -1262,6 +1262,7 @@ class _Checked:
     _check_expected_kernel = geoml.models.VGPNetwork._check_expected_kernel
     _check_deep_moments = geoml.models.VGPNetwork._check_deep_moments
     _full_variance = geoml.models.VGPNetwork._full_variance
+    _uncertain_inputs = geoml.models.VGPNetwork._uncertain_inputs
 
     def __init__(self, leaf, options):
         self.leaf, self.options = leaf, options

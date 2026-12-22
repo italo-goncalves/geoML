@@ -282,7 +282,8 @@ in the catalogue.
   carries the explained part only, and the model warns. A model
   saved before keeps 0.9.3's realizations, which held only the explained
   part -- a third to three fifths of a deep model's variance. On a
-  `GaussianInput` a `BasicGP` takes the mixture's moments (the variance of
+  `GaussianData` container (read by `BasicInput` since 1.0, `GaussianInput`
+  deprecated) a `BasicGP` takes the mixture's moments (the variance of
   the mean over the input included); `UncertainInputGP` and `AdditiveGP`
   were removed in 1.0 and refuse to be built. A
   location error is still better

@@ -16,9 +16,11 @@ latent variables and holds the inducing points. It is *deterministic by
 design*, because coordinates are facts, and its `transform` is the door
 where anisotropy, projections or a fault step in. That is chapter 2's
 ellipsoid, made composable.
-`GaussianInput` is the same node for inputs that are not facts: a mean
+The same node serves inputs that are not facts: a mean
 and a variance per coordinate, which is what a `GaussianData` container
-holds (chapter 10). It is built for a high-dimensional input with missing
+holds (chapter 10), read as such wherever the container is one
+(`GaussianInput`, the separate node this needed before 1.0, is
+deprecated). It is built for a high-dimensional input with missing
 entries, each given the mean and variance it could have, and it serves an
 uncertain location the same way. The variance rides through the transform,
 and a `BasicGP` above takes the moments of the mixture over it: the

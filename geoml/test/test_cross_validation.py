@@ -254,7 +254,7 @@ def test_a_request_too_large_to_hold_is_refused_before_any_work(walker_cv):
 
     # 470 rows is small; the node counts are what make it enormous
     huge = int(np.ceil(
-        geoml.models.MEASUREMENT_LIMIT / (walker.n_data * 8))) + 1
+        model.options.measurement_limit / (walker.n_data * 8))) + 1
     with pytest.raises(MemoryError, match="past the"):
         model.predict_measurements(walker, n_sim=huge, n_nodes=1)
 
@@ -385,7 +385,7 @@ def test_locations_with_no_measurement_score_nothing(walker_cv):
 def test_a_request_that_fits_is_left_alone(walker_cv):
     model, walker, _, _ = walker_cv
     just_under = int(
-        geoml.models.MEASUREMENT_LIMIT / (walker.n_data * 8) * 0.5)
+        model.options.measurement_limit / (walker.n_data * 8) * 0.5)
     assert just_under > 1
     samples = model.predict_measurements(walker, n_sim=2, n_nodes=2)
     assert samples["V"].shape == (walker.n_data, 1, 4)

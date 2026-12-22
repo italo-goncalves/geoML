@@ -105,7 +105,7 @@ to cost 182 MB resident, the concatenate holding the parts and the assembled
 whole at once. Nothing checked that until 2026-09-04, when a
 notebook running a cross-validation had its kernel killed by the Linux OOM
 killer: 63 GB resident against WSL's 62 GB, host RAM, the GPU never
-involved. That call now refuses past `models.MEASUREMENT_LIMIT` (2 GB)
+involved. That call now refuses past the options' `measurement_limit` (2 GB; `models.MEASUREMENT_LIMIT` until 1.0)
 before doing any work.
 
 **So the driver stopped materializing them.** Every statistic taken of these

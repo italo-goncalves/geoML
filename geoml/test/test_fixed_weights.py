@@ -349,7 +349,7 @@ def test_an_epoch_by_expert_adds_up_to_the_bound(sampling):
             tf.constant(model.y, tf.float64),
             tf.constant(model.has_value, tf.float64),
             [{} for _ in model.variables],
-            x_var=tf.constant(data.get_batched_variance(rows)[0], tf.float64),
+            x_var=model._location_variance(data, rows),
             samples=model.options.training_samples, seed=model.options.seed))
         kl = float(tf.add_n([n.kl_divergence() for n in model._nodes()]))
     full = log_lik - kl + float(model.log_prior())

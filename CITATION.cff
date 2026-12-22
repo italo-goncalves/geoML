@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: >-
+  If geoML contributes to published work, please cite the paper that
+  describes the framework the package is built on.
+title: "geoML: machine learning models for spatial and geoscientific data"
+type: software
+authors:
+  - family-names: Gonçalves
+    given-names: Ítalo Gomes
+repository-code: "https://github.com/italo-goncalves/geoML"
+url: "https://italo-goncalves.github.io/geoML/"
+license: GPL-3.0-or-later
+keywords:
+  - Gaussian processes
+  - variational inference
+  - geostatistics
+  - implicit geological modelling
+  - mining
+preferred-citation:
+  type: article
+  title: >-
+    Scalable variational Gaussian process framework for implicit
+    geological modelling and compositional grade interpolation
+  authors:
+    - family-names: Gonçalves
+      given-names: Ítalo Gomes
+    - family-names: Nwaila
+      given-names: Glen T.
+  journal: Artificial Intelligence in Geosciences
+  volume: 7
+  year: 2026
+  doi: 10.1016/j.aiig.2026.100218
