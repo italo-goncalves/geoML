@@ -14,7 +14,7 @@ author = "Ítalo Gomes Gonçalves"
 # One of the five places the version is written; bump it with
 # geoml/__init__.py, pyproject.toml, the plugin's plugin.json and the
 # skill's Version line at every release.
-release = "0.12.4"
+release = "1.0.0"
 
 # -- General configuration ---------------------------------------------------
 
