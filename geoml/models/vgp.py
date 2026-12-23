@@ -504,11 +504,18 @@ class VGPNetwork(_GPModel):
         checked against the training data's alone."""
         if not isinstance(data, _data.GaussianData):
             return None
-        if data is not self.data:
-            self._check_expected_kernel(uncertain=True)
-            if self._expert_weights() == "coverage":
-                self._check_fixed_weights(self._setting(), uncertain=True)
+        self._check_uncertain_target(data)
         return _tf.constant(data.get_batched_variance(rows)[0], _tf.float64)
+
+    def _check_uncertain_target(self, data):
+        """Refuses a container with a location variance that the network
+        cannot read one from. `predict` and `predict_node` ask before they
+        allocate anything, so a refusal leaves the target as it was."""
+        if not isinstance(data, _data.GaussianData) or data is self.data:
+            return
+        self._check_expected_kernel(uncertain=True)
+        if self._expert_weights() == "coverage":
+            self._check_fixed_weights(self._setting(), uncertain=True)
 
     def _uncertain_inputs(self, uncertain=None):
         """The input classes whose output is random: a `GaussianInput`
@@ -2070,6 +2077,9 @@ class VGPNetwork(_GPModel):
                 "over the same ground instead" % type(newdata).__name__)
         if self.data.n_dim != newdata.n_dim:
             raise ValueError("dimension of newdata is incompatible with model")
+        # before the variable is made, so a refusal leaves newdata as it was
+        self._check_predicted_support(newdata)
+        self._check_uncertain_target(newdata)
 
         called = str(node.name) if name is None else name
         labels = [str(i) for i in range(node.size)] if labels is None \
@@ -3716,6 +3726,7 @@ class VGPNetwork(_GPModel):
             raise ValueError("dimension of newdata is incompatible with model")
         # before anything is allocated, so a refusal leaves newdata as it was
         self._check_predicted_support(newdata)
+        self._check_uncertain_target(newdata)
         where = _where_mask(newdata, where)
         n_sim = _simulation_count(newdata, self.variables, n_sim,
                                   keep=where is not None)

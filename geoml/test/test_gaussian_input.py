@@ -155,9 +155,15 @@ def test_a_network_that_takes_no_uncertain_input_refuses_one_at_prediction():
         options=geoml.models.GPOptions(verbose=False))
     coords = _points(10, 2, seed=6)
     model.predict(geoml.data.PointData.from_array(coords, labels), n_sim=2)
+    target = geoml.data.GaussianData.from_array(
+        coords, np.full_like(coords, 9.0), labels)
     with pytest.raises(ValueError, match="certain input"):
-        model.predict(geoml.data.GaussianData.from_array(
-            coords, np.full_like(coords, 9.0), labels), n_sim=2)
+        model.predict(target, n_sim=2)
+    # refused before anything was written into the target
+    assert "v" not in target.variables
+    with pytest.raises(ValueError, match="certain input"):
+        model.predict_node(leaf, target, n_sim=2)
+    assert not target.variables
 
 
 def test_variance_maps_exactly_through_the_affine_family():

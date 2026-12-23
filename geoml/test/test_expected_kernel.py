@@ -514,6 +514,23 @@ def test_a_kernel_that_is_no_mixture_is_refused_by_a_gp_node(kernel):
         _walker_model(1, kernel=kernel())
 
 
+def test_a_refused_node_does_not_stay_on_its_parent():
+    """The next node on that parent would be numbered after it, and a
+    reload, which never builds the refused one, would name it otherwise --
+    realizations are keyed by the name."""
+    point, _ = geoml.datasets.walker()
+    root = geoml.latent.BasicInput(
+        geoml.data.inducing.from_kmeans(point, 20, seed=0))
+    with pytest.raises(ValueError, match="a GP node takes"):
+        geoml.latent.BasicGP(root, kernel=geoml.kernels.Spherical())
+    assert not root.children
+    first = geoml.latent.BasicGP(root)
+    fresh = geoml.latent.BasicGP(geoml.latent.BasicInput(
+        geoml.data.inducing.from_kmeans(point, 20, seed=0)))
+    assert first.name.rsplit("_", 1)[0] == fresh.name.rsplit("_", 1)[0]
+    assert root.children == [first]
+
+
 def test_nodes_without_an_expected_kernel_are_refused():
     point, _ = geoml.datasets.walker()
     ip = geoml.data.inducing.from_kmeans(point, 20, seed=0)

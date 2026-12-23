@@ -290,13 +290,14 @@ def _lattice(start, n, step, end):
     """
     if step is None and end is None:
         raise ValueError("one of step or end must be given")
-    start = _np.array(start)
-    n = _np.array(n)
+    # one axis may be given as bare numbers
+    start = _np.atleast_1d(_np.array(start))
+    n = _np.atleast_1d(_np.array(n))
     if step is not None:
         step = _np.broadcast_to(_np.array(step), n.shape).copy()
         end = start + (n - 1) * step
     else:
-        end = _np.array(end)
+        end = _np.atleast_1d(_np.array(end))
         step = _np.array([(e - st) / (n_ - 1)
                           for st, e, n_ in zip(start, end, n)])
     axes = [_np.linspace(st, e, n_) for st, e, n_ in zip(start, end, n)]
@@ -870,6 +871,8 @@ class GridND(_GriddedData):
 
         if labels is None:
             labels = [f"X_{i}" for i in range(len(n))]
+        elif isinstance(labels, str):
+            labels = [labels]
 
         super().__init__(grids, labels)
 

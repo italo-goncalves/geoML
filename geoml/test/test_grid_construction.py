@@ -558,3 +558,18 @@ def test_a_model_predicts_onto_the_rotated_blocks():
     prediction = blocks.values("v/prediction")
     assert np.all(np.isfinite(prediction))
     assert np.all(np.isfinite(blocks.values("v/dispersion")))
+
+
+def test_gridnd_covers_one_axis():
+    """One axis reaches a grid class as bare numbers, which `GridND` could
+    not iterate."""
+    _, xyz = _points()
+    line = geoml.data.PointData.from_array(xyz[:, :1], ["E"])
+    reference = geoml.data.Grid1D.from_data(line, step=2.0)
+
+    assert geoml.data.GridND.from_bounding_box(
+        line.bounding_box, step=2.0).n_dim == 1
+    grid = geoml.data.GridND.from_data(line, step=2.0)
+    assert grid.n_dim == 1 and grid.coordinate_labels == ["E"]
+    assert np.allclose(np.asarray(grid.coordinates),
+                       np.asarray(reference.coordinates))

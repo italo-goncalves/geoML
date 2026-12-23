@@ -3584,6 +3584,17 @@ class BasicGP(_GPNode):
             with blobs around the samples where it would otherwise have to
             connect them.
         """
+        # before the node joins its parent: one refused here must not stay
+        # among the parent's children, holding a name the next node is
+        # numbered after
+        if kernel is not None and not _expected_kernel_supported(kernel):
+            raise ValueError(
+                "a GP node takes the Gaussian, Exponential, Matern32, "
+                "Matern52 or RationalQuadratic kernel, not %s: every node "
+                "reads its input through the expected kernel, which needs "
+                "a kernel that is a mixture of Gaussians. A model saved "
+                "with another kernel in a GP node opens in geoML 0.12 only"
+                % type(kernel).__name__)
         super().__init__(parent, name=name)
         self._size = size
         self.trains_bias = bool(bias)
@@ -3592,14 +3603,6 @@ class BasicGP(_GPNode):
         # trainable parameter
         if kernel is None:
             kernel = _kr.Gaussian()
-        if not _expected_kernel_supported(kernel):
-            raise ValueError(
-                "a GP node takes the Gaussian, Exponential, Matern32, "
-                "Matern52 or RationalQuadratic kernel, not %s: every node "
-                "reads its input through the expected kernel, which needs "
-                "a kernel that is a mixture of Gaussians. A model saved "
-                "with another kernel in a GP node opens in geoML 0.12 only"
-                % type(kernel).__name__)
         self.kernel = self._register(kernel)
         self.range_prior = range_prior
 

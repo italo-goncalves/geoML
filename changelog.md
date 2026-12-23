@@ -104,7 +104,12 @@ prints every realization store a variable holds, a mixture's `population`
 included. `cross_validate` reports missing scores for a component a fold
 holds no measurement of, where it divided by the count. A mesh set whose
 realization cannot contour its categories together says so, with the
-error, before contouring them one at a time.
+error, before contouring them one at a time. A prediction into a
+`GaussianData` that the network cannot read a variance from is refused
+before anything is written into the target, `predict_node` included. A GP
+node refused for its kernel no longer stays among its parent's children,
+where the next node was numbered after it. `GridND.from_data` and
+`from_bounding_box` cover one axis, which raised a `TypeError`.
 * **Tidying before 1.0, no behaviour changed.** About 750 lines of
 commented-out code are gone (the old `VGPNetworkEnsemble`, an interpolation
 matrix, the directional predictions of five latent nodes, a Lanczos
