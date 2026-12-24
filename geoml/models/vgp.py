@@ -505,7 +505,7 @@ class VGPNetwork(_GPModel):
         if not isinstance(data, _data.GaussianData):
             return None
         self._check_uncertain_target(data)
-        return _tf.constant(data.get_batched_variance(rows)[0], _tf.float64)
+        return _tf.constant(_checked_variance(data, rows), _tf.float64)
 
     def _check_uncertain_target(self, data):
         """Refuses a container with a location variance that the network
@@ -2080,6 +2080,8 @@ class VGPNetwork(_GPModel):
         # before the variable is made, so a refusal leaves newdata as it was
         self._check_predicted_support(newdata)
         self._check_uncertain_target(newdata)
+        if isinstance(newdata, _data.GaussianData):
+            _checked_variance(newdata)
 
         called = str(node.name) if name is None else name
         labels = [str(i) for i in range(node.size)] if labels is None \
@@ -3728,6 +3730,9 @@ class VGPNetwork(_GPModel):
         self._check_predicted_support(newdata)
         self._check_uncertain_target(newdata)
         where = _where_mask(newdata, where)
+        if isinstance(newdata, _data.GaussianData):
+            _checked_variance(
+                newdata, None if where is None else _np.flatnonzero(where))
         n_sim = _simulation_count(newdata, self.variables, n_sim,
                                   keep=where is not None)
 
@@ -4567,6 +4572,24 @@ def _first_rows(out, own, padded, per_location):
             return value[:own * per_location]
         return value
     return _tf.nest.map_structure(cut, out)
+
+
+def _checked_variance(data, rows=None):
+    """The location variance of a `GaussianData` at `rows`, refused where it
+    is missing or negative: one such row makes the whole bound NaN."""
+    variance = _np.asarray(data.get_batched_variance(rows)[0], dtype=float)
+    bad = _np.flatnonzero(
+        ~_np.all(_np.isfinite(variance) & (variance >= 0), axis=1))
+    if len(bad):
+        named = bad if rows is None else _np.asarray(rows)[bad]
+        raise ValueError(
+            "the location variance of a GaussianData must be a finite number, "
+            "zero or more: %d row(s) hold a missing, infinite or negative one "
+            "(rows %s%s). Give them a variance, zero for a location known "
+            "exactly, or leave them out"
+            % (len(bad), ", ".join(str(i) for i in named[:8]),
+               ", ..." if len(bad) > 8 else ""))
+    return variance
 
 
 def _where_mask(container, where):

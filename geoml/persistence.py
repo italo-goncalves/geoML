@@ -326,8 +326,10 @@ def save_model(model: "_models._GPModel",
     group = _open_for_writing(path)
     writer = _Writer(group, path)
 
+    from geoml import __version__
     meta = {
         "geoml_format": _GEOML_MODEL_FORMAT,
+        "geoml_version": __version__,
         "class": _class_name(model),
         "spec": _encode(model, writer),
         "parameters": _write_parameters(group, model),
@@ -520,5 +522,17 @@ def load_model(path: _types.PathLike,
 
     if meta.get("training_log", False):
         model.training_log = [float(x) for x in group["training_log"][...]]
+
+    # no version recorded: saved before 1.0, when a `BasicInput` ignored the
+    # variance it reads now
+    if "geoml_version" not in meta \
+            and isinstance(getattr(model, "data", None), _data.GaussianData) \
+            and any(type(node).__name__ == "BasicInput"
+                    for node in getattr(model, "_nodes", list)()):
+        _warnings.warn(
+            "this model was saved before geoML 1.0, whose BasicInput reads "
+            "the location variance its GaussianData carries: it was trained "
+            "without it, and predicts other numbers into a GaussianData than "
+            "it did -- train it again and save it", stacklevel=2)
 
     return model

@@ -19,10 +19,13 @@ missing-entry use it is built for; a network that takes no uncertain input
 refusing such a container at prediction; save/load, a save naming the
 deprecated class included; the diagram.
 """
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 import tensorflow as tf
+import zarr
 
 import geoml
 import geoml.persistence as persistence
@@ -343,6 +346,67 @@ def test_save_and_load(tmp_path, node):
     assert type(restored.latent_network.root).__name__ == node
     restored.predict(query, n_sim=3)
     assert np.allclose(before, np.asarray(query.values("v/prediction")))
+
+
+def _uncertain_training_data():
+    point, inducing, labels = _training_data()
+    gauss = geoml.data.GaussianData.from_array(
+        np.asarray(point.coordinates, dtype=float), np.full((40, 2), 9.0),
+        labels)
+    gauss.add_continuous_variable(
+        "v", np.asarray(point.values("v/measurements")))
+    return gauss, inducing, labels
+
+
+@pytest.mark.parametrize("node", ["BasicInput", "GaussianInput"])
+@pytest.mark.filterwarnings("ignore:GaussianInput is deprecated")
+def test_a_save_from_before_1_0_over_gaussian_data_warns(tmp_path, node):
+    """Only a `BasicInput` ignored the variance, and only a save that
+    records no version was made when it did."""
+    gauss, inducing, _ = _uncertain_training_data()
+    path = tmp_path / "model"
+    persistence.save_model(_model(
+        gauss, getattr(geoml.latent, node)(inducing), max_iter=0), path)
+
+    def warned():
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            persistence.load_model(path)
+        return any("saved before geoML 1.0" in str(w.message) for w in caught)
+
+    assert not warned()
+    group = zarr.open_group(path, mode="r+")
+    meta = dict(group.attrs["geoml_model"])
+    del meta["geoml_version"]
+    group.attrs["geoml_model"] = meta
+    assert warned() == (node == "BasicInput")
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0])
+def test_a_variance_that_is_no_variance_is_refused(bad):
+    gauss, inducing, labels = _uncertain_training_data()
+    variance = np.full((40, 2), 9.0)
+    variance[7, 1] = bad
+    broken = geoml.data.GaussianData.from_array(
+        np.asarray(gauss.coordinates, dtype=float), variance, labels)
+    broken.add_continuous_variable(
+        "v", np.asarray(gauss.values("v/measurements")))
+
+    model = _model(broken, geoml.latent.BasicInput(inducing), max_iter=0)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.train_full(max_iter=1)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.train_svi(epochs=1)
+
+    model = _model(gauss, geoml.latent.BasicInput(inducing), max_iter=1)
+    target = geoml.data.GaussianData.from_array(
+        np.asarray(gauss.coordinates, dtype=float), variance, labels)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.predict(target, n_sim=2)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.predict_node(model.latent_network, target)
+    assert not target.variables                 # refused before writing
+    model.predict(target, n_sim=2, where=np.arange(40) != 7)
 
 
 def test_the_diagram_names_the_node():

@@ -8,7 +8,11 @@ other numbers: it ignored the variance before. Any other container is
 read at its coordinates alone, to the bit (the five models the change was
 checked against) and at the same cost. A network that takes no uncertain
 input (one with a `RadialTrend`, or the balanced blend) refuses a
-`GaussianData` when it meets one, at prediction too. `GaussianInput`
+`GaussianData` when it meets one, at prediction too. A model saved before
+1.0 with a `BasicInput` over a `GaussianData` was trained without the
+variance: opening it warns, and it should be trained again. A missing,
+infinite or negative location variance is refused, its rows named, where
+one of them would make the whole bound NaN. `GaussianInput`
 stays, warns when built, and opens from a save.
 * **`GPOptions(measurement_limit=)` replaces `models.MEASUREMENT_LIMIT`.**
 The bytes `predict_measurements` may hold before it refuses are an option
@@ -32,7 +36,8 @@ none, so a save of one made before 0.9.0 cannot be told from a later one:
 it opens under the rules left, as it has since 0.9.0, and should be
 trained again. A model saved under the defaults since 0.9.0 opens and
 gives the same numbers, to the bit on the five models the change was
-checked against. With the rules went `GPWalk`'s displacement term, its
+checked against, unless a `BasicInput` of it meets a `GaussianData` (the
+first entry). With the rules went `GPWalk`'s displacement term, its
 `compute_path` and the variance shrinking of its `precision`, deprecated
 since 0.9.0 (the parameter stays, unused, so saved walks keep their
 layout), and `latent.network.propagation_rule`.
