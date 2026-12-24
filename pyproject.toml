@@ -37,7 +37,9 @@ requires-python = ">=3.11"
 dependencies = [
     "scikit-image>=0.22",
     "pandas>=2.0",
-    "numpy>=1.26",
+    # below 2.6: manifold3d 4 asks for numpy>=1.26.0b1, which lets pip pick
+    # the pre-release 2.6.0rc1, and TensorFlow 2.22 does not import under it
+    "numpy>=1.26,<2.6",
     "pyvista>=0.47",
     "vtk>=9.1",
     "manifold3d>=3.5",
