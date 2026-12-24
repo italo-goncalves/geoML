@@ -2356,6 +2356,83 @@ conditioned on those already chosen.
 - It gives the classification item a consumer: classifying and planning
   read the same aggregate.
 
+**M — Bootstrapped swath, histogram and variogram: band against band**
+(requested 2026-12-23, the histogram and variogram added the same day;
+nothing built). Three figures lay a model against a summary of the data --
+the slab means, the distribution, the experimental variogram -- and draw
+the data's side as one line, as if it were the truth. The model has a band,
+one curve per realization; the data's sensitivity to which samples were
+taken is not measured. Resampling the data with replacement and taking the
+summary again gives the data a band too, and the comparison becomes band
+against band.
+- **The claim to test** (the author's): that a model must honour the data's
+  histogram and variogram is false as usually put, because those summaries
+  are themselves uncertain, and the resampling would show by how much.
+  `leuangthong2004minimum` asks every realization to honour both "within
+  'acceptable' statistical fluctuations", allows the fluctuation on the
+  model's side only, and says little work has been done on how much is
+  acceptable. `emery2005histogram` notes that a sample variogram strays
+  further from its model as the distance grows. What would count against
+  the claim: data bands narrow enough, at the short lags for instance, that
+  a model outside them is still wrong.
+- **What is resampled decides the width.** Samples down one hole are
+  correlated, so drawing them one by one treats them as independent and
+  gives a band too narrow. Proposed: draw whole holes (the `HOLEID` metadata
+  every drillhole conversion carries; within the slab, for a swath), and
+  single samples only where the data have no holes. Holes close together
+  stay correlated, which this does not mend.
+- **Spread, not bias.** Resampling clustered data gives clustered data, so
+  the band says nothing about preferential sampling; `prepare.variogram`
+  records the raw Walker curve at 1.4 times the true sill. Every replicate
+  keeps the declustering weights and is normalized by its own sum. The
+  `histogram` figure is not declustered today, and has to be first.
+- **Too few to say.** A slab or a lag bin fed by one hole resamples to
+  itself and would show a band of zero width, the most confident on the
+  figure where the data say least. It gets no band, and the figure marks it.
+- **The variogram.** A hole drawn twice lies at zero distance from itself,
+  and those pairs would pull the short lags down. Counts instead of copies:
+  the pairs stay those of the data, and a pair is weighted by the product
+  of its two holes' counts, or by the count once where both ends are in one
+  hole (the product there would count pairs down a hole about twice as much
+  as pairs across). Even so the band is of the sampling of this ground, and
+  the holes share one ground: it may be too narrow at long lags, where the
+  published route resamples through a fitted variogram model instead.
+- **The histogram** has no model on it today. Its model side is one
+  distribution per realization over `where`, as a swath takes it, on the
+  data's own support and with the measurement noise in it: blocks and
+  noise-free ground are both narrower than assays for reasons that are not
+  an error. A band on cumulative curves may read better than one on bars.
+- **Two different bands.** The data's is how far a summary moves with which
+  samples were taken; the model's is what it does not know about the ground,
+  and it was conditioned on the same data, so the two are not independent
+  and out-of-fold predictions are the fairer ones. Overlap is not a test,
+  and a wide data band acquits no model: it says this figure cannot judge
+  it. The captions must say so.
+- **The family.** `swath`, `categorical_swath` (an interval per category
+  share, which stacked bars have no obvious place for), `proportions` (the
+  same with no slabs), `histogram` and `variogram`, in both backends, on one
+  resampling helper.
+- **To settle.** On by default or asked for; the number of replicates; and
+  the seed, since a figure drawn twice should not change and should not move
+  the package generator either.
+- **Gate.** Walker's exhaustive field, sampled many times: how often each
+  band covers the field's own slab means, distribution and variogram, by
+  holes against by samples (on synthetic drilling, Walker having no holes),
+  and from how many holes it can be trusted. Then the claim itself: put the
+  exhaustive field through the usual check as if it were a model, against
+  one sample's histogram and variogram drawn as lines, and count how often
+  the truth would be turned down.
+- **Prior art** (found in a web search 2026-12-23, summaries only, to be
+  read before building): Olea and Pardo-Igúzquiza (Math. Geosci. 2011), a
+  generalized bootstrap for the semivariogram, percentile intervals, wider
+  than earlier ones; Clark and Allingham (Math. Geosci. 2011), blocks
+  resampled after decorrelating through a fitted model; Dyck and Sauzet
+  (arXiv 2202.05752, abstract read), who find the generalized bootstrap's
+  standard errors for model parameters badly biased unless filtered.
+- "Already here under another name" maps the *spatial bootstrap* to the
+  ensemble, and that stands for the ground's uncertainty: this item asks
+  about the data's summaries, with no model in them.
+
 ### Cross-validation and scores
 
 **S–M — `noise_variance` off an eight-node quadrature for an exponential-
