@@ -33,7 +33,7 @@ def _network():
     root = _root()
     return latent.Add(
         latent.BasicGP(root, size=1, kernel=geoml.kernels.Gaussian()),
-        latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic(),
+        latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52(),
                        name="rough"))
 
 
@@ -109,7 +109,7 @@ def test_an_automatic_name_stays_out_of_the_repr():
     network = _network()
     assert repr(network.parents[0]) == "BasicGP(size=1, kernel=Gaussian())"
     assert repr(network.parents[1]) == \
-        "BasicGP(size=1, kernel=Cubic(), name='rough')"
+        "BasicGP(size=1, kernel=Matern52(), name='rough')"
 
 
 # --------------------------------------------------------------------------- #

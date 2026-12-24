@@ -126,7 +126,7 @@ def test_jura_elements():
 
     inducing = geoml.data.Grid2D(start=[0, 0], n=[9, 9], end=[6, 6])
     net_input = gl.BasicInput(inducing, tr.Isotropic(1), fix_transform=False)
-    net_out = gl.MultiStructureGP(net_input, size=n_el, kernel=kr.Spherical())
+    net_out = gl.MultiStructureGP(net_input, size=n_el, kernel=kr.Exponential())
 
     warping = wp.ChainedWarping(
         wp.Scale(n_el),
@@ -197,7 +197,7 @@ def test_jura_mixed_categorical_and_elements():
 
     bottleneck = gl.Linear(categorical, size=2, unit_norm=False)
     trend = gl.Linear(bottleneck, size=n_el, unit_norm=False)
-    numeric = gl.MultiStructureGP(net_input, size=n_el, kernel=kr.Spherical())
+    numeric = gl.MultiStructureGP(net_input, size=n_el, kernel=kr.Exponential())
     net_out = gl.Concatenate(categorical, gl.Add(trend, numeric))
 
     warping = wp.ChainedWarping(

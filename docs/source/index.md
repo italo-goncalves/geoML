@@ -16,7 +16,7 @@ inducing = geoml.data.inducing.from_kmeans(walker, 100, seed=0)
 gp = geoml.latent.BasicGP(
     geoml.latent.BasicInput(inducing,
                             transform=geoml.transform.Isotropic(50)),
-    size=1, kernel=geoml.kernels.Spherical())
+    size=1, kernel=geoml.kernels.Exponential())
 warping = geoml.warping.ChainedWarping(
     geoml.warping.Softplus(1), geoml.warping.ZScore(1))
 
@@ -34,7 +34,7 @@ grid.variables["V"].reset_quantiles([0.05, 0.5, 0.95])
 pip install -e .
 ```
 
-Python 3.10 or newer. The dependencies are declared in `pyproject.toml`;
+Python 3.11 or newer. The dependencies are declared in `pyproject.toml`;
 `pip install -e .[dev]` adds what the documentation and the type check need.
 
 ## Where to go

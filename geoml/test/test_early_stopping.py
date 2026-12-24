@@ -114,7 +114,7 @@ def _model(tolerance=None, batch_size=2000, seed=1234):
     inducing = geoml.data.Grid2D(start=[1, 1], n=[8, 8], step=[33, 37])
     root = geoml.latent.BasicInput(
         inducing, transform=geoml.transform.Isotropic(50))
-    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Cubic())
+    gp = geoml.latent.BasicGP(root, size=1, kernel=geoml.kernels.Matern52())
     options = geoml.models.GPOptions(
         verbose=False, training_samples=8, training_batch_size=batch_size,
         training_tolerance=tolerance)

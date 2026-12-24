@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -277,6 +277,100 @@ def opened_up(values: _types.ArrayLike, labels, compositional: bool,
                 ["%s(%s)" % ("clr" if compositional else "log", label)
                  for label in labels])
     return _np.asarray(values, dtype=float), list(labels)
+
+
+def histogram_series(column: _types.ArrayLike, measured: _types.ArrayLike,
+                     censoring: _types.ArrayLike, series, bins: _types.Bins
+                     ) -> dict:
+    """
+    What a histogram of one column draws: its bars, series by series.
+
+    Parameters
+    ----------
+    column : array
+        `(n_data,)`, the values.
+    measured : array of bool
+        Where the column holds a value.
+    censoring : array
+        `(n_data,)`, zero where the value is a measurement, and another
+        number where it is a limit the measurement lies beyond.
+    series : list of tuple
+        `(name, mask)` per series, the mask `None` for every measured
+        location.
+    bins
+        The number of bins, or their edges.
+
+    Returns
+    -------
+    dict
+        `edges`, the bin edges, taken over every measured value; `series`,
+        `(name, rows)` per series, the rows it counts (boolean, the
+        censored ones left out); `censored`, the rows that are a limit;
+        `values`, the measured rows that are not; and `tallest`, the
+        height of the tallest bar in each bin over everything drawn.
+    """
+    column = _np.asarray(column, dtype=float)
+    measured = _np.asarray(measured, dtype=bool)
+    edges = _np.histogram_bin_edges(column[measured], bins=bins)
+    value = _np.asarray(censoring) == 0
+    tallest = _np.zeros(len(edges) - 1)
+
+    def counted(rows):
+        drawn = column[rows]
+        return _np.histogram(drawn[_np.isfinite(drawn)], bins=edges)[0]
+
+    drawn = []
+    for name, mask in series:
+        keep = (measured if mask is None else mask & measured) & value
+        tallest = _np.maximum(tallest, counted(keep))
+        drawn.append((name, keep))
+    censored = measured & ~value
+    if censored.any():
+        tallest = _np.maximum(tallest, counted(censored))
+    return {"edges": edges, "series": drawn, "censored": censored,
+            "values": measured & value, "tallest": tallest}
+
+
+def correlation(x: _types.ArrayLike, y: _types.ArrayLike) -> float:
+    """Pearson's correlation coefficient of `x` and `y`."""
+    return float(_np.corrcoef(_np.asarray(x, dtype=float),
+                              _np.asarray(y, dtype=float))[0, 1])
+
+
+def axes_of_variation(analysis: dict, x_column: int, y_column: int,
+                      count: int) -> list:
+    """
+    The principal components as line segments in a panel of two columns.
+
+    A component is a direction in the space of the measurements, so in a
+    panel showing two of them it is the pair of entries belonging to those
+    two. Each segment runs one standard deviation of its component either
+    side of the mean, in the data's own units.
+
+    Parameters
+    ----------
+    analysis : dict
+        What `principal_components` returns.
+    x_column, y_column : int
+        The columns on the panel's axes.
+    count : int
+        How many components to draw, largest first.
+
+    Returns
+    -------
+    list of tuple
+        `(x, y)` per component, each a pair of numbers: the segment's ends.
+    """
+    mean = analysis["mean"]
+    loadings = analysis["loadings"]
+    deviations = _np.sqrt(_np.maximum(analysis["eigenvalues"], 0.0))
+    segments = []
+    for k in range(min(count, loadings.shape[1])):
+        step = loadings[:, k] * deviations[k]
+        segments.append((
+            [mean[x_column] - step[x_column], mean[x_column] + step[x_column]],
+            [mean[y_column] - step[y_column], mean[y_column] + step[y_column]]))
+    return segments
 
 
 def principal_components(values: _types.ArrayLike,
@@ -2230,14 +2324,15 @@ def realizations(var):
     values = None
     try:
         values = _np.asarray(var.get_simulations(), dtype=float)
+    except MemoryError:
+        # a store too large to hold whole is refused, which is not the
+        # same as there being no simulations
+        raise
     except Exception:
-        # a vector variable with nothing simulated fails stacking its
-        # components rather than handing anything back
+        # nothing simulated
         pass
 
-    # and a continuous one hands back `asarray(None)`, a dimensionless nan,
-    # which reads as a value right up until it is asked for its length
-    if values is None or values.ndim == 0:
+    if values is None:
         prediction = getattr(var, "prediction", None)
         if prediction is None:
             raise ValueError(

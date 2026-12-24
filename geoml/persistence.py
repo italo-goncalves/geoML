@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -37,7 +37,7 @@ Everything goes into a single Zarr store, laid out as
 with the description itself in the store's attributes.
 """
 
-__all__ = ["save_model", "load_model"]
+__all__ = ["save_model", "load_model", "ModelFormatError"]
 
 import os as _os
 import importlib as _importlib
@@ -86,12 +86,26 @@ def _resolve(name):
         raise ModelFormatError(
             "refusing to load '%s': only geoml classes can be rebuilt" % name)
 
-    module = _importlib.import_module(module_name)
-    cls = module
-    for part in cls_name.split("."):
-        cls = getattr(cls, part, None)
-        if cls is None:
-            raise ModelFormatError("class '%s' not found" % name)
+    try:
+        module = _importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        # the named path being absent is the store's fault; a module that
+        # is there and fails on an import of its own is not, and says why
+        missing = error.name or ""
+        if not (module_name == missing
+                or module_name.startswith(missing + ".")):
+            raise
+        raise ModelFormatError("class '%s' not found" % name) from None
+    cls = getattr(module, cls_name, None)
+    if cls is None:
+        raise ModelFormatError("class '%s' not found" % name)
+    # a geoml module also holds functions and what it imported, and the
+    # store's arguments would be handed to any of them
+    home = getattr(cls, "__module__", "")
+    if not isinstance(cls, type) or not (home == "geoml"
+                                         or home.startswith("geoml.")):
+        raise ModelFormatError(
+            "refusing to load '%s': only geoml classes can be rebuilt" % name)
     return cls
 
 
@@ -312,8 +326,10 @@ def save_model(model: "_models._GPModel",
     group = _open_for_writing(path)
     writer = _Writer(group, path)
 
+    from geoml import __version__
     meta = {
         "geoml_format": _GEOML_MODEL_FORMAT,
+        "geoml_version": __version__,
         "class": _class_name(model),
         "spec": _encode(model, writer),
         "parameters": _write_parameters(group, model),
@@ -506,5 +522,17 @@ def load_model(path: _types.PathLike,
 
     if meta.get("training_log", False):
         model.training_log = [float(x) for x in group["training_log"][...]]
+
+    # no version recorded: saved before 1.0, when a `BasicInput` ignored the
+    # variance it reads now
+    if "geoml_version" not in meta \
+            and isinstance(getattr(model, "data", None), _data.GaussianData) \
+            and any(type(node).__name__ == "BasicInput"
+                    for node in getattr(model, "_nodes", list)()):
+        _warnings.warn(
+            "this model was saved before geoML 1.0, whose BasicInput reads "
+            "the location variance its GaussianData carries: it was trained "
+            "without it, and predicts other numbers into a GaussianData than "
+            "it did -- train it again and save it", stacklevel=2)
 
     return model

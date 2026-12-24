@@ -7,6 +7,13 @@ and its contacts in `geoml/models.py`; tests in
 *Spatial cross-validation* (`report/new_covariance.md`,
 `report/dgp_propagation.tex`, `report/moment_derivation.tex`).*
 
+> **Since 1.0 this is the only rule.** `GPOptions(propagation=)` and
+> `expert_propagation=`, the marginal rule, the consensus among experts and
+> the walk's displacement term are removed, a GP node's constructor refuses
+> a kernel that is no mixture of Gaussians, and a model saved under the old
+> rules is refused (`VGPNetwork._check_rules`). What follows is the record
+> as written for 0.9.0, when both rules lived side by side.
+
 A GP node whose input is another node's uncertain output takes the
 covariance `E[k(h(x), h(y))]` over that input's distribution. What decides
 the average is the variance of the *difference* `h(x) - h(y)`, so a node

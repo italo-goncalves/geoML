@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -39,7 +39,6 @@ import geoml.storage as _storage
 from geoml.data.base import *
 from geoml.data.base import _Attribute, _closing_value
 from geoml.data.variables import *
-from geoml.data.variables import _Variable
 from geoml.data.containers import *
 from geoml.data.containers import _PointBased, _SpatialData
 from geoml.data.grids import *
@@ -259,7 +258,7 @@ def _blockdata(cls):
 
         Parameters
         ----------
-        solid : Surface3D
+        solid : Solid3D
             The closed body to test against.
         name : str
             Name of the metadata column holding the whole-block flag.

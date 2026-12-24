@@ -1,17 +1,30 @@
 [build-system]
-requires = ["setuptools>=61"]
+# 77: the first to read `license` as an SPDX expression
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "geoml"
-version = "0.12.4"
+version = "1.0.0"
 description = "Machine learning for spatial data"
 authors = [
     {name = "Ítalo Gomes Gonçalves", email = "italogoncalves.igg@gmail.com"},
 ]
-license = {text = "GPL3"}
-keywords = ["machine learning", "spatial data", "gaussian process"]
-requires-python = ">=3.10"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+keywords = ["machine learning", "spatial data", "gaussian process",
+            "geostatistics", "mining"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+requires-python = ">=3.11"
 # Hard floors are API facts: zarr 3 (zarr.create_array), pyvista 0.47
 # (select_interior_points, added 0.47.0), tensorflow-probability[tf] 0.24
 # (the extra that brings tf-keras), vtk 9.1 (vtkLogger control; imported
@@ -24,7 +37,9 @@ requires-python = ">=3.10"
 dependencies = [
     "scikit-image>=0.22",
     "pandas>=2.0",
-    "numpy>=1.26",
+    # below 2.6: manifold3d 4 asks for numpy>=1.26.0b1, which lets pip pick
+    # the pre-release 2.6.0rc1, and TensorFlow 2.22 does not import under it
+    "numpy>=1.26,<2.6",
     "pyvista>=0.47",
     "vtk>=9.1",
     "manifold3d>=3.5",
@@ -63,11 +78,15 @@ dev = [
 # `value_map` representation has moved between geoh5py releases, so an
 # older floor would be a guess presented as a fact.
 geoh5 = [
+    # needs Python 3.12, a version above the package's own floor
     "geoh5py>=0.13",
 ]
 
 [project.urls]
-Homepage = "http://github.com/italo-goncalves/geoML"
+Homepage = "https://github.com/italo-goncalves/geoML"
+Documentation = "https://italo-goncalves.github.io/geoML/"
+Changelog = "https://github.com/italo-goncalves/geoML/blob/master/changelog.md"
+Issues = "https://github.com/italo-goncalves/geoML/issues"
 
 # The type check covers the annotated public interface and grows with it.
 # `data/variables.py` is annotated but not yet listed: its columns are
@@ -90,7 +109,9 @@ include = [
     "geoml/_progress.py",
     "geoml/_types.py",
     "geoml/catalogue.py",
-    "geoml/models.py",
+    "geoml/models/__init__.py",
+    "geoml/models/vgp.py",
+    "geoml/models/gp.py",
     "geoml/metrics.py",
     "geoml/likelihood.py",
     "geoml/kernels.py",
@@ -123,7 +144,7 @@ include = [
     "geoml/stats/mcmc.py",
     "geoml/stats/completion.py",
 ]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 useLibraryCodeForTypes = true
 reportMissingTypeStubs = false
@@ -139,4 +160,5 @@ include = ["geoml*"]
 exclude = ["geoml.test*"]
 
 [tool.setuptools.package-data]
-geoml = ["sample_data/*.dat", "sample_data/*.csv", "sample_data/*.xlsx"]
+geoml = ["sample_data/*.dat", "sample_data/*.csv", "sample_data/*.xlsx",
+         "sample_data/*.txt"]

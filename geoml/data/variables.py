@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -199,11 +199,8 @@ def _write_mixture(variable, idx, kwargs):
         variable.population[idx, :] = labels
     if "shares" in kwargs.keys():
         shares = _np.asarray(kwargs["shares"])
-        for k in range(shares.shape[1]):
-            if k not in variable.responsibilities:
-                variable.responsibilities[k] = variable._Attribute(
-                    variable.coordinates)
-            variable.responsibilities[k].values[idx] = shares[:, k]
+        variable._write_family(variable.responsibilities, idx, shares,
+                               range(shares.shape[1]))
 
 
 class _Variable(_TreeNode):
@@ -560,7 +557,22 @@ class _Variable(_TreeNode):
         raise NotImplementedError
 
     def get_simulations(self):
-        raise NotImplementedError
+        """The realizations as one array, `(n_data, n_sim)`.
+
+        The one deliberate materializer of the store, for data small enough
+        to hold whole; `simulation(i)` and `simulations.row_bands()` read a
+        store of any size.
+
+        Raises
+        ------
+        NoDataError
+            Where the variable has no simulations.
+        MemoryError
+            Past the size the store spills to disk at.
+        """
+        store = self._sim_store()
+        _refuse_past_threshold(_store_bytes(store), self.name)
+        return _np.asarray(store)
 
     @property
     def n_sim(self):
@@ -658,8 +670,22 @@ class _Variable(_TreeNode):
     def update(self, idx, **kwargs):
         raise NotImplementedError
 
+    def _write_family(self, family, idx, values, keys):
+        """Writes one batch of a family of columns: `values[:, i]` into the
+        column `family[keys[i]]`, which is made where it is missing."""
+        for i, key in enumerate(keys):
+            if key not in family:
+                family[key] = self._Attribute(self.coordinates)
+            family[key].values[idx] = values[:, i]
+
+    def _new_store(self, n_sim):
+        return _storage.ArrayStore.allocate(
+            (self.coordinates.n_data, n_sim),
+            dtype=_storage.realization_dtype(), fill_value=_np.nan,
+            owner=self.coordinates)
+
     def allocate_simulations(self, n_sim):
-        raise NotImplementedError
+        self.simulations = self._new_store(n_sim)
 
     def compute_metrics(self, **kwargs):
         raise NotImplementedError
@@ -1203,14 +1229,6 @@ class ContinuousVariable(_Variable):
         codes = _np.asarray(self.censoring.values, dtype=float)
         return _np.nan_to_num(codes).astype(_np.int8)
 
-    def get_simulations(self):
-        # The one deliberate materializer of the (n_data, n_sim) store, for
-        # data small enough to hold whole; past the size the store spills to
-        # disk at it refuses, naming `simulation(i)` and the row bands
-        if self.simulations is not None:
-            _refuse_past_threshold(_store_bytes(self.simulations), self.name)
-        return _np.asarray(self.simulations)
-
     def get_predictions(self):
         return self.prediction.values.to_numpy()
 
@@ -1323,10 +1341,7 @@ class ContinuousVariable(_Variable):
                     "set them on the data the model was trained from, and let "
                     "`copy_to` carry them"
                     % (self.name, values.shape[1], self.cutoffs))
-            for i, cutoff in enumerate(cutoffs):
-                if cutoff not in target:
-                    target[cutoff] = self._Attribute(self.coordinates)
-                target[cutoff].values[idx] = values[:, i]
+            self._write_family(target, idx, values, cutoffs)
 
         if "simulations" in kwargs.keys():
             # Whole (batch, n_sim) block written as one region into the store.
@@ -1340,17 +1355,8 @@ class ContinuousVariable(_Variable):
             values = _np.asarray(kwargs["population_prediction"])
             if values.ndim == 3:
                 values = values[:, 0, :]
-            for k in range(values.shape[1]):
-                if k not in self.population_prediction:
-                    self.population_prediction[k] = self._Attribute(
-                        self.coordinates)
-                self.population_prediction[k].values[idx] = values[:, k]
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
+            self._write_family(self.population_prediction, idx, values,
+                               range(values.shape[1]))
 
     def _coarsen_realizations(self, new, grouping, valid):
         # The spread between the parts comes out of the same pass as their
@@ -1545,19 +1551,8 @@ class _LatentPart(_Variable):
     def from_variable(cls, coordinates, variable):
         return cls(variable.name, coordinates)
 
-    def get_simulations(self):
-        if self.simulations is not None:
-            _refuse_past_threshold(_store_bytes(self.simulations), self.name)
-        return _np.asarray(self.simulations)
-
     def get_predictions(self):
         return self.latent_mean.values.to_numpy()
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
 
 class LatentVariable(_Variable):
@@ -1761,6 +1756,12 @@ class VectorVariable(_Variable):
         )
         return new_var
 
+    # the name a part's `update` reads its value under, and whether the
+    # parts take the latent moments (a composition's never do: its warping
+    # mixes the columns by construction)
+    _PART_VALUE = "average_sim"
+    _PART_MOMENTS = True
+
     def update(self, idx, elementwise=False, **kwargs):
         prediction = _tf.unstack(kwargs["average_sim"], axis=1)
         simulations = _tf.unstack(kwargs["simulations"], axis=1)
@@ -1780,14 +1781,15 @@ class VectorVariable(_Variable):
         # stay empty rather than carry a mixture under one label.
         moments = {
             key: (_tf.unstack(kwargs[key], axis=1)
-                  if elementwise and key in kwargs.keys() else blank)
+                  if elementwise and self._PART_MOMENTS
+                  and key in kwargs.keys() else blank)
             for key in ("mean", "variance")}
 
         for i, (lb, p, s, d, nv) in enumerate(zip(self.labels, prediction,
                                                   simulations, dispersion,
                                                   noise)):
-            values = {"average_sim": p, "simulations": s, "dispersion": d,
-                      "noise_variance": nv}
+            values = {self._PART_VALUE: p, "simulations": s,
+                      "dispersion": d, "noise_variance": nv}
             for key, unstacked in moments.items():
                 if unstacked[i] is not None:
                     values[key] = unstacked[i]
@@ -1881,11 +1883,8 @@ class _Component(ContinuousVariable):
         if "population_prediction" in kwargs.keys():
             # each population's prediction, a value like the prediction
             values = _np.asarray(kwargs["population_prediction"]) * scale
-            for k in range(values.shape[1]):
-                if k not in self.population_prediction:
-                    self.population_prediction[k] = self._Attribute(
-                        self.coordinates)
-                self.population_prediction[k].values[idx] = values[:, k]
+            self._write_family(self.population_prediction, idx, values,
+                               range(values.shape[1]))
 
         for key, target in (("proportions", self.proportions),
                             ("divided", self.divided)):
@@ -1893,20 +1892,8 @@ class _Component(ContinuousVariable):
             # indexed by are this part's own, as declared
             if key not in kwargs.keys():
                 continue
-            values = kwargs[key].numpy()
-            for i, cutoff in enumerate(self.cutoffs or []):
-                if cutoff not in target:
-                    target[cutoff] = self._Attribute(self.coordinates)
-                target[cutoff].values[idx] = values[:, i]
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
-
-    def get_simulations(self):
-        return _np.asarray(self.simulations)
+            self._write_family(target, idx, kwargs[key].numpy(),
+                               self.cutoffs or [])
 
 
 class CompositionalVariable(VectorVariable):
@@ -1994,14 +1981,6 @@ class CompositionalVariable(VectorVariable):
         out = _np.where(has_value == 0.0, 1.0, out).astype(float)
         return out, has_value
 
-        # allowing partial missing data
-        # out = [self.components[label].measurements.values
-        #        for label in self.labels]
-        # out = _np.stack(out, axis=1)
-        # has_value = ~ _np.isnan(out)
-        # out[_np.isnan(out)] = 1
-        # return out, has_value
-
     @classmethod
     def from_variable(cls, coordinates, variable):
         new_var = cls(variable.name, coordinates, variable.labels)
@@ -2018,43 +1997,10 @@ class CompositionalVariable(VectorVariable):
             units=units)
         return new_var
 
-    def update(self, idx, **kwargs):
-        prediction = _tf.unstack(kwargs["average_sim"], axis=1)
-        simulations = _tf.unstack(kwargs["simulations"], axis=1)
-        # a part varies inside a block, and is assayed, on its own account
-        dispersion = _tf.unstack(kwargs["dispersion"], axis=1)
-        noise = _tf.unstack(kwargs["noise_variance"], axis=1)
-        blank = [None] * len(self.labels)
-        shares = {
-            key: (_tf.unstack(kwargs[key], axis=1)
-                  if key in kwargs.keys() else blank)
-            for key in ("proportions", "divided")}
-
-        for i, (lb, p, s, d, nv) in enumerate(zip(
-                self.labels,
-                prediction, simulations, dispersion, noise)):
-            values = {
-                "prediction": p,
-                "simulations": s,
-                "dispersion": d,
-                "noise_variance": nv
-            }
-            for key, unstacked in shares.items():
-                column = unstacked[i]
-                if column is not None:
-                    # padded out to the widest part, as `prediction_input`
-                    # built it; this one takes the cut-offs it declared
-                    declared = len(self.components[lb].cutoffs or [])
-                    values[key] = column[:, :declared]
-            if "population_prediction" in kwargs.keys():
-                values["population_prediction"] = _np.asarray(
-                    kwargs["population_prediction"])[:, i, :]
-            self.components[lb].update(idx, **values)
-        # a mixture of likelihoods' populations and shares, as a vector
-        # variable files them: this override skipped them until 0.9.1
-        _write_mixture(self, idx, kwargs)
-
-        self.uncertainty.values[idx] = kwargs["uncertainty"].numpy()
+    # `update` is the vector variable's: a part reads its value as
+    # `prediction`, in the unit it was assayed in, and no latent moments
+    _PART_VALUE = "prediction"
+    _PART_MOMENTS = False
 
     def compute_metrics(self, alpha=0.05):
         metrics = [self.components[comp].compute_metrics(alpha) for comp in self.labels]
@@ -2287,12 +2233,6 @@ class _Category(_Variable):
             self.proportion = self._new_store(self._sim_store().shape[1])
         self.proportion[idx, :] = kwargs["proportion"].numpy()
 
-    def _new_store(self, n_sim):
-        return _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
-
     def allocate_simulations(self, n_sim):
         self.simulations = self._new_store(n_sim)
         self.proportion = self._new_store(n_sim)
@@ -2471,6 +2411,12 @@ class RockTypeVariable(_Variable):
         has_value = _np.tile(has_value, [1, self.length]).astype(float)
         out = _np.where(has_value == 0.0, 1.0, out).astype(float)
         return out, has_value
+
+    def get_simulations(self):
+        # the realizations are the categories' own stores, one each
+        raise NotImplementedError(
+            "%r holds its realizations category by category: read "
+            "`components[label].simulations`" % str(self.name))
 
     def allocate_simulations(self, n_sim):
         for comp in self.labels:
@@ -2970,12 +2916,6 @@ class BinaryVariable(_Variable):
         codes = new.predicted.values.to_numpy().copy()
         codes[gathered] = _np.where(probability[gathered] < 0.5, 1, 0)
         new.predicted.values[:] = codes
-
-    def allocate_simulations(self, n_sim):
-        self.simulations = _storage.ArrayStore.allocate(
-            (self.coordinates.n_data, n_sim),
-            dtype=_storage.realization_dtype(), fill_value=_np.nan,
-            owner=self.coordinates)
 
     @classmethod
     def from_data_frame(cls, name, coordinates, df, col, positive_class):

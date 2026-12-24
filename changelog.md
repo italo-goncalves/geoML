@@ -1,3 +1,139 @@
+## version 1.0.0
+* **`BasicInput` reads uncertain locations, and `GaussianInput` is
+deprecated.** Where the data are a `GaussianData` -- the training
+container or one predicted into -- a `BasicInput` hands the network the
+variance of each coordinate, as only a `GaussianInput` did. A model built
+on a `BasicInput` over a `GaussianData` therefore trains and predicts to
+other numbers: it ignored the variance before. Any other container is
+read at its coordinates alone, to the bit (the five models the change was
+checked against) and at the same cost. A network that takes no uncertain
+input (one with a `RadialTrend`, or the balanced blend) refuses a
+`GaussianData` when it meets one, at prediction too. A model saved before
+1.0 with a `BasicInput` over a `GaussianData` was trained without the
+variance: opening it warns, and it should be trained again. A missing,
+infinite or negative location variance is refused, its rows named, where
+one of them would make the whole bound NaN. `GaussianInput`
+stays, warns when built, and opens from a save.
+* **`GPOptions(measurement_limit=)` replaces `models.MEASUREMENT_LIMIT`.**
+The bytes `predict_measurements` may hold before it refuses are an option
+of the model, 2 GB as before; the module constant is gone, and setting it
+no longer does anything.
+* **`geoml.models` is a package.** `geoml.models.vgp` holds `VGPNetwork`
+and `geoml.models.gp` the closed-form `GP`, `StructuralField` and
+`GPEnsemble`; the options and the workflows (`refine`, `cross_validate`,
+`conformalize`, `search_throw`) stay in `geoml.models` itself. Every name
+is read from `geoml.models` as before, and saved models open unchanged.
+* **One propagation rule. Models saved under the old ones are refused.**
+`GPOptions(propagation=)` and `GPOptions(expert_propagation=)` are gone,
+with the marginal rule and the consensus among experts they chose: a GP
+node reads an uncertain input through the expected kernel, and each expert
+speaks for its own inducing points, the defaults since 0.9.0. A model
+whose saved options name either old rule, or come from before 0.9.0, is
+refused on opening and on every call with a message that says so; geoML
+0.12 is the last version that reads it (open it there, switch the two
+options, train again and save). A model built without `options=` records
+none, so a save of one made before 0.9.0 cannot be told from a later one:
+it opens under the rules left, as it has since 0.9.0, and should be
+trained again. A model saved under the defaults since 0.9.0 opens and
+gives the same numbers, to the bit on the five models the change was
+checked against, unless a `BasicInput` of it meets a `GaussianData` (the
+first entry). With the rules went `GPWalk`'s displacement term, its
+`compute_path` and the variance shrinking of its `precision`, deprecated
+since 0.9.0 (the parameter stays, unused, so saved walks keep their
+layout), and `latent.network.propagation_rule`.
+* **A GP node takes the Gaussian, Exponential, Matern32, Matern52 or
+RationalQuadratic kernel.** `Spherical`, `Cubic`, `Constant` and `Cosine`
+are refused by the node's constructor, and a saved network holding one
+does not open: none is a mixture of Gaussians, which the expected kernel
+needs, and the spherical and cubic had no random-feature form, so their
+realizations carried only the variance the inducing points explain. All
+four stay kernels of a `Covariance`, for `GP` and `StructuralField`. The
+exponential kernel is as rough at the origin as the spherical.
+* **`AdditiveGP` and `UncertainInputGP` are removed.** Both were
+deprecated, and both stay at their paths as classes that refuse to be
+built, saying what to build instead, so a model saved with one is refused
+with that message. A `BasicGP` on a `GaussianInput` takes
+`UncertainInputGP`'s place: measured on Walker Lake against the exact
+mixture over the input (input variance from 0.01 to 3 squared ranges,
+Gaussian, Matern32 and exponential kernels), its variance is within 2% and
+its mean within 4%, where 32 quadrature points, the removed node's rule,
+were within 3% and 23%. A `LinearCombination` or an `Add` of `BasicGP`
+nodes takes `AdditiveGP`'s.
+* **`Exponentiation` reports the log-normal's moments**, as its
+documentation said: mean `exp(m + v/2)` and variance
+`exp(2m + v)(exp(v) - 1)`. It reported the second-order forms
+`exp(m)(1 + v/2)` and `exp(2m) v (1 + v)`, which fall short as the
+variance grows (by 9% of the mean at `v = 1`). A model with an
+`Exponentiation` trains to other numbers.
+* **The two plot backends read four more numbers from one place.** A
+histogram's bars (`prepare.histogram_series`), the principal components
+drawn over a pair of columns (`prepare.axes_of_variation`), Pearson's r
+(`prepare.correlation`) and a category's colour (`style.category_color`)
+were computed once in `Explorer` and again in `Interactive`. A location
+with a category and no value is in no bar of either backend now.
+* **`VGPNetwork(directional_data=)` raises `NotImplementedError`.** The
+argument was accepted by every network and worked on none built on a
+`BasicGP`, whose directional prediction was never written: the first
+training step failed inside the trace. The path behind it is removed
+(the model's directional bound and `predict_directions` on six nodes).
+Structural measurements reach a model through a
+`GradientConstrainedInput`, or through `GP` and `StructuralField`, as
+before.
+* **`ProjectedVGP` and `Normalizer` are removed.** Neither had a test or
+a place in the manual. `ProjectedVGP` was the model over the variational
+Fourier nodes of `geoml.latent.fourier`, which stay importable and which
+no model reads now.
+* **The grids are built by one lattice builder.** `Grid2D`, `Grid3D` and
+`GridND` each worked out their axes from `start`, `n` and `step` or
+`end`; one function does, and one number for `step` is every axis's now
+(it left `step_size` a number, which its readers index by axis).
+`from_bounding_box` is one method for every grid, and on `RotatedGrid3D`
+it raises `NotImplementedError` where it returned the exception class.
+* **`get_simulations` is one method, and says when there is nothing.**
+A variable with no simulations raises `NoDataError` where a continuous
+one returned `asarray(None)`, and a composition's part is refused past
+the size the store spills to disk at, as every other variable is; a
+binary variable and a category answer the call where they raised
+`NotImplementedError`. The four copies of `allocate_simulations` are one.
+* **Small fixes from the sweep before 1.0.**
+`_RootLatentVariable.get_root_inducing_points` returned
+`NotImplementedError` where it should raise it, and two kernel
+methods and the two `draw_*` methods of a column raised `NotImplemented`,
+a constant, which is a `TypeError`. A model store is answered only with
+classes of geoML's own: `persistence._resolve` took any attribute of a
+geoML module, a function included, and called it with the store's
+arguments. A figure reading a variable's realizations took
+`get_simulations`' refusal of a store too large to hold whole as there
+being no simulations, and drew the prediction as the only one. `tree()`
+prints every realization store a variable holds, a mixture's `population`
+included. `cross_validate` reports missing scores for a component a fold
+holds no measurement of, where it divided by the count. A mesh set whose
+realization cannot contour its categories together says so, with the
+error, before contouring them one at a time. A prediction into a
+`GaussianData` that the network cannot read a variance from is refused
+before anything is written into the target, `predict_node` included. A GP
+node refused for its kernel no longer stays among its parent's children,
+where the next node was numbered after it. `GridND.from_data` and
+`from_bounding_box` cover one axis, which raised a `TypeError`.
+* **Tidying before 1.0, no behaviour changed.** About 750 lines of
+commented-out code are gone (the old `VGPNetworkEnsemble`, an interpolation
+matrix, the directional predictions of five latent nodes, a Lanczos
+solver); git keeps them. Unused imports and locals removed.
+`latent.fourier.LinearCombination` raised a `NameError` where its parents
+differ in size and raises a `ValueError`. The wheel now carries
+`sample_data/andrade.txt`, without which `datasets.andrade()` failed from
+an installed package; `MANIFEST.in` named a
+folder that does not exist. The package metadata gains a readme, an SPDX
+licence (`GPL-3.0-or-later`), classifiers and links, which needs
+setuptools 77 to build. `persistence.ModelFormatError` is in
+`persistence.__all__`. The licence header read "FOR a PARTICULAR PURPOSE"
+in every file. The reference no longer lists `CubicConv*` and the kernels'
+`implicit_matmul`, `sparse_covariance_matrix` and `feature_matrix`, which
+nothing uses; they stay importable. CI imports every module and runs the
+files that build every class on Python 3.11, the oldest the package
+runs on: `requires-python` said 3.10, and zarr 3, a dependency since
+0.6.2, has no release for it, so the package never installed there.
+
 ## version 0.12.4
 * **`HierarchicalGaussianIndicator` gives every location a category.**
 Where every draw was negative its rule put the ground in no category: an

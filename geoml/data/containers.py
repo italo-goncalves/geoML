@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -29,7 +29,6 @@ from typing import Any as _Any
 import numpy as _np
 import pandas as _pd
 import pyvista as _pv
-import tensorflow as _tf
 import dask.array as _da
 import zarr as _zarr
 import scipy.cluster.hierarchy as _hierarchy
@@ -38,7 +37,6 @@ import scipy.stats as _sstats
 from sklearn.cluster import KMeans as _KMeans
 
 import geoml.math.geometry as _gmt
-import geoml.math.tf as _tftools
 import geoml._types as _types
 import geoml.storage as _storage
 import geoml.viz.plotly as _py
@@ -896,7 +894,7 @@ class _SpatialData(_TreeNode):
 
         Parameters
         ----------
-        solid : Surface3D
+        solid : Solid3D
             The closed body to test against.
         name : str
             Name of the metadata column to write. An existing column with
@@ -2103,9 +2101,9 @@ class GaussianData(PointData):
     """Points whose locations are uncertain, with a variance per coordinate.
 
     Each location is a Gaussian about its given coordinates -- a sample from
-    an uncertain survey, a composite smeared along its length. A model whose
-    input is a `GaussianInput` carries the variance into the kernel; any
-    other reads the coordinates alone.
+    an uncertain survey, a composite smeared along its length. A model's
+    `BasicInput` carries the variance into the kernel, in training and in
+    prediction (since 1.0; before, only a `GaussianInput` did).
     """
 
     def __init__(self, data, coordinates_mean, coordinates_variance):

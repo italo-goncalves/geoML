@@ -1,1 +1,1 @@
-include sample_data/*
+include geoml/sample_data/*

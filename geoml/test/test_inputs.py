@@ -98,7 +98,7 @@ def _trees():
     root, each a (leaf, n_sim) pair."""
     geoml.set_seed(11)
     root = latent.BasicInput(_points(),
-                             transform=geoml.transform.Isotropic(40))
+                           transform=geoml.transform.Isotropic(40))
     a = latent.BasicGP(root, size=2)
     b = latent.BasicGP(root, size=2)
     yield latent.LinearCombination(a, b)
@@ -134,7 +134,7 @@ def test_every_node_hands_its_bundle_on_unchanged(monkeypatch):
 
 def test_the_old_two_argument_call_still_works():
     geoml.set_seed(11)
-    root = latent.GaussianInput(_points(),
+    root = latent.BasicInput(_points(),
                                 transform=geoml.transform.Isotropic(40))
     gp = latent.BasicGP(root, size=1)
     gp.refresh(1e-6)

@@ -79,7 +79,7 @@ landing on whichever product XLA's autotuner timed fastest. Realizations are *st
 every read widened back to `float64`); `geoml.set_realization_dtype("float64")`
 keeps them wide.
 
-**License:** GPL-3 (dual-licensed; see README). **Version:** 0.12.4.
+**License:** GPL-3 (dual-licensed; see README). **Version:** 1.0.0.
 
 **Layout:** five subpackages (`data`, `latent`, `math`, `stats`, `viz`) plus
 the older `plots`, around modules left flat on purpose: `models`,
@@ -255,11 +255,12 @@ in the catalogue.
   Independent parts of a model can sit on
   independent trees, one leaf each. Chapter 16 builds the first two, one
   leaf per variable.
-- **Depth.** Since 0.9.0 a GP node reading another node's uncertain output
-  averages its kernel over it, the covariance between locations included
-  (the expected kernel, `GPOptions(propagation="joint")`, the default); a
-  model saved before keeps the old rule, which made deep networks
-  overconfident (`propagation="marginal"`). Build a deep network with the
+- **Depth.** A GP node reading another node's uncertain output averages
+  its kernel over it, the covariance between locations included (the
+  expected kernel). The rule before 0.9.0, which made deep networks
+  overconfident, was removed in 1.0: a model saved under it, or under the
+  consensus among experts, is refused, and 0.12 is the last version that
+  opens it. Build a deep network with the
   coordinates concatenated beside the inner GP (`Concatenate(root,
   inner)`). A GP on an uncertain input takes the Gaussian, exponential,
   Matérn or rational quadratic kernel; spherical and cubic are refused
@@ -281,8 +282,10 @@ in the catalogue.
   carries the explained part only, and the model warns. A model
   saved before keeps 0.9.3's realizations, which held only the explained
   part -- a third to three fifths of a deep model's variance. On a
-  `GaussianInput` a `BasicGP` takes the mixture's moments (the variance of
-  the mean over the input included); `UncertainInputGP` is deprecated. A
+  `GaussianData` container (read by `BasicInput` since 1.0, `GaussianInput`
+  deprecated) a `BasicGP` takes the mixture's moments (the variance of
+  the mean over the input included); `UncertainInputGP` and `AdditiveGP`
+  were removed in 1.0 and refuse to be built. A
   location error is still better
   left untold: a noise term absorbs it. That variance costs time and
   memory in proportion to the inducing points; experts do not shorten it,
@@ -333,12 +336,9 @@ in the catalogue.
   above the noise floor (a block the model is merely unsure about is left
   whole, however its mean wobbles across a cut-off) -- predict what the
   split made. A block is predicted as one row through its support, its
-  sub-blocks, so a network that cannot read a support (a model saved under
-  the marginal rule, `UncertainInputGP`, `GradientConstrainedInput`)
-  refuses a block model; a saved deep model or walk reads blocks once its
-  options are switched to `propagation="joint"` and
-  `expert_propagation="independent"` and it is trained a little under
-  them. A categorical prediction on blocks holds each category's
+  sub-blocks, so a network that cannot read a support (one holding a
+  `GradientConstrainedInput`) refuses a block model. A categorical
+  prediction on blocks holds each category's
   `proportion` of each block in every realization (its mean is
   `probability`) and the spread inside the block (`dispersion`), and a
   block is split where a category's contact runs through it. `MeshSet` contours a column for the prediction and every
@@ -355,8 +355,8 @@ The papers and the code name the same things differently.
 |---|---|
 | Inducing points $\mathbf{T}$, $\mathbf{u}$ | the container given to `BasicInput(inducing_points=…)`, read by the GP nodes above it |
 | DGP uncertainty propagation | each node hands on a mean, a variance and its covariance with the inducing points; there is no separate class |
-| Expected kernel | inside the GP nodes, under `GPOptions(propagation="joint")` |
-| Paciorek kernel | the propagation before 0.9.0, kept for older saves as `propagation="marginal"` |
+| Expected kernel | inside the GP nodes; the only propagation since 1.0 |
+| Paciorek kernel | the propagation before 0.9.0, removed in 1.0 |
 | SDE node | `latent.GPWalk` |
 | Local experts | overlapping inducing sets from `data.inducing.experts` |
 | CLR transform | `warping.CenteredLogRatio` |

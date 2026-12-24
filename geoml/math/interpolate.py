@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -22,7 +22,6 @@ __all__ = ['CubicSpline',
            'CubicConv2DFull',
            'CubicConvND']
 
-import geoml.math.tf as _tftools
 
 import tensorflow as _tf
 import numpy as _np
@@ -333,7 +332,6 @@ class CubicConv2DFull(_Interpolator):
         # interval and data position
         h_x = xg[1] - xg[0]
         x_len = _tf.shape(xg, out_type=_tf.int64)[0]
-        x_new_len = _tf.shape(xnew, out_type=_tf.int64)[0]
 
         h_y = yg[1] - yg[0]
         y_len = _tf.shape(yg, out_type=_tf.int64)[0]
@@ -599,186 +597,6 @@ class CubicConv2DFull(_Interpolator):
         cols_final = _tf.reshape(cols_final, [-1, 16])
 
         return self._InterpolationMatrix(w_final, cols_final, x_len * y_len)
-
-
-# class InterpolationMatrix:
-#     def __init__(self, weights, index, full_size):
-#         self.weights = weights
-#         self.index = index
-#         self.full_size = full_size
-#
-#     @_tf.function
-#     def matmul(self, x, power=1.0):
-#         with _tf.name_scope("interpolation_matmul"):
-#             n = _tf.shape(self.weights)[0]
-#             m = _tf.shape(self.weights)[1]
-#             p = _tf.shape(x)[1]
-#
-#             idx = _tf.reshape(self.index, [-1])
-#             x_g = _tf.gather(x, idx)  # [m * n, p]
-#             x_g = _tf.reshape(_tf.transpose(x_g), [p, n, m])
-#
-#             interp = _tf.einsum("nm,pnm->np", self.weights**power, x_g)
-#             return interp
-#
-#     def outer_product(self, other):
-#         with _tf.name_scope("interpolation_outer_product"):
-#             new_size = self.full_size * other.full_size
-#             size_self = _tf.cast(self.full_size, _tf.int64)
-#             compact_size = _tf.shape(self.weights)[1] \
-#                            * _tf.shape(other.weights)[1]
-#
-#             # w_outer = _tf.einsum("ix,iy->iyx", self.weights, other.weights)
-#             w_outer = _tf.einsum("ix,iy->ixy", self.weights, other.weights)
-#             w_outer = _tf.reshape(w_outer, [-1, compact_size])
-#
-#             # idx_outer = size_self * other.index[:, :, None] \
-#             #             + self.index[:, None, :]
-#             idx_outer = size_self * other.index[:, None, :] \
-#                         + self.index[:, :, None]
-#             idx_outer = _tf.reshape(idx_outer, [-1, compact_size])
-#
-#             return InterpolationMatrix(w_outer, idx_outer, new_size)
-#
-#     # @_tf.function
-#     # def matmul_diag(self, diag):
-#     #     with _tf.name_scope("interpolation_matmul_diag"):
-#     #         n = _tf.shape(self.weights)[0]
-#     #         m = _tf.shape(self.weights)[1]
-#     #         p = _tf.shape(diag)[1]
-#     #
-#     #         idx = _tf.reshape(self.index, [-1])
-#     #         x_g = _tf.gather(diag, idx)  # [m * n, p]
-#     #         x_g = _tf.reshape(_tf.transpose(x_g), [p, n, m])
-#     #
-#     #         prod = self.weights[None, :, :]**2 * x_g
-#     #         interp = _tf.transpose(_tf.reduce_sum(prod, axis=-1))
-#     #         return interp
-#
-#
-# def cubic_conv_1d(x, xnew, a=-0.5):
-#     """
-#     Generates a sparse matrix for interpolating from a regular grid to
-#     a new set of positions in one dimension.
-#
-#     Parameters
-#     ----------
-#     x : Tensor
-#         Array of regularly spaced values.
-#     xnew : Tensor
-#         Positions to receive the interpolated values. Its limits must be
-#         confined within the limits of x.
-#     a : double
-#         Derivative of weight function at one unit from the origin.
-#
-#     Returns
-#     -------
-#     w : InterpolationMatrix
-#         The interpolator object.
-#     """
-#     # TODO: throw exceptions in TensorFlow
-#     # if _tf.math.reduce_std(x[1:]-x[:-1]) > 1e-9:
-#     #     raise Exception("array x not equally spaced")
-#     # if (_tf.reduce_min(xnew) < _tf.reduce_min(x)) \
-#     #         | (_tf.reduce_max(xnew) > _tf.reduce_max(x)):
-#     #     raise Exception("xnew out of bounds")
-#
-#     # interval and data position
-#     h = x[1] - x[0]
-#     x_len = _tf.shape(x, out_type=_tf.int64)[0]
-#     x_new_len = _tf.shape(xnew, out_type=_tf.int64)[0]
-#
-#     s = _tf.expand_dims((xnew - _tf.reduce_min(x)) / h, axis=1)
-#     base_cols = _tf.constant([[-1, 0, 1, 2]], dtype=_tf.float64)
-#
-#     # distance and positions
-#     s_relative = s + base_cols
-#     cols = _tf.math.floor(s_relative)
-#     s_relative = _tf.math.abs(s - cols)
-#     cols = _tf.cast(cols, _tf.int64)
-#
-#     # weights
-#     s_0 = s_relative[:, 0]
-#     s_1 = s_relative[:, 1]
-#     s_2 = s_relative[:, 2]
-#     s_3 = s_relative[:, 3]
-#     # w = _tf.stack(
-#     #     [- 0.5*s_0**3 + 2.5*s_0**2 - 4.0*s_0 + 2.0,
-#     #      1.5*s_1**3 - 2.5*s_1**2 + 1.0,
-#     #      1.5*s_2**3 - 2.5*s_2**2 + 1.0,
-#     #      - 0.5*s_3**3 + 2.5*s_3**2 - 4.0*s_3 + 2.0],
-#     #     axis=1
-#     # )
-#     w = _tf.stack(
-#         [a * s_0 ** 3 - 5 * a * s_0 ** 2 + 8 * a * s_0 - 4 * a,
-#          (a + 2) * s_1 ** 3 - (a + 3) * s_1 ** 2 + 1.0,
-#          (a + 2) * s_2 ** 3 - (a + 3) * s_2 ** 2 + 1.0,
-#          a * s_3 ** 3 - 5 * a * s_3 ** 2 + 8 * a * s_3 - 4 * a],
-#         axis=1
-#     )
-#
-#     # borders
-#     left_border = _tf.stack(
-#         [w[:, 1] + 3.0*w[:, 0],
-#          w[:, 2] - 3.0*w[:, 0],
-#          w[:, 3] + 1.0*w[:, 0],
-#          0*w[:, 0]],
-#         axis=1
-#     )
-#     right_border = _tf.stack(
-#         [0 * w[:, 0],
-#          w[:, 0] + 1.0*w[:, 3],
-#          w[:, 1] - 3.0*w[:, 3],
-#          w[:, 2] + 3.0*w[:, 3]],
-#         axis=1
-#     )
-#     last_point = _tf.concat([_tf.zeros([x_new_len, 3], _tf.float64),
-#                              _tf.ones([x_new_len, 1], _tf.float64)], axis=1)
-#
-#     w_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 0], -1), 1), [1, 4]),
-#         left_border, w
-#     )
-#     w_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 3], x_len), 1), [1, 4]),
-#         right_border, w_final
-#     )
-#     w_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 3], x_len + 1), 1), [1, 4]),
-#         last_point, w_final
-#     )
-#
-#     cols_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 0], -1), 1), [1, 4]),
-#         cols + 1, cols
-#     )
-#     cols_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 3], x_len), 1), [1, 4]),
-#         cols - 1, cols_final
-#     )
-#     cols_final = _tf.where(
-#         _tf.tile(_tf.expand_dims(_tf.equal(cols[:, 3], x_len + 1), 1), [1, 4]),
-#         cols - 2, cols_final
-#     )
-#
-#     return InterpolationMatrix(w_final, cols_final, x_len)
-#
-#
-# def cubic_conv_2d(data, grid_x, grid_y, a=-0.5):
-#     mat_x = cubic_conv_1d(grid_x, data[:, 0], a=a)
-#     mat_y = cubic_conv_1d(grid_y, data[:, 1], a=a)
-#
-#     return mat_x.outer_product(mat_y)
-#
-#
-# def cubic_conv_3d(data, grid_x, grid_y, grid_z, a=-0.5):
-#     mat_x = cubic_conv_1d(grid_x, data[:, 0], a=a)
-#     mat_y = cubic_conv_1d(grid_y, data[:, 1], a=a)
-#     mat_z = cubic_conv_1d(grid_z, data[:, 2], a=a)
-#
-#     mat_yz = mat_y.outer_product(mat_z)
-#
-#     return mat_x.outer_product(mat_yz)
 
 
 def _safe_width(width):

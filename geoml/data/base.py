@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -764,11 +764,9 @@ class _TreeNode(object):
         rows = [(str(VariablePath(parts)), _column_detail(attribute, status),
                  None)
                 for parts, attribute in self.own_leaves()]
-        store = getattr(self, "simulations", None)
-        if store is not None:
-            rows.append(("simulations", "%s %s" % (tuple(store.shape),
-                                                   _np.dtype(store.dtype)),
-                         None))
+        rows += [(name, "%s %s" % (tuple(store.shape),
+                                   _np.dtype(store.dtype)), None)
+                 for name, store in self.realization_stores()]
         rows += [(name, child._node_detail(), child)
                  for name, child in self.child_nodes().items()]
         return rows
@@ -1299,8 +1297,8 @@ class _Attribute(object):
     def draw_numeric(self, **kwargs):
         from geoml.data import Section3D, Surface3D
         if self.coordinates.n_dim != 3:
-            raise NotImplemented("method currently available only for"
-                                 "3D coordinates")
+            raise NotImplementedError(
+                "method currently available only for 3D coordinates")
 
         if isinstance(self.coordinates, Section3D):
             values = _np.reshape(self.to_numpy(),
@@ -1331,8 +1329,8 @@ class _Attribute(object):
 
     def draw_categorical(self, colors, **kwargs):
         if self.coordinates.n_dim != 3:
-            raise NotImplemented("method currently available only for"
-                                 "3D coordinates")
+            raise NotImplementedError(
+                "method currently available only for 3D coordinates")
 
         return _py.categorical_points_3d(
             self.coordinates.coordinates,

@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -250,7 +250,7 @@ def test_the_mixture_s_own_gradient_takes_broadcast_inputs(name):
                                    atol=1e-13 * np.abs(b).max())
 
 
-def _network(build, n_experts=1, kernel=None, seed=2, propagation="joint"):
+def _network(build, n_experts=1, kernel=None, seed=2):
     """An input, the nodes `build(root)` makes on it, and a leaf GP on top.
 
     `build` returns the node the leaf reads, the GP nodes on the input
@@ -270,10 +270,7 @@ def _network(build, n_experts=1, kernel=None, seed=2, propagation="joint"):
     leaf = geoml.latent.BasicGP(below, size=1, kernel=kernel)
     model = geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(), leaf,
-        options=geoml.models.GPOptions(
-            verbose=False, propagation=propagation,
-            expert_propagation="independent" if propagation == "joint"
-            else "consensus"))
+        options=geoml.models.GPOptions(verbose=False))
     for gp in hidden:
         for i in range(root.n_experts):
             gp.parameters["alpha_white_%d" % i].set_value(
@@ -454,12 +451,6 @@ def test_three_layers_chain_the_posteriors(n_experts, monkeypatch):
                                        atol=2e-6)
 
 
-def test_the_marginal_rule_is_far_off_on_the_same_network():
-    # the same check under the rule before 0.9.0 -- what the gate is for
-    args = _network(_two_layers, propagation="marginal")
-    assert _leaf_against_draws(*args, draws=40_000) > 0.05
-
-
 def test_a_wide_input_returns_to_the_constant_a_kernel_tends_to():
     # a very uncertain input makes two locations unrelated: the Matern
     # family falls to zero, the rational quadratic to its constant part
@@ -473,7 +464,7 @@ def test_a_wide_input_returns_to_the_constant_a_kernel_tends_to():
 # --------------------------------------------------------------------------- #
 # the model
 # --------------------------------------------------------------------------- #
-def _walker_model(depth, propagation, kernel=None, n_experts=2, seed=4):
+def _walker_model(depth, kernel=None, n_experts=2, seed=4):
     geoml.set_seed(seed)
     point, _ = geoml.datasets.walker()
     ip = geoml.data.inducing.experts(
@@ -485,9 +476,8 @@ def _walker_model(depth, propagation, kernel=None, n_experts=2, seed=4):
         node = geoml.latent.Concatenate(geoml.latent.BasicGP(node, size=1),
                                         root)
     leaf = geoml.latent.BasicGP(node, size=1, kernel=kernel)
-    options = geoml.models.GPOptions(
-        verbose=False, propagation=propagation,
-        expert_propagation="independent", expert_weights="variance")
+    options = geoml.models.GPOptions(verbose=False,
+                                     expert_weights="variance")
     return geoml.models.VGPNetwork(point, "V", geoml.likelihood.Gaussian(),
                                    leaf, options=options)
 
@@ -504,28 +494,8 @@ def _predicted(model, n_sim=3):
             np.asarray(v.simulations))
 
 
-def test_a_single_layer_model_is_the_same_under_both_rules():
-    # an input is certain, so the expected kernel is the kernel itself
-    out = {}
-    for rule in ("joint", "marginal"):
-        model = _walker_model(1, rule)
-        model.train_full(5)
-        out[rule] = (np.array(model.training_log),) + _predicted(model)
-    for a, b in zip(out["joint"], out["marginal"]):
-        assert np.array_equal(a, b)
-
-
-def test_a_deep_model_differs_between_the_rules():
-    out = {}
-    for rule in ("joint", "marginal"):
-        model = _walker_model(2, rule)
-        model.train_full(5)
-        out[rule] = _predicted(model)[0]
-    assert not np.allclose(out["joint"], out["marginal"])
-
-
 def test_a_deep_model_is_batch_invariant_and_finite():
-    model = _walker_model(3, "joint")
+    model = _walker_model(3)
     model.train_full(5)
     whole = _predicted(model)
     model.options.prediction_batch_size = 17
@@ -535,30 +505,30 @@ def test_a_deep_model_is_batch_invariant_and_finite():
         np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-11)
 
 
-def test_the_options_refuse_the_consensus():
-    with pytest.raises(ValueError, match="independent"):
-        geoml.models.GPOptions(propagation="joint",
-                               expert_propagation="consensus")
-    model = _walker_model(2, "joint")
-    model.options.expert_propagation = "consensus"
-    with pytest.raises(ValueError, match="independent"):
-        model.train_full(1)
-
-
 @pytest.mark.parametrize("kernel", [geoml.kernels.Spherical,
-                                    geoml.kernels.Cubic])
-def test_a_kernel_that_is_no_mixture_is_refused_on_an_uncertain_input(kernel):
-    with pytest.raises(ValueError, match="scale mixture"):
-        _walker_model(2, "joint", kernel=kernel())
-    # on the input itself it is the kernel it always was
-    _walker_model(1, "joint", kernel=kernel())
-    # and under the marginal rule nothing is refused
-    _walker_model(2, "marginal", kernel=kernel())
+                                    geoml.kernels.Cubic,
+                                    geoml.kernels.Constant,
+                                    geoml.kernels.Cosine])
+def test_a_kernel_that_is_no_mixture_is_refused_by_a_gp_node(kernel):
+    with pytest.raises(ValueError, match="a GP node takes"):
+        _walker_model(1, kernel=kernel())
 
 
-def test_cosine_is_refused_in_a_network():
-    with pytest.raises(ValueError, match="Cosine"):
-        _walker_model(1, "joint", kernel=geoml.kernels.Cosine())
+def test_a_refused_node_does_not_stay_on_its_parent():
+    """The next node on that parent would be numbered after it, and a
+    reload, which never builds the refused one, would name it otherwise --
+    realizations are keyed by the name."""
+    point, _ = geoml.datasets.walker()
+    root = geoml.latent.BasicInput(
+        geoml.data.inducing.from_kmeans(point, 20, seed=0))
+    with pytest.raises(ValueError, match="a GP node takes"):
+        geoml.latent.BasicGP(root, kernel=geoml.kernels.Spherical())
+    assert not root.children
+    first = geoml.latent.BasicGP(root)
+    fresh = geoml.latent.BasicGP(geoml.latent.BasicInput(
+        geoml.data.inducing.from_kmeans(point, 20, seed=0)))
+    assert first.name.rsplit("_", 1)[0] == fresh.name.rsplit("_", 1)[0]
+    assert root.children == [first]
 
 
 def test_nodes_without_an_expected_kernel_are_refused():
@@ -574,21 +544,12 @@ def test_nodes_without_an_expected_kernel_are_refused():
     with pytest.raises(ValueError, match="RadialTrend"):
         build(lambda r: geoml.latent.BasicGP(geoml.latent.RadialTrend(
             geoml.latent.BasicGP(r, size=2), size=1)))
-    with pytest.raises(ValueError, match="UncertainInputGP"):
-        build(lambda r: geoml.latent.BasicGP(
-            geoml.latent.UncertainInputGP(r, size=1)))
-    # a walk reads its field at uncertain positions
-    with pytest.raises(ValueError, match="GPWalk"):
-        build(lambda r: geoml.latent.BasicGP(geoml.latent.GPWalk(
-            geoml.latent.BasicGP(r, size=2, kernel=geoml.kernels.Cubic()))))
-    # on a certain input, read by nothing, they are what they were
-    build(lambda r: geoml.latent.UncertainInputGP(r, size=1))
+    # on a certain input it is what it was
     build(lambda r: geoml.latent.BasicGP(geoml.latent.RadialTrend(r)))
 
 
-def test_the_rule_is_saved_and_an_older_save_keeps_the_marginal_one(tmp_path):
-    import zarr
-    model = _walker_model(2, "joint")
+def test_a_saved_deep_model_predicts_as_it_did(tmp_path):
+    model = _walker_model(2)
     model.train_full(3)
     before = _predicted(model)
     path = str(tmp_path / "joint.zarr")
@@ -596,31 +557,6 @@ def test_the_rule_is_saved_and_an_older_save_keeps_the_marginal_one(tmp_path):
     loaded = geoml.models.VGPNetwork.open(path)
     assert loaded.options.propagation == "joint"
     for a, b in zip(before, _predicted(loaded)):
-        np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-14)
-
-    # a save from before 0.9.0 names neither option: it opens under the
-    # rules it was trained with, and predicts as that model does
-    group = zarr.open_group(path, mode="r+")
-    meta = dict(group.attrs["geoml_model"])
-
-    def strip(node):
-        if isinstance(node, dict):
-            if node.get("$") == "options":
-                node["values"].pop("propagation", None)
-                node["values"]["expert_propagation"] = "consensus"
-            for value in node.values():
-                strip(value)
-        elif isinstance(node, list):
-            for value in node:
-                strip(value)
-
-    strip(meta)
-    group.attrs["geoml_model"] = meta
-    old = geoml.models.VGPNetwork.open(path)
-    assert old.options.propagation == "marginal"
-    model.options.propagation = "marginal"
-    model.options.expert_propagation = "consensus"
-    for a, b in zip(_predicted(model), _predicted(old)):
         np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-14)
 
 
@@ -1225,7 +1161,7 @@ def test_recomputing_the_walk_s_steps_trains_as_keeping_them(trainer,
     np.testing.assert_allclose(ranges, kept_ranges, rtol=1e-9)
 
 
-def _walk_network(propagation, reach=None):
+def _walk_network(reach=None):
     geoml.set_seed(3)
     x = np.random.default_rng(3).uniform(0, 100, [60, 2])
     data = geoml.data.PointData.from_array(x, ["X", "Y"])
@@ -1238,31 +1174,27 @@ def _walk_network(propagation, reach=None):
     leaf = geoml.latent.BasicGP(walk, size=1, isotropic=True)
     model = geoml.models.VGPNetwork(
         data, "v", geoml.likelihood.Gaussian(), leaf,
-        options=geoml.models.GPOptions(
-            verbose=False, propagation=propagation,
-            expert_propagation="independent" if propagation == "joint"
-            else "consensus"))
+        options=geoml.models.GPOptions(verbose=False))
     return model, walk, leaf
 
 
 def test_the_walk_adds_no_kl_under_the_expected_kernel():
-    for propagation, nothing in (("joint", True), ("marginal", False)):
-        model, walk, _ = _walk_network(propagation)
-        walk.parameters["amp"].set_value(5.0)
-        with model._propagation():
-            model._refresh(model.options.jitter)
-            kl = float(walk.kl_divergence())
-        assert (kl == 0.0) == nothing, (propagation, kl)
+    model, walk, _ = _walk_network()
+    walk.parameters["amp"].set_value(5.0)
+    with model._propagation():
+        model._refresh(model.options.jitter)
+        kl = float(walk.kl_divergence())
+    assert kl == 0.0
 
 
 def test_a_reach_holds_the_field_s_strength(tmp_path):
     # left out, the amplitude trains from 1; given, it is reach / (step *
     # n_steps) and stays there through training and a save
-    model, walk, _ = _walk_network("joint")
+    model, walk, _ = _walk_network()
     model.train_full(3)
     assert float(walk.parameters["amp"].get_value()) != 1.0
 
-    model, walk, _ = _walk_network("joint", reach=0.5)
+    model, walk, _ = _walk_network(reach=0.5)
     model.train_full(3)
     assert float(walk.parameters["amp"].get_value()) == pytest.approx(5.0)
     assert np.all(np.isfinite(model.training_log))
@@ -1305,16 +1237,20 @@ def test_every_batch_runs_under_the_model_s_rule():
     # the batches of a prediction, of the measurement samples, of the PIT
     # check and of the responsibilities read the state the refresh made
     # under the model's rule, and must propagate under it too
-    model = _walker_model(2, "joint")
+    model = _walker_model(2)
+    # not what the module holds on its own, so that a batch run outside the
+    # model's setting shows
+    model.options.full_variance = False
     seen = []
 
     def call(x, x_var, n_splits):
-        seen.append((_net._JOINT_PROPAGATION, _net._EXPERT_PROPAGATION))
+        seen.append(_net._current())
         return None
 
     for _ in model._over_batches(_grid(), call):
         pass
-    assert seen and all(rule == (True, "independent") for rule in seen)
+    assert seen and all(value == model._setting() for value in seen)
+    assert _net._current() != model._setting()
     samples = model.predict_measurements(_grid(), n_sim=2)
     assert np.all(np.isfinite(samples["V"]))
 
@@ -1323,8 +1259,7 @@ def test_every_batch_runs_under_the_model_s_rule():
 # the second moment
 # --------------------------------------------------------------------------- #
 NODES = {"basic": geoml.latent.BasicGP,
-         "multi": geoml.latent.MultiStructureGP,
-         "additive": geoml.latent.AdditiveGP}
+         "multi": geoml.latent.MultiStructureGP}
 
 
 def _uncertain_data(x, var=None):
@@ -1348,7 +1283,7 @@ def _uncertain_model(kernel=None, node="basic", n_experts=1, seed=5,
         data, 30 if n_experts == 1 else 20 * n_experts, seed=0)
     if n_experts > 1:
         ip = geoml.data.inducing.experts(ip, n_experts, seed=0)
-    root = geoml.latent.GaussianInput(ip, geoml.transform.Isotropic(40))
+    root = geoml.latent.BasicInput(ip, geoml.transform.Isotropic(40))
     leaf = NODES[node](root, size=2, kernel=kernel)
     model = geoml.models.VGPNetwork(
         data, {"v": likelihood(), "w": likelihood()}, latent_network=leaf,

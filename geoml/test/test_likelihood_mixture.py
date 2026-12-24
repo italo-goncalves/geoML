@@ -238,15 +238,11 @@ def test_a_measurement_has_the_variables_columns_not_the_latent_ones(by_expert):
 
 def test_the_ceiling_counts_the_variables_columns():
     model, target = _three_columns()
-    limit = geoml.models.MEASUREMENT_LIMIT
-    try:
-        geoml.models.MEASUREMENT_LIMIT = 40 * 3 * 20 * 8
+    model.options.measurement_limit = 40 * 3 * 20 * 8
+    model.predict_measurements(target, n_sim=5, n_nodes=4)
+    model.options.measurement_limit -= 1
+    with pytest.raises(MemoryError):
         model.predict_measurements(target, n_sim=5, n_nodes=4)
-        geoml.models.MEASUREMENT_LIMIT -= 1
-        with pytest.raises(MemoryError):
-            model.predict_measurements(target, n_sim=5, n_nodes=4)
-    finally:
-        geoml.models.MEASUREMENT_LIMIT = limit
 
 
 def test_a_single_column_is_not_copied_across_the_latent_ones():

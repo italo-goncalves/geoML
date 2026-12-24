@@ -8,13 +8,12 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from scipy.linalg import helmert as _helmert
 from scipy.special import ndtr as _scipy_ndtr, ndtri as _scipy_ndtri
 import copy as _copy
 import warnings as _warnings
@@ -26,7 +25,6 @@ import geoml.stats.random as _rnd
 import geoml.warping as _warp
 import geoml.parameter as _gpr
 import geoml.math.tf as _tftools
-import geoml.math.interpolate as _gint
 import geoml.stats.probability as _gmp
 import geoml.stats.censored as _censored
 import geoml.stats.completion as _completion
@@ -3476,73 +3474,6 @@ class HierarchicalGaussianIndicator(CategoricalGaussianIndicator):
         y = 2 * y - 1
         mu = self._shifted(mu)
 
-        n_data = _tf.shape(mu)[0]
-
-        # sequential logic
-        # ones = _tf.ones_like(y[:, 0])
-        # zeros = _tf.zeros_like(y[:, 0])
-        # keep_vals = [_tf.where(_tf.greater(y[:, 0], 0.0), ones, zeros)]
-        # contacts = _tf.where(_tf.equal(y[:, 0], 0.0), ones, zeros)
-        # for i in range(1, self.size):
-        #     # positives for class i
-        #     k = _tf.where(_tf.greater(y[:, i], 0.0), ones, zeros)
-        #
-        #     # negatives up to class i-1
-        #     k = _tf.where(_tf.logical_or(
-        #         _tf.equal(k, 1.0), _tf.equal(keep_vals[i - 1], 1.0)),
-        #         ones, zeros
-        #     )
-        #
-        #     # contacts up to class i-1
-        #     contacts = _tf.where(
-        #         _tf.logical_or(
-        #             _tf.equal(contacts, 1.0),
-        #             _tf.equal(y[:, i], 0.0)
-        #         ),
-        #         ones, zeros
-        #     )
-        #     k = _tf.where(_tf.logical_or(
-        #         _tf.equal(k, 1.0), _tf.equal(contacts, 1.0)),
-        #         ones, zeros
-        #     )
-        #     keep_vals.append(k)
-        # keep_vals = _tf.stack(keep_vals, axis=1)
-
-        # mu = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64),
-        #     mu
-        # ], axis=1)
-        # var = _tf.concat([
-        #     _tf.ones([n_data, 1], _tf.float64) * 1e-6,
-        #     var
-        # ], axis=1)
-
-        # dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
-        # prob_pos = dist.survival_function(self.tol)
-
-        # # interference over previous classes
-        # mu_int = [mu[:, 0, None]]
-        # var_int = [var[:, 0, None]]
-        # for i in range(1, self.size):
-        #     dist_int = _tfd.Normal(
-        #         _tf.concat(mu_int, axis=1),
-        #         _tf.sqrt(_tf.concat(var_int, axis=1) + 1e-6))
-        #     prob_pos_int = dist_int.survival_function(self.tol)
-        #     for j in range(i):
-        #         w = 1.0 - 2*prob_pos[:, i, None]*prob_pos_int[:, j, None]
-        #         mu_int[j] = mu_int[j] * w
-        #         var_int[j] = var_int[j] * w**2
-        #     mu_int.append(mu[:, i, None])
-        #     var_int.append(var[:, i, None])
-        # mu_int = _tf.concat(mu_int, axis=1)
-        # var_int = _tf.concat(var_int, axis=1)
-        #
-        # dist = _tfd.Normal(mu_int, _tf.sqrt(var_int + 1e-6))
-        # prob_neg = dist.log_cdf(- self.tol)
-        # prob_zero = _tf.math.log(
-        #     dist.cdf(self.tol) - dist.cdf(- self.tol) + 1e-6)
-        # prob_pos = dist.log_survival_function(self.tol)
-
         dist = _tfd.Normal(mu, _tf.sqrt(var + 1e-6))
         prob_neg = dist.cdf(- self.tol)
         prob_pos = dist.survival_function(self.tol)
@@ -4119,7 +4050,6 @@ class CategoryMapIndicator(_CategoricalLikelihood):
         groups' graph and repair, which groups repeat which, and the fixed
         Sobol points its probabilities and shares average over."""
         import json as _json
-        import geoml.data.contacts as _contacts
 
         n = len(branch["groups"])
         adjacency = _np.zeros((n, n), dtype=bool)

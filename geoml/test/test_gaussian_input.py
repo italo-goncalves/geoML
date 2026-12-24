@@ -1,24 +1,31 @@
-"""`latent.GaussianInput`: an input variance that reaches the network.
+"""An input variance that reaches the network: `latent.BasicInput` on a
+`GaussianData` container.
 
-`BasicInput` hands the network the coordinates alone -- deterministic by
-design -- and the variance a `GaussianData` container carries was reaching
-the root only to be zeroed there. `GaussianInput` maps it through the
-transform (exactly when the transform is affine, to first order otherwise)
-and the expected kernel the GP nodes already carry integrates over it.
+Until 1.0 `BasicInput` handed the network the coordinates alone and a
+separate node, `GaussianInput`, read the variance a `GaussianData` carries.
+`BasicInput` reads it now -- mapped through the transform (exactly when the
+transform is affine, to first order otherwise), the expected kernel the GP
+nodes carry integrating over it -- and `GaussianInput` is that node under a
+deprecated name.
 
 What is pinned here: the affine declarations against a numerical Jacobian;
-the node with no variance being `BasicInput` to the last bit; the mapping
-through the affine family by hand and through a nonlinear transform against
-Monte Carlo; the fault transforms surviving forward-mode differentiation
-through their Newton steps; the prediction returning to the prior as the
-input variance grows; training and prediction on a `GaussianData`,
-batch-invariant; the
-high-dimensional missing-entry use it is built for; save/load; the diagram.
+a container with no variance keeping the certain path, the deprecated class
+included, to the last bit; the mapping through the affine family by hand
+and through a nonlinear transform against Monte Carlo; the fault transforms
+surviving forward-mode differentiation through their Newton steps; the
+prediction returning to the prior as the input variance grows; training and
+prediction on a `GaussianData`, batch-invariant; the high-dimensional
+missing-entry use it is built for; a network that takes no uncertain input
+refusing such a container at prediction; save/load, a save naming the
+deprecated class included; the diagram.
 """
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 import tensorflow as tf
+import zarr
 
 import geoml
 import geoml.persistence as persistence
@@ -106,13 +113,18 @@ def test_the_faults_are_declared_nonlinear():
 # --------------------------------------------------------------------------- #
 # the node
 # --------------------------------------------------------------------------- #
-def test_no_variance_is_basic_input_to_the_last_bit():
+def test_the_deprecated_node_warns_and_is_basic_input_to_the_last_bit():
     point, inducing, _ = _training_data()
     query = geoml.data.PointData.from_array(_points(20, 2, seed=5), ["c0", "c1"])
 
     results = []
     for node in (geoml.latent.BasicInput, geoml.latent.GaussianInput):
-        model = _model(point, node(inducing, transform=tr.Isotropic(40.0)))
+        if node is geoml.latent.GaussianInput:
+            with pytest.warns(FutureWarning, match="BasicInput"):
+                root = node(inducing, transform=tr.Isotropic(40.0))
+        else:
+            root = node(inducing, transform=tr.Isotropic(40.0))
+        model = _model(point, root)
         model.predict(query, n_sim=4)
         results.append((
             np.asarray(query.values("v/prediction"), dtype=float),
@@ -120,7 +132,41 @@ def test_no_variance_is_basic_input_to_the_last_bit():
             np.asarray(query.get("v").get_simulations(), dtype=float),
             float(model.training_log[-1])))
     for a, b in zip(results[0], results[1]):
-        assert np.allclose(a, b, rtol=0.0, atol=1e-12)
+        assert np.array_equal(a, b)
+
+
+def test_a_container_without_a_variance_is_handed_none():
+    """Zeros would send every model down the uncertain path, at 10 to 20
+    times its cost."""
+    point, inducing, labels = _training_data()
+    model = _model(point, geoml.latent.BasicInput(
+        inducing, transform=tr.Isotropic(40.0)), max_iter=0)
+    assert model._location_variance(point) is None
+    coords = np.asarray(point.coordinates, dtype=float)
+    gauss = geoml.data.GaussianData.from_array(
+        coords, np.full_like(coords, 4.0), labels)
+    assert model._location_variance(gauss, np.arange(5)).shape == (5, 2)
+
+
+def test_a_network_that_takes_no_uncertain_input_refuses_one_at_prediction():
+    point, inducing, labels = _training_data()
+    geoml.set_seed(1)
+    root = geoml.latent.BasicInput(inducing, transform=tr.Isotropic(40.0))
+    leaf = geoml.latent.BasicGP(geoml.latent.RadialTrend(root), size=1)
+    model = geoml.models.VGPNetwork(
+        point, "v", geoml.likelihood.Gaussian(), leaf,
+        options=geoml.models.GPOptions(verbose=False))
+    coords = _points(10, 2, seed=6)
+    model.predict(geoml.data.PointData.from_array(coords, labels), n_sim=2)
+    target = geoml.data.GaussianData.from_array(
+        coords, np.full_like(coords, 9.0), labels)
+    with pytest.raises(ValueError, match="certain input"):
+        model.predict(target, n_sim=2)
+    # refused before anything was written into the target
+    assert "v" not in target.variables
+    with pytest.raises(ValueError, match="certain input"):
+        model.predict_node(leaf, target, n_sim=2)
+    assert not target.variables
 
 
 def test_variance_maps_exactly_through_the_affine_family():
@@ -130,7 +176,7 @@ def test_variance_maps_exactly_through_the_affine_family():
     x = tf.constant(_points(5, 2, seed=8), tf.float64)
     var = tf.constant(_points(5, 2, seed=9, low=1.0, high=9.0), tf.float64)
 
-    root = geoml.latent.GaussianInput(inducing, transform=tr.Isotropic(40.0))
+    root = geoml.latent.BasicInput(inducing, transform=tr.Isotropic(40.0))
     root.refresh()
     _, var_tr = root.propagate(x, var)
     # `set_limits` may have moved the range off the argument at construction
@@ -138,7 +184,7 @@ def test_variance_maps_exactly_through_the_affine_family():
     assert np.allclose(var_tr.numpy(), var.numpy() / r ** 2, atol=1e-12)
 
     ellipsoid = tr.Anisotropy2D(maxrange=40.0, minrange_fct=0.5, azimuth=30.0)
-    root = geoml.latent.GaussianInput(inducing, transform=ellipsoid)
+    root = geoml.latent.BasicInput(inducing, transform=ellipsoid)
     root.refresh()
     _, var_tr = root.propagate(x, var)
     matrix = ellipsoid._anis_inv.numpy()
@@ -152,7 +198,7 @@ def test_variance_maps_exactly_through_the_affine_family():
 def test_first_order_through_a_nonlinear_transform_against_monte_carlo():
     _, inducing, _ = _training_data()
     transform = tr.ChainedTransform(tr.Isotropic(40.0), tr.Periodic())
-    root = geoml.latent.GaussianInput(inducing, transform=transform)
+    root = geoml.latent.BasicInput(inducing, transform=transform)
     root.refresh()
     x = _points(5, 2, seed=8)
     var = np.full_like(x, 1.0)
@@ -177,7 +223,7 @@ def test_forward_mode_survives_a_fault_transform():
     fault = tr.FaultDisplacement(points, normals, throw=20.0, reach=1000.0,
                                  width=0.5)
     inducing = geoml.data.PointData.from_array(_points(6, 3, seed=1))
-    root = geoml.latent.GaussianInput(inducing, transform=fault)
+    root = geoml.latent.BasicInput(inducing, transform=fault)
     root.refresh()
     x = _points(8, 3, seed=2, low=10.0, high=90.0)
     x[:, 0] = np.where(x[:, 0] < 50.0, 20.0, 80.0)      # 30 away from it
@@ -201,7 +247,7 @@ def test_a_wide_input_variance_returns_the_prediction_to_the_prior(
     correction would; see the board) -- so what is pinned is the wide
     limit and the direction from zero to a hundred ranges of doubt."""
     point, inducing, labels = _training_data()
-    model = _model(point, geoml.latent.GaussianInput(
+    model = _model(point, geoml.latent.BasicInput(
         inducing, transform=tr.Isotropic(40.0)))
     coords = np.asarray(point.coordinates, dtype=float)
     r = float(np.asarray(model.latent_network.root.transform
@@ -230,7 +276,7 @@ def test_training_and_prediction_on_gaussian_data_are_batch_invariant():
         coords, rng.uniform(1.0, 50.0, coords.shape), labels)
     gauss.add_continuous_variable("v", np.asarray(point.values("v/measurements")))
 
-    model = _model(gauss, geoml.latent.GaussianInput(
+    model = _model(gauss, geoml.latent.BasicInput(
         inducing, transform=tr.Isotropic(40.0)))
     assert np.isfinite(model.training_log).all()
     model.train_svi(epochs=1)
@@ -264,7 +310,7 @@ def test_high_dimensional_inputs_with_missing_entries():
     train.add_continuous_variable("v", y[:60])
     inducing = geoml.data.PointData.from_array(filled[:12], labels)
     transform = tr.AnisotropyARD(n_dim)
-    model = _model(train, geoml.latent.GaussianInput(inducing, transform=transform))
+    model = _model(train, geoml.latent.BasicInput(inducing, transform=transform))
     # twelve dimensions put every point far from every other: a range wide
     # enough for the inducing points to be seen at all
     transform.parameters["ranges"].set_value(np.full(n_dim, 150.0))
@@ -283,9 +329,11 @@ def test_high_dimensional_inputs_with_missing_entries():
     assert not np.allclose(p_unc[holes], p_cer[holes], atol=1e-6)
 
 
-def test_save_and_load(tmp_path):
+@pytest.mark.parametrize("node", ["BasicInput", "GaussianInput"])
+@pytest.mark.filterwarnings("ignore:GaussianInput is deprecated")
+def test_save_and_load(tmp_path, node):
     point, inducing, labels = _training_data()
-    model = _model(point, geoml.latent.GaussianInput(
+    model = _model(point, getattr(geoml.latent, node)(
         inducing, transform=tr.Anisotropy2D(maxrange=40.0, minrange_fct=0.5)))
     coords = _points(10, 2, seed=6)
     query = geoml.data.GaussianData.from_array(
@@ -295,13 +343,74 @@ def test_save_and_load(tmp_path):
 
     persistence.save_model(model, tmp_path / "model")
     restored = persistence.load_model(tmp_path / "model")
-    assert isinstance(restored.latent_network.root, geoml.latent.GaussianInput)
+    assert type(restored.latent_network.root).__name__ == node
     restored.predict(query, n_sim=3)
     assert np.allclose(before, np.asarray(query.values("v/prediction")))
 
 
+def _uncertain_training_data():
+    point, inducing, labels = _training_data()
+    gauss = geoml.data.GaussianData.from_array(
+        np.asarray(point.coordinates, dtype=float), np.full((40, 2), 9.0),
+        labels)
+    gauss.add_continuous_variable(
+        "v", np.asarray(point.values("v/measurements")))
+    return gauss, inducing, labels
+
+
+@pytest.mark.parametrize("node", ["BasicInput", "GaussianInput"])
+@pytest.mark.filterwarnings("ignore:GaussianInput is deprecated")
+def test_a_save_from_before_1_0_over_gaussian_data_warns(tmp_path, node):
+    """Only a `BasicInput` ignored the variance, and only a save that
+    records no version was made when it did."""
+    gauss, inducing, _ = _uncertain_training_data()
+    path = tmp_path / "model"
+    persistence.save_model(_model(
+        gauss, getattr(geoml.latent, node)(inducing), max_iter=0), path)
+
+    def warned():
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            persistence.load_model(path)
+        return any("saved before geoML 1.0" in str(w.message) for w in caught)
+
+    assert not warned()
+    group = zarr.open_group(path, mode="r+")
+    meta = dict(group.attrs["geoml_model"])
+    del meta["geoml_version"]
+    group.attrs["geoml_model"] = meta
+    assert warned() == (node == "BasicInput")
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0])
+def test_a_variance_that_is_no_variance_is_refused(bad):
+    gauss, inducing, labels = _uncertain_training_data()
+    variance = np.full((40, 2), 9.0)
+    variance[7, 1] = bad
+    broken = geoml.data.GaussianData.from_array(
+        np.asarray(gauss.coordinates, dtype=float), variance, labels)
+    broken.add_continuous_variable(
+        "v", np.asarray(gauss.values("v/measurements")))
+
+    model = _model(broken, geoml.latent.BasicInput(inducing), max_iter=0)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.train_full(max_iter=1)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.train_svi(epochs=1)
+
+    model = _model(gauss, geoml.latent.BasicInput(inducing), max_iter=1)
+    target = geoml.data.GaussianData.from_array(
+        np.asarray(gauss.coordinates, dtype=float), variance, labels)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.predict(target, n_sim=2)
+    with pytest.raises(ValueError, match=r"rows 7\)"):
+        model.predict_node(model.latent_network, target)
+    assert not target.variables                 # refused before writing
+    model.predict(target, n_sim=2, where=np.arange(40) != 7)
+
+
 def test_the_diagram_names_the_node():
     point, inducing, _ = _training_data()
-    model = _model(point, geoml.latent.GaussianInput(
+    model = _model(point, geoml.latent.BasicInput(
         inducing, transform=tr.Isotropic(40.0)), max_iter=0)
-    assert "GaussianInput" in model.to_dot()
+    assert "BasicInput" in model.to_dot()

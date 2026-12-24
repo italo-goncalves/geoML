@@ -2356,6 +2356,83 @@ conditioned on those already chosen.
 - It gives the classification item a consumer: classifying and planning
   read the same aggregate.
 
+**M — Bootstrapped swath, histogram and variogram: band against band**
+(requested 2026-12-23, the histogram and variogram added the same day;
+nothing built). Three figures lay a model against a summary of the data --
+the slab means, the distribution, the experimental variogram -- and draw
+the data's side as one line, as if it were the truth. The model has a band,
+one curve per realization; the data's sensitivity to which samples were
+taken is not measured. Resampling the data with replacement and taking the
+summary again gives the data a band too, and the comparison becomes band
+against band.
+- **The claim to test** (the author's): that a model must honour the data's
+  histogram and variogram is false as usually put, because those summaries
+  are themselves uncertain, and the resampling would show by how much.
+  `leuangthong2004minimum` asks every realization to honour both "within
+  'acceptable' statistical fluctuations", allows the fluctuation on the
+  model's side only, and says little work has been done on how much is
+  acceptable. `emery2005histogram` notes that a sample variogram strays
+  further from its model as the distance grows. What would count against
+  the claim: data bands narrow enough, at the short lags for instance, that
+  a model outside them is still wrong.
+- **What is resampled decides the width.** Samples down one hole are
+  correlated, so drawing them one by one treats them as independent and
+  gives a band too narrow. Proposed: draw whole holes (the `HOLEID` metadata
+  every drillhole conversion carries; within the slab, for a swath), and
+  single samples only where the data have no holes. Holes close together
+  stay correlated, which this does not mend.
+- **Spread, not bias.** Resampling clustered data gives clustered data, so
+  the band says nothing about preferential sampling; `prepare.variogram`
+  records the raw Walker curve at 1.4 times the true sill. Every replicate
+  keeps the declustering weights and is normalized by its own sum. The
+  `histogram` figure is not declustered today, and has to be first.
+- **Too few to say.** A slab or a lag bin fed by one hole resamples to
+  itself and would show a band of zero width, the most confident on the
+  figure where the data say least. It gets no band, and the figure marks it.
+- **The variogram.** A hole drawn twice lies at zero distance from itself,
+  and those pairs would pull the short lags down. Counts instead of copies:
+  the pairs stay those of the data, and a pair is weighted by the product
+  of its two holes' counts, or by the count once where both ends are in one
+  hole (the product there would count pairs down a hole about twice as much
+  as pairs across). Even so the band is of the sampling of this ground, and
+  the holes share one ground: it may be too narrow at long lags, where the
+  published route resamples through a fitted variogram model instead.
+- **The histogram** has no model on it today. Its model side is one
+  distribution per realization over `where`, as a swath takes it, on the
+  data's own support and with the measurement noise in it: blocks and
+  noise-free ground are both narrower than assays for reasons that are not
+  an error. A band on cumulative curves may read better than one on bars.
+- **Two different bands.** The data's is how far a summary moves with which
+  samples were taken; the model's is what it does not know about the ground,
+  and it was conditioned on the same data, so the two are not independent
+  and out-of-fold predictions are the fairer ones. Overlap is not a test,
+  and a wide data band acquits no model: it says this figure cannot judge
+  it. The captions must say so.
+- **The family.** `swath`, `categorical_swath` (an interval per category
+  share, which stacked bars have no obvious place for), `proportions` (the
+  same with no slabs), `histogram` and `variogram`, in both backends, on one
+  resampling helper.
+- **To settle.** On by default or asked for; the number of replicates; and
+  the seed, since a figure drawn twice should not change and should not move
+  the package generator either.
+- **Gate.** Walker's exhaustive field, sampled many times: how often each
+  band covers the field's own slab means, distribution and variogram, by
+  holes against by samples (on synthetic drilling, Walker having no holes),
+  and from how many holes it can be trusted. Then the claim itself: put the
+  exhaustive field through the usual check as if it were a model, against
+  one sample's histogram and variogram drawn as lines, and count how often
+  the truth would be turned down.
+- **Prior art** (found in a web search 2026-12-23, summaries only, to be
+  read before building): Olea and Pardo-Igúzquiza (Math. Geosci. 2011), a
+  generalized bootstrap for the semivariogram, percentile intervals, wider
+  than earlier ones; Clark and Allingham (Math. Geosci. 2011), blocks
+  resampled after decorrelating through a fitted model; Dyck and Sauzet
+  (arXiv 2202.05752, abstract read), who find the generalized bootstrap's
+  standard errors for model parameters badly biased unless filtered.
+- "Already here under another name" maps the *spatial bootstrap* to the
+  ensemble, and that stands for the ground's uncertainty: this item asks
+  about the data's summaries, with no model in them.
+
 ### Cross-validation and scores
 
 **S–M — `noise_variance` off an eight-node quadrature for an exponential-
@@ -2816,10 +2893,28 @@ model loaded and saved over its own store.
 
 ## 5. Housekeeping, docs and release
 
-**S — Deprecate `GaussianInput` at 1.0** (from `docs/support.md`, D7).
-Once `BasicInput` reads the location uncertainty, `GaussianInput` is an
-empty subclass kept so saves recording it open. Warn on construction at
-1.0; the path stays importable forever, as every recorded class's does.
+**Done — 1.0.0. S — Deprecate `GaussianInput`** (from `docs/support.md`,
+D7). `BasicInput` reads the location uncertainty and `GaussianInput` is a
+subclass that warns, kept so saves recording it open. Tried first in the
+sweep before 1.0 (2026-12-21) by turning the reading on alone, and put
+back: every model handed its input a variance of zeros, so every model
+took the uncertain path. Measured on 600 points and 150 inducing points
+(2026-12-22), that is 10 to 20 times a training step and a prediction for
+a GP on the coordinates, and a bound off in the fourth to eighth digit for
+every kernel but the Gaussian (the second moment's quadrature). So the
+model hands a variance only where the container holds one
+(`VGPNetwork._location_variance`), and a container without one keeps the
+certain path to the bit.
+
+**S — Numbers behind the manual's figures** (filed 2026-12-22, from the
+sweep before 1.0). A manual run redraws figures whose cause nobody can
+name afterwards: chapters 16 and 17 came back with nine figures differing
+in up to 2.5% of their pixels. A figure that differs a little is
+acceptable where the result behind it is close enough (the user's call),
+which nothing checks today. Have `test_manual.py` record, per chapter, the
+numbers behind each figure (scores, bounds, the plotted arrays' summary)
+and compare them within a tolerance, so a redrawn figure can be told from
+a moved model.
 
 **S — A refined surface in the manual again** (filed 2026-10-29). Chapter
 17 moved to a 2D section of a folded vein, so the manual no longer shows
@@ -2830,7 +2925,85 @@ the mesh, coloured by the uncertainty. Chapter 12 teaches `refine` and
 rest. The 3D vein drillholes that chapter 17 used took 57 minutes a run
 at 0.9.12, so the example should be one a release can afford.
 
-**L — Simplify after the expected kernel, breaking old saves** (agreed
+**Done — 1.0.0, but for piece 5's table per class.
+L — The sweep before 1.0** (planned 2026-12-21; the review's report is
+not in the repository). Seven pieces:
+1. Small bugs, a failing test first (`test_small_fixes.py`).
+2. Tidying with no change of behaviour: commented-out code, unused imports
+   and helpers, stale docstrings, the licence header's "FOR a PARTICULAR",
+   warnings without a `stacklevel`, `pyproject.toml`'s metadata,
+   `MANIFEST.in`, `.gitignore`, the README, Python 3.10 in the structural
+   CI job.
+3. One propagation rule: the item below, with the decisions that follow.
+4. Operation nodes carry `_input_jitter`, `_realization_gap` and
+   `_own_noise` through one helper of the base class, which also holds
+   the zero `kl_divergence` and the `refresh` over parents fifteen nodes
+   repeat; `BasicGP` and `MultiStructureGP` share the registration of an
+   expert's parameters, called where it is today.
+5. A declared `update`: each variable class names what a prediction writes
+   and at what scale, and `_Variable` writes it, allocates the
+   realizations and is the one materializer (six `allocate_simulations`
+   and four `get_simulations` today). One grid constructor behind
+   `Grid1D`/`2D`/`3D`/`ND`, a scalar `step` broadcast, and
+   `from_bounding_box` gone in favour of `from_data`.
+6. The arithmetic the two plot backends still do themselves (histogram
+   series, the axes of variation, a correlation, a category's colour)
+   moved to `plots.prepare` and `plots.style`.
+7. `geoml.models` a facade over private modules for the network, the
+   workflows and the legacy models, every class keeping
+   `__module__ == "geoml.models"`.
+
+The user's decisions (2026-12-21):
+- 1.0 opens models saved under the joint rule and refuses those saved
+  under the marginal or the consensus rule, naming the last version that
+  reads them.
+- `Exponentiation` takes the exact log-normal moments its docstring
+  states; today it propagates a second-order expansion.
+- `VGPNetwork(directional_data=)` raises `NotImplementedError`.
+- `GP`, `StructuralField` and `GPEnsemble` stay; `ProjectedVGP` is removed.
+- The functions nothing calls stay: `viz`'s public, the others
+  (`CubicConv*`, `implicit_matmul`, `sparse_covariance_matrix`,
+  `feature_matrix`, `CenteredUnitColumnNormParameter`,
+  `CenteredOrthonormalMatrix`, `RealParameter.randomize`) internal.
+- `AdditiveGP`'s implementation goes, its path staying importable as a
+  class that refuses.
+Not built, and why:
+- Piece 5's table per class. The allocator, the materializer and the
+  writer of a family of columns are `_Variable`'s, and a composition
+  shares the vector variable's `update`; but the classes' `update`
+  differ in what they squeeze, scale and derive rather than in a list of
+  columns, and a table would need nearly a kind per entry.
+Built after the run, on the user's decisions of 2026-12-22:
+- Piece 7. `geoml.models` is a package: the options, the base class and
+  the workflows in `models/__init__.py`, `VGPNetwork` in `models/vgp.py`,
+  the closed-form models in `models/gp.py` (the user's layout). The run
+  had parked it on `geoml.models.MEASUREMENT_LIMIT`, a constant a user set
+  on the module and the network read as a global of its own; it is
+  `GPOptions(measurement_limit=)` now.
+- `GaussianInput`'s deprecation: the item above.
+The two further candidates, looked at again after the rest (2026-12-22):
+- `BasicGP`'s realization machinery as functions of the posterior factors
+  in a module of its own. Still speculative. `BasicGP` is 2077 lines after
+  the rules went, 633 of them in eleven methods that draw; one rule left
+  them one route per situation, which was the confusing part. They read
+  the node (its kernel, its slots, its root) throughout, so a module of
+  functions would take the node as an argument and move the lines without
+  narrowing what they know. Worth it when a second class needs the same
+  draw.
+- One registry of containers in `data/io.py`. Worth building, after 1.0:
+  `open` is a chain over sixteen container names and eleven variable
+  names, and the catalogue keeps a list of containers of its own; a
+  reader declared on each class is the pattern `_ZARR_ATTRS` already
+  follows. It touches the store's reader, so it wants the release's full
+  run behind it, and nothing in 1.0 waits on it.
+Found and left: `Anisotropy2DDynamic.refresh` inverts its blend without
+the `1e-9` its 3D sibling adds; a blend of two-dimensional rotations
+under 90 degrees apart with equal ranges cannot be singular, with unequal
+ranges nobody has shown it can, and adding the term moves every model
+that uses the transform at rounding.
+
+**Done — 1.0.0, in part: see the end of the item. L — Simplify after the
+expected kernel, breaking old saves** (agreed
 2026-10-08, after 0.9.0; a major version). 0.9.0 keeps every save opening
 by carrying two propagation rules side by side. Once the expected kernel
 has been in use for a release, drop what it made obsolete, and say in the
@@ -2866,6 +3039,28 @@ refits):
   new hole on the folded section against -10.7).
 Measure nothing new for it: it removes code whose replacement the 0.9.0
 gates passed.
+Built in 1.0.0 (2026-12-21): the two options and both old rules, the
+three kernels (and `Constant`) refused by the GP node itself, the walk's
+displacement term, `UncertainInputGP` and `AdditiveGP` as classes that
+refuse. A model saved under the joint rule with independent experts still
+opens; any other is refused by name. Measured for `UncertainInputGP`'s
+removal (Walker, 100 inducing points, 200 locations, input variance 0.01
+to 3 squared ranges, against the exact mixture by 3000 draws): `BasicGP`
+on a `GaussianInput` misses the variance by 0.5-1.8% and the mean by
+0.8-3.6%, 32 quadrature points by 0.8-3.1% and 0.7-23%. Left: `GPWalk`'s
+`precision` parameter stays registered and unread, so that a joint-rule
+save keeps its slots; `BoxCox`'s default shift and the `kernel` argument
+were not touched.
+
+**M — Directional data on a `BasicGP`** (filed 2026-12-21).
+`VGPNetwork(directional_data=)` raises `NotImplementedError` since 1.0:
+the bound it added called `predict_directions`, which `BasicGP` never had
+(the first training step failed inside the trace), and the path was
+removed with the copies the input and four operation nodes held.
+Structural
+measurements reach a network through `GradientConstrainedInput`. If they
+are to reach any network, the missing piece is the directional derivative
+of a GP node's moments, through `kernels`' exact `covariance_matrix_d1`.
 
 **S — XLA compiles a per-component `LinearCombination`'s prediction for
 ever on a GPU** (found 2026-12-14). `test_priors.py`'s

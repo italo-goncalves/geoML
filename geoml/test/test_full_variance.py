@@ -8,7 +8,7 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR a PARTICULAR PURPOSE.  See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
@@ -45,8 +45,7 @@ def _deep_model(full_variance=True):
         data, "v", geoml.likelihood.Gaussian(geoml.warping.Identity(1)),
         leaf,
         options=geoml.models.GPOptions(
-            verbose=False, propagation="joint",
-            expert_propagation="independent", full_variance=full_variance))
+            verbose=False, full_variance=full_variance))
 
 
 def _variance_ratio(model, n_sim=1000):
@@ -72,9 +71,9 @@ def test_a_new_model_takes_it_and_an_older_save_does_not(tmp_path):
 
 
 def test_off_every_expert_draws_under_the_node_name():
-    with _net.propagation_rule("independent", joint=True, full=False):
+    with _net.full_variance(False):
         assert _net._expert_key("gp", 2) == "gp"
-    with _net.propagation_rule("independent", joint=True, full=True):
+    with _net.full_variance(True):
         assert _net._expert_key("gp", 2) == "gp/expert2"
         assert _net._expert_key("gp", 0) == "gp"
 
@@ -149,16 +148,6 @@ def test_the_full_and_smooth_realizations_come_from_one_draw(monkeypatch):
     assert drawn == [model.leaves[0].name]
 
 
-@pytest.mark.parametrize("kernel", ["Spherical", "Cubic"])
-def test_a_kernel_without_random_features_is_warned_of(kernel):
-    with pytest.warns(UserWarning, match="only the variance its inducing"):
-        _shallow_model(kernel)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _shallow_model(kernel, full_variance=False)
-        _shallow_model("Exponential")
-
-
 def test_a_multi_structure_node_is_warned_of():
     def built(full_variance=True):
         x = np.random.default_rng(3).uniform(0, 100, [40, 2])
@@ -181,19 +170,6 @@ def test_a_multi_structure_node_is_warned_of():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         built(full_variance=False)
-
-
-def test_the_additive_node_is_deprecated():
-    x = np.random.default_rng(3).uniform(0, 100, [40, 2])
-    data = geoml.data.PointData.from_array(x, ["X", "Y"])
-    root = geoml.latent.BasicInput(
-        geoml.data.inducing.from_kmeans(data, 12, seed=0),
-        geoml.transform.Isotropic(40))
-    with pytest.warns(FutureWarning, match="AdditiveGP is deprecated"):
-        node = geoml.latent.AdditiveGP(root, size=2, name="additive")
-    # still built as before: the arguments recorded for a save, the size
-    assert node._init_kwargs == {"size": 2, "name": "additive"}
-    assert node.size == 2
 
 
 def test_the_quadrature_compiles_with_xla_on_the_cpu_only(monkeypatch):

@@ -65,14 +65,16 @@ def test_points_through_the_basic_input_are_untouched():
     x = _x()
     mean, var = root.propagate(_Inputs(x))
     np.testing.assert_array_equal(var.numpy(), 0.0)
-    # the basic input reads the coordinates alone, as it always has
+    # and, since 1.0, a variance where it is handed one: through
+    # Isotropic(40), the variance over the squared range
     mean_u, var_u = root.propagate(_Inputs(x, tf.ones_like(x)))
     np.testing.assert_array_equal(mean_u.numpy(), mean.numpy())
-    np.testing.assert_array_equal(var_u.numpy(), 0.0)
+    assert np.all(var_u.numpy() > 0.0)
+    np.testing.assert_allclose(var_u.numpy(), var_u.numpy()[0, 0])
 
 
 def test_a_support_with_a_location_uncertainty_is_refused_for_now():
-    root = latent.GaussianInput(_points(),
+    root = latent.BasicInput(_points(),
                                 transform=geoml.transform.Isotropic(40))
     root.refresh(1e-6)
     x = _x()
@@ -187,14 +189,6 @@ def test_operations_above_a_gp_act_point_by_point():
     assert mean.shape == (12, 1)
     sims = top.simulate(4, seed=[1, 0])
     assert sims.shape == (1, 12, 4)
-
-
-def test_a_gp_reading_a_gp_refuses_a_support():
-    root, gp = _posterior_gp()
-    deep = latent.BasicGP(gp, size=1)
-    deep.refresh(1e-6)
-    with pytest.raises(NotImplementedError, match="reads"):
-        deep.propagate(_Inputs(_x(), support=_segment_support(4, 3, 10.0)))
 
 
 def test_several_experts_and_the_pathwise_realizations_take_a_support():
@@ -435,8 +429,7 @@ def _bound(model, samples):
             tf.constant(model.y, tf.float64),
             tf.constant(model.has_value, tf.float64),
             model._training_inputs(),
-            x_var=tf.constant(model.data.get_batched_variance()[0],
-                              tf.float64),
+            x_var=model._location_variance(model.data),
             samples=samples, seed=0,
             censoring=tf.constant(model.censoring, tf.float64),
             support=model._batch_support()))
@@ -736,51 +729,6 @@ def test_a_blocks_answer_does_not_depend_on_its_batch():
                        np.asarray(parts.variables["v"].simulations)[keep])
 
 
-def test_a_network_that_cannot_read_a_support_refuses_blocks():
-    """Under the marginal rule a GP on a GP has no covariance among a
-    block's points to average with; until 0.11.0 it fanned the block out
-    into its sub-blocks as points, and now refuses before writing anything,
-    saying how to switch to the joint rule -- after which it predicts."""
-    geoml.set_seed(0)
-    data = _supported_model().data
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
-    first = latent.BasicGP(root, size=1)
-    leaf = latent.BasicGP(latent.Concatenate(root, first), size=1)
-    # a GP on a GP reads a support under the joint rule only
-    model = geoml.models.VGPNetwork(
-        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False,
-                                       propagation="marginal"))
-    assert "marginal rule" in model._support_refusal()
-    blocks = _blocks()
-    with pytest.raises(ValueError, match="propagation = 'joint'"):
-        model.predict(blocks, n_sim=2)
-    assert "v" not in blocks.variables
-
-    model.options.propagation = "joint"
-    model.options.expert_propagation = "independent"
-    assert model._support_refusal() is None
-    model.predict(blocks, n_sim=2)
-    assert np.all(np.isfinite(np.asarray(blocks.variables["v"].simulations)))
-
-
-def test_an_uncertain_input_gp_refuses_blocks():
-    data = _supported_model().data
-    root = latent.BasicInput(geoml.data.inducing.from_kmeans(data, 10,
-                                                             seed=0),
-                             transform=geoml.transform.Isotropic(25.0))
-    leaf = latent.UncertainInputGP(root, size=1)
-    model = geoml.models.VGPNetwork(
-        data, "v", geoml.likelihood.Gaussian(geoml.warping.ZScore(1)), leaf,
-        options=geoml.models.GPOptions(verbose=False, jit_predict=False))
-    blocks = _blocks()
-    with pytest.raises(ValueError, match="UncertainInputGP"):
-        model.predict(blocks, n_sim=2)
-    assert "v" not in blocks.variables
-
-
 def test_points_holding_a_support_are_predicted_over_it():
     model = _supported_model()
     target = _points(6)
@@ -928,8 +876,7 @@ def test_an_epoch_by_expert_on_supports_adds_up_to_the_bound():
             tf.constant(model.y, tf.float64),
             tf.constant(model.has_value, tf.float64),
             [{} for _ in model.variables],
-            x_var=tf.constant(model.data.get_batched_variance()[0],
-                              tf.float64),
+            x_var=model._location_variance(model.data),
             samples=model.options.training_samples, seed=model.options.seed,
             censoring=tf.constant(model.censoring, tf.float64),
             support=model._batch_support()))
