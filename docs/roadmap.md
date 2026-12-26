@@ -2776,6 +2776,32 @@ lives in the table is the open question.
 
 ### Reading a model
 
+**S–M — A block's `latent_variance` is not the variance of its value**
+(found 2026-12-25, checking the numbers of the video series' support
+episode). The manual (section 8.1) and the attribute's docstring say it is
+"how sure the model is of that value". On a block it is the mean of its
+sub-blocks' variances: `_aggregate(var, n_splits)` in the likelihoods'
+`predict`, which ignores the covariance between them and so cannot fall as
+the block grows. Measured on 25 blocks of 20 × 20 m (60 samples on 100 × 100
+m, exponential kernel, start range 30 m, no warping, 400 realizations):
+
+| discretization | `latent_variance`, mean | variance of the block's realizations, mean |
+|---|---|---|
+| 1 × 1 | 0.162 | 0.175 |
+| 5 × 5 | 0.143 | 0.080 |
+| 10 × 10 | 0.154 | 0.079 |
+
+At a point the two agree; on a block the column is about twice what it is
+said to be. The realizations are right, so their spread answers the question
+today. Either
+- say in the manual and the docstring what the column is, the mean
+  uncertainty of the points inside; or
+- report the variance of the average, `w' C w`, from the posterior covariance
+  among a support's points that the GP node already computes. Whatever reads
+  the column on blocks changes with it: the `uncertainty` output (the same
+  mean), and `_BLOCK_MEANS`, which coarsens it by averaging. Check the
+  other likelihoods' `predict` too, which aggregate it the same way.
+
 **M — Latent variables as a model's input** (split 2026-09-28 from
 batched prediction from a latent node, `predict_node` since 0.8.5). A `LatentVariable` may enter a new model as a `GaussianInput`
 -- its `latent_mean` the coordinates, its `latent_variance` the location
