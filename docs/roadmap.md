@@ -2250,6 +2250,56 @@ script trains, so it goes in the changelog, and the old settings should
 stay reachable: today `set_learning_rate` takes a rate only, so the
 outcome may also be an option for the decay and the optimizer.
 
+**S–M — Adam's memory of the first steps strands the ranges** (found
+2026-12-25, refitting the data of the video series' simulation episode under
+1.0.0). A bound that has all but stopped rising is not at its optimum: the
+ranges run long in the first few hundred steps, while the variational state
+is still far off, and then hardly come back. Bears on the item above, and
+gives it a case with a known answer.
+- **The case.** 90 samples of a 100 × 60 m synthetic section, an exponential
+  field of range 35 m, `BoxCox -> ZScore`, `Isotropic(30)` under one
+  `BasicGP`, inducing points at the data, one expert. The exact GP's
+  marginal likelihood, its warping trained too, peaks near 27 m and is flat:
+  3.3 nats lower at 120 m.
+- **Measured** (one data set, one seed; `train_full` in calls of 100, stopped
+  at 1200 to 1700 iterations, by a cap or when a call gains under 0.1). Ranges are the
+  transform's times the node's; coverage is of the ground on a 1 m grid:
+
+  | optimizer | bound | ranges (m) | 90% coverage |
+  |---|---|---|---|
+  | as shipped (AMSGrad, `beta_2` 0.999, decay 0.999) | -164.25 | 143 × 105 | 0.82 |
+  | no AMSGrad | -163.64 | 121 × 90 | 0.85 |
+  | no decay | -162.48 | 76 × 59 | 0.86 |
+  | neither | -161.28 | 44 × 34 | 0.89 |
+  | no AMSGrad, `beta_2` 0.99, decay kept | -160.38 | 28 × 22 | 0.91 |
+  | as shipped, `set_learning_rate(0.01)` after 1000 | -160.31 | 27 × 22 | 0.92 |
+
+  The last row leaves 175 × 125 m and arrives within 300 iterations.
+  Holding the ranges for the first 1000 iterations and resetting on release
+  gives the same model, from starts of 30 and of 80 m, so the reset does the
+  work and not the holding. 0.9.5 trains the same path as 1.0.0.
+- **Reading.** Not a second basin: every arm is on its way to the same
+  optimum. The large gradients of the first steps stay in Adam's second
+  moment for about `1 / (1 - beta_2)` steps, and in AMSGrad's maximum for
+  good, so later steps are short whatever the rate. The 2026-09-03 profiles
+  (Jura, Walker) found Adam on the optimum, so it does not show everywhere;
+  few samples and a flat likelihood are the suspects.
+- **To do.** Add `beta_2` and a reset part-way to the arms of the item above,
+  on Walker, Jura and a 3-D case at several seeds, by held-out scores: a
+  shorter memory may cost stability under `train_svi` and
+  `train_by_expert`, not tried here. Until then the workaround is
+  `set_learning_rate(0.01)` once the bound flattens, then training on.
+- **Beside it.** Training with a parameter fixed, then `unfix()` and training
+  again, raises Keras's "Unknown variable" from the optimizer unless
+  `set_learning_rate` is called between. It should start the state it lacks,
+  or say so in geoML's words.
+- **The same data under several experts.** On a 2 m lattice plus the data
+  (1840 inducing points, 11 experts), the default `"coverage"` weights of
+  0.10.6 trained ranges of 166 × 186 m where `"variance"` trained 20 × 16
+  (bounds -173.84 and -169.80, coverage 0.76 and 0.88; both stopped when 100
+  iterations gained under 0.5). Not separated: how much of it is the weights
+  and how much the memory above.
+
 **M — Conditioning a trained model on new data without retraining it**
 (filed 2026-12-18 from a feature survey; nothing built). Grade control
 drills blast holes bench by bench, and each bench's assays should update
@@ -2892,6 +2942,24 @@ model loaded and saved over its own store.
 ---
 
 ## 5. Housekeeping, docs and release
+
+**S — Chapter 8's example stops before it has trained** (found 2026-12-25,
+running it under 1.0.0). The ore pod of the manual's change-of-support
+chapter trains with `train_full(max_iter=150)`, and its block model is far
+too poor for it. Of the 1024 coarse blocks, 40 average above the cut-off of
+1.0 in the ground:
+
+| iterations | coarse blocks predicted above | richest block (ground 2.81) |
+|---|---|---|
+| 150 | 4 | 1.06 |
+| 450 | 22 | 2.03 |
+| 1200 | 40 | not recorded |
+
+The refined model goes from 1668 blocks to 3075, so the text's claim that
+refinement follows the pod's shell, and the grade-tonnage figure, are drawn
+from a model that has not found the pod. Training took 10 s at 150 and 26 s
+at 1200 on a CPU. To do: raise the iterations, run the chapter again with its
+figure, and check the other chapters' examples for the same.
 
 **Done — 1.0.0. S — Deprecate `GaussianInput`** (from `docs/support.md`,
 D7). `BasicInput` reads the location uncertainty and `GaussianInput` is a
